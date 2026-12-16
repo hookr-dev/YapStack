@@ -126,6 +126,15 @@ sync = [
     # reference on Windows, where GetDiskFreeSpaceExW (windows-sys) covers it instead.
     "dep:libc",
 ]
+# Headless devices for the end-to-end sync test (docs/DEVELOPMENT.md). Never in a release.
+sync-e2e = ["sync"]
+
+[[test]]
+name = "sync_e2e"
+path = "tests/sync_e2e/main.rs"
+# Tauri needs the main thread on macOS, and libtest doesn't give it to a test.
+harness = false
+required-features = ["sync-e2e"]
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }

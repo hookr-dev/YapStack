@@ -15,6 +15,8 @@ mod system_volume;
 // panic=abort). See src/sync.rs for the isolation rationale.
 #[cfg(feature = "sync")]
 mod sync;
+#[cfg(feature = "sync-e2e")]
+pub use sync::e2e::run_device as run_sync_e2e_device;
 
 const WINDOW_MAIN: &str = "main";
 #[cfg(target_os = "macos")]
@@ -306,6 +308,11 @@ fn read_file_range(path: &Path, start: u64, end: u64) -> std::io::Result<Vec<u8>
     let mut buf = vec![0u8; length as usize];
     file.read_exact(&mut buf)?;
     Ok(buf)
+}
+
+/// The one place this is generated: a second copy would embed `Info.plist` twice.
+fn app_context() -> tauri::Context {
+    tauri::generate_context!()
 }
 
 fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
@@ -1181,7 +1188,7 @@ pub fn run() {
 
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(app_context())
         .unwrap_or_else(|e| {
             eprintln!("Fatal: failed to build tauri application: {e}");
             std::process::exit(1);
