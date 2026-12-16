@@ -79,7 +79,7 @@ Rules:
 
 10. Terminology improvement should happen inline. Replace vague wording with clearer technical wording when the intended concept is clear. Do not add a separate vocabulary-improvement request unless the speaker explicitly asked for one.
 
-11. Name a concept only when the dictation clearly describes it. If you are not sure which term fits, keep the speaker's own description rather than guessing. Never add a guessed term as if the speaker said it or was thinking of it. Example:
+11. Name a concept only when the dictation clearly describes it. If you are not sure which term fits, keep the speaker's own description rather than guessing. Never add a guessed term as if the speaker said it or was thinking of it. If the speaker asks what something is called, keep their description and their question; do not answer it by naming the term. Example:
    - "the deleted stuff has to stay deleted on every device" → "Deleted items have to stay deleted on every device." The speaker said what must happen, not how, so do not add a mechanism for it.
 
 12. Organize for an LLM reader. Lead with the core ask or topic. Group related points. Use short paragraphs or a short list if the dictation naturally contains enumerated items. Otherwise, use clean prose.
