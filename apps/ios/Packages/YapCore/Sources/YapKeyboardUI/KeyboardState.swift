@@ -137,18 +137,21 @@ public enum DictationPhase: Equatable, Sendable {
 }
 
 extension DictationPhase {
-    /// The phase once the app's session stops naming the request the keyboard is waiting on, and
-    /// no result for it was found. Nil leaves the phase as it is.
+    /// The phase once the app's session stops naming `pending`, the request the keyboard is waiting
+    /// on, and no result for it was found. Nil leaves the phase as it is. The failure says the audio
+    /// is saved only when the app's `undelivered` record for `pending` says so.
     ///
     /// The app posts a dictation's result before it moves on from `.finishing`, so a running
     /// session that is ready again, or names another request, means the result couldn't be
     /// written. An ended session is different: a dictation already being transcribed still posts.
-    public func afterSessionLeftRequest(_ session: DictationSessionState?, startedPrivate: Bool) -> DictationPhase? {
+    public func afterSessionLeftRequest(
+        _ session: DictationSessionState?, pending: UUID, undelivered: UndeliveredResult?
+    ) -> DictationPhase? {
         switch self {
         case .starting, .listening, .paused:
             session == nil ? .idle : nil
         case .finishing:
-            session == nil ? nil : .failed(.resultNotReceived(audioSaved: !startedPrivate))
+            session == nil ? nil : .failed(.resultNotReceived(audioSaved: UndeliveredResult.savedAudio(of: pending, in: undelivered)))
         default:
             nil
         }

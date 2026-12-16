@@ -328,6 +328,28 @@ struct DictationSessionTests {
         session.end()
     }
 
+    /// The mailbox can't be written: the session goes back to ready, and a record for the request
+    /// says what became of its audio, so the keyboard can say so.
+    @Test(arguments: [false, true])
+    func aResultThatCantBePostedLeavesARecordOfItsAudio(fromPrivateField isPrivate: Bool) async throws {
+        let microphone = FakeMicrophone(amplitude: 0.5)
+        let speech = FakeSpeech(.success("Hi there."))
+        let session = try await dictate(into: microphone, speech: speech, fromPrivateField: isPrivate)
+        // A file where the mailbox's folder goes makes every post fail.
+        try Data().write(to: exchange.mailbox.directory)
+        session.stop()
+        speech.open.yield()
+        for _ in 0..<500 where exchange.undelivered.read() == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let audio: DictationAudio = isPrivate ? .nothingToSave : .saved
+        #expect(exchange.undelivered.read() == UndeliveredResult(requestID: request.id, audio: audio))
+        #expect(inbox.pending().count == (isPrivate ? 0 : 1))
+        let isReady = if case .ready = session.state { true } else { false }
+        #expect(isReady)
+        session.end()
+    }
+
     @Test func audioThatCantBeKeptSaysSoAndLeavesTheRecording() async throws {
         let file = root.appending(path: "not-a-directory")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

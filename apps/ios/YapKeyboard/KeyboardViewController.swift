@@ -1001,8 +1001,7 @@ final class KeyboardViewController: UIInputViewController {
             }
             // The session ended under a live dictation, from the island or by timing out, or moved
             // on from a finished one whose result never arrived.
-            let startedPrivate = DictationOrigin.startedInPrivateField(pending, stored: exchange.origin.read())
-            if let next = state.phase.afterSessionLeftRequest(session, startedPrivate: startedPrivate) {
+            if let next = state.phase.afterSessionLeftRequest(session, pending: pending, undelivered: exchange.undelivered.read()) {
                 exchange.pendingRequest.clear()
                 state.phase = next
                 stopLevel()

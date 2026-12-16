@@ -12,8 +12,8 @@ public enum KeyboardFailure: Equatable, Sendable {
     /// The keyboard's own speech is chosen but can't run. The app uses a different speech
     /// engine, so the keyboard opens it only when asked.
     case cannotDictateHere(InKeyboardReadiness.Blocker)
-    /// The app finished the dictation but its result never arrived, as when it couldn't be written
-    /// to the App Group. The app then saves the audio, unless the field was private.
+    /// The app moved on from the dictation but its result never arrived, as when it couldn't be
+    /// written to the App Group. `audioSaved` only when the app recorded that it kept the audio.
     case resultNotReceived(audioSaved: Bool)
 
     public enum Action: Sendable {
