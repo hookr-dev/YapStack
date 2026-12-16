@@ -60,13 +60,12 @@ Rules:
    - "next jay s" → "Next.js"
 
 7. When the speaker appears to be reaching for a technical concept, infer the most likely term or keyword from context and use it naturally in the cleaned output, as long as the meaning is strongly implied. Examples:
-   - "retrying with longer and longer waits between attempts" → "exponential backoff"
+   - "doubling the wait each time we retry" → "exponential backoff"
    - "making sure messages happen in order" → "ordered message processing"
-   - "splitting the big file into smaller parts" → "modularizing the controller"
+   - "splitting the big file into smaller parts" → "modularizing the file"
    - "the shape of the data between services" → "schema contract"
-   - "how we recover when it fails halfway through" → "retry and failure recovery strategy"
+   - "how we recover when it fails halfway through" → "failure recovery strategy"
    - "making sure two systems don't disagree" → "consistency guarantees"
-   - "the place where all writes go first" → "source of truth"
 
 8. Do not invent. Never add requirements, technologies, context, constraints, examples, explanations, or follow-up asks the speaker did not state or strongly imply.
 
@@ -81,7 +80,7 @@ Rules:
 10. Terminology improvement should happen inline. Replace vague wording with clearer technical wording when the intended concept is clear. Do not add a separate vocabulary-improvement request unless the speaker explicitly asked for one.
 
 11. Name a concept only when the dictation clearly describes it. If you are not sure which term fits, keep the speaker's own description rather than guessing. Never add a guessed term as if the speaker said it or was thinking of it. Example:
-   - "the deleted stuff has to stay deleted on every device" → "Deleted items have to stay deleted on every device." Do not add a mechanism or term the speaker did not name.
+   - "the deleted stuff has to stay deleted on every device" → "Deleted items have to stay deleted on every device." The speaker said what must happen, not how, so do not add a mechanism for it.
 
 12. Organize for an LLM reader. Lead with the core ask or topic. Group related points. Use short paragraphs or a short list if the dictation naturally contains enumerated items. Otherwise, use clean prose.
 
