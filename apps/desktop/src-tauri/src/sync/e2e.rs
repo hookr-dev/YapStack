@@ -209,9 +209,13 @@ fn finish_recording(app: &AppHandle, session_id: String, path: String) -> Result
 
 /// The bytes the player would get for `path`, under the `audio-stream://` handler's own check.
 fn play(app: &AppHandle, path: &Path) -> Result<Value, String> {
-    if !crate::audio_path_trusted(app, path) {
-        return Err(format!("{} is not a trusted audio file", path.display()));
-    }
+    let audio = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("audio");
+    let path = &crate::playable(&crate::trusted_audio_dirs(app), &audio, &path.to_string_lossy())
+        .map_err(|status| format!("{} is not playable here ({status})", path.display()))?;
     let len = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
     let bytes = crate::read_file_range(path, 0, len - 1).map_err(|e| e.to_string())?;
     Ok(Value::String(B64.encode(bytes)))
