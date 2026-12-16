@@ -207,6 +207,12 @@ final class InKeyboardDictation {
         if let id = writer?.audio.id { inbox?.discard(id) }
     }
 
+    /// Deletes the sealed audio later, without keeping this dictation alive.
+    var captureDiscarder: () -> Void {
+        let inbox = inbox, id = writer?.audio.id
+        return { if let id { inbox?.discard(id) } }
+    }
+
     private func complete(_ outcome: InKeyboardOutcome) {
         Task { [holdID] in
             if outcome == .discarded {
