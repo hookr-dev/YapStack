@@ -5785,7 +5785,7 @@ fn sha256_fingerprint(bytes: &[u8]) -> String {
 }
 
 /// A friendly device label (best-effort; not security-relevant).
-/// The roster label for this device: the computer name the user knows it by ("Clayton's
+/// The roster label for this device: the computer name the user knows it by ("Sam's
 /// MacBook Pro", "DESKTOP-4F2K"), falling back to the hostname. `HOSTNAME` is a shell
 /// variable that GUI launches rarely export, which left every device labelled
 /// "macos device" and the roster rows indistinguishable.
