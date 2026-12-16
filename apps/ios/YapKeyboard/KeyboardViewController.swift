@@ -893,26 +893,47 @@ final class KeyboardViewController: UIInputViewController {
 
     /// iOS builds a new controller for each appearance, in the same process, so the one that
     /// started a dictation can be gone when it ends. Its text goes through the App Group like the
-    /// app's results; a failure's reason shows on the next appearance.
-    private static var failureWhileAway: KeyboardFailure?
+    /// app's results; what the App Group couldn't take, and a failure's reason, show on the next
+    /// appearance.
+    private static var resultWhileAway: AwayResult?
+    /// Deletes the sealed audio of words held in `resultWhileAway` once they are placed.
+    private static var discardHeldCapture: (() -> Void)?
+    /// In the keyboard's own defaults, which don't depend on the App Group: the request whose words
+    /// are held only in memory. If the process ends first, the next one says they were lost.
+    private static let heldWordsKey = "inKeyboardHeldWords"
 
     private func handOff(_ outcome: InKeyboardOutcome, of dictation: InKeyboardDictation, from origin: DictationOrigin) {
-        switch outcome {
-        case let .text(text):
-            if let exchange, (try? exchange.handOff(.transcribed(text), from: origin)) != nil {
-                dictation.discardCapture()
-            } else {
-                // The words couldn't be passed on; any audio kept stays saved for the app.
-                Self.failureWhileAway = .inKeyboard(.stoppedEarly, audioSaved: !origin.startedInPrivateField)
-            }
-        case let .failed(failure):
-            Self.failureWhileAway = .inKeyboard(failure, audioSaved: !origin.startedInPrivateField)
-        case .noWords:
-            Self.failureWhileAway = Self.noWordsFailure(origin)
-        case .noSpeech, .discarded:
-            return
+        var handedOff = false
+        let away = AwayResult.of(outcome, from: origin) { text in
+            handedOff = (try? exchange?.handOff(.transcribed(text), from: origin)) != nil
+            return handedOff
         }
+        if handedOff { dictation.discardCapture() }
+        if let away {
+            Self.resultWhileAway = away
+            // Held words keep their audio sealed for the app until they're placed.
+            let record = away.record()
+            Self.discardHeldCapture = record == nil ? nil : dictation.captureDiscarder
+            Self.saveHeldWords(record)
+        }
+        guard handedOff || away != nil else { return }
         DarwinNotificationObserver.post(DictationSignal.resultPosted)
+    }
+
+    private static func saveHeldWords(_ record: HeldWordsRecord?) {
+        if let record, let data = try? JSONEncoder().encode(record) {
+            UserDefaults.standard.set(data, forKey: heldWordsKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: heldWordsKey)
+        }
+    }
+
+    /// What to show for words a keyboard process that has since ended was holding (`heldWordsKey`).
+    /// Nil while this process still holds them; a record too old to show is cleared all the same.
+    private static func takeLostWords() -> AwayResult? {
+        guard resultWhileAway == nil, let data = UserDefaults.standard.data(forKey: heldWordsKey) else { return nil }
+        UserDefaults.standard.removeObject(forKey: heldWordsKey)
+        return (try? JSONDecoder().decode(HeldWordsRecord.self, from: data)).flatMap { AwayResult.lost($0) }
     }
 
     /// Sound the recognizer found no words in. Its audio is saved unless the field was private.
@@ -1055,9 +1076,15 @@ final class KeyboardViewController: UIInputViewController {
     /// keyboard may be in another field or app.
     private func collectResult() {
         guard documentConnected else { return }
-        if let failure = Self.failureWhileAway {
-            Self.failureWhileAway = nil
-            state.phase = .failed(failure)
+        if let lost = Self.takeLostWords() { Self.resultWhileAway = lost }
+        if let away = Self.resultWhileAway {
+            Self.resultWhileAway = nil
+            switch away {
+            case let .words(text, origin):
+                placeHeld(text, origin: origin)
+            case let .failure(failure):
+                state.phase = .failed(failure)
+            }
         }
         guard
             let exchange,
@@ -1075,30 +1102,49 @@ final class KeyboardViewController: UIInputViewController {
         stopLevel()
         switch result.outcome {
         case let .transcribed(text):
-            if !inPlace {
-                // Polish is instant and local. The slot's rewrite runs when the user taps Insert,
-                // into whatever field is open then.
-                state.phase = .idle
-                let settings = SlotSettings.load()
-                if let slot = settings.current {
-                    if let polished = pipeline.polish(text, slot: slot, words: settings.words) {
-                        state.rescued = RescuedDictation(text: polished)
-                        let input = RewriteInput(
-                            raw: text, polished: polished, slot: slot, config: settings.config, startedInPrivateField: startedPrivate
-                        )
-                        rescuedRewrite = input
-                        remember(input, ai: .skipped)
-                    }
-                } else {
-                    state.rescued = RescuedDictation(text: text)
-                }
-            } else {
-                deliver(text, startedPrivate: startedPrivate)
-            }
-            loadRecent()
+            place(text, startedPrivate: startedPrivate, inPlace: inPlace)
         case let .failed(failure):
             state.phase = .failed(.dictation(failure))
         }
+    }
+
+    /// Words the App Group couldn't take from this keyboard's own dictation, placed like a result
+    /// from the mailbox. Their audio goes once they are.
+    private func placeHeld(_ text: String, origin: DictationOrigin) {
+        Self.saveHeldWords(nil)
+        // A hand-off that failed partway can leave its request pending with no result.
+        if exchange?.pendingRequest.read() == origin.requestID { exchange?.pendingRequest.clear() }
+        place(
+            text, startedPrivate: origin.startedInPrivateField,
+            inPlace: DictationOrigin.insertsInPlace(origin.requestID, stored: origin, document: fingerprint)
+        )
+        Self.discardHeldCapture?()
+        Self.discardHeldCapture = nil
+    }
+
+    /// Text goes in where the dictation started if the field is as it was; otherwise it waits in the strip.
+    private func place(_ text: String, startedPrivate: Bool, inPlace: Bool) {
+        if !inPlace {
+            // Polish is instant and local. The slot's rewrite runs when the user taps Insert,
+            // into whatever field is open then.
+            state.phase = .idle
+            let settings = SlotSettings.load()
+            if let slot = settings.current {
+                if let polished = pipeline.polish(text, slot: slot, words: settings.words) {
+                    state.rescued = RescuedDictation(text: polished)
+                    let input = RewriteInput(
+                        raw: text, polished: polished, slot: slot, config: settings.config, startedInPrivateField: startedPrivate
+                    )
+                    rescuedRewrite = input
+                    remember(input, ai: .skipped)
+                }
+            } else {
+                state.rescued = RescuedDictation(text: text)
+            }
+        } else {
+            deliver(text, startedPrivate: startedPrivate)
+        }
+        loadRecent()
     }
 
     // MARK: Slots
