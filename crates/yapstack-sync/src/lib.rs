@@ -21,8 +21,11 @@ pub mod cascade;
 pub mod change;
 pub mod crsqlite;
 pub mod crypto;
+pub mod held;
 pub mod outbox;
 pub mod quarantine;
+pub mod relay_history;
+mod relay_reply;
 pub mod schema;
 pub mod snapshot;
 pub mod state;
@@ -74,12 +77,6 @@ pub enum SyncError {
     /// hot-looping on a dead token (Bug A). Carries no token material.
     #[error("relay rejected the access token (401 unauthorized)")]
     Unauthorized,
-    /// A single unacked outbox entry is larger than the per-request wire budget and
-    /// can never be pushed as-is (Bug B). Distinct from a transient network error so
-    /// the drain surfaces it ONCE instead of retrying a guaranteed 413 every cycle.
-    /// `size` is the base64 wire size (what the relay body limit measures).
-    #[error("outbox entry client_seq={client_seq} is {size} base64 bytes on the wire, exceeding the per-request push budget")]
-    Oversized { client_seq: i64, size: usize },
     /// The relay could not be reached at the transport layer — a connection failure or a
     /// timeout (reqwest `is_connect()` / `is_timeout()`), NOT an HTTP-status error. Kept
     /// distinct from [`SyncError::Http`] so the drain surfaces the amber "can't reach relay"
@@ -88,6 +85,9 @@ pub enum SyncError {
     /// token material (the bearer travels as an HTTP header, not in the error).
     #[error("relay unreachable: {0}")]
     Network(String),
+    /// A reply that doesn't match what was asked. Nothing from it was stored.
+    #[error("Your Relay sent a wrong reply: {0}. Nothing from it was used.")]
+    BadReply(String),
     /// The relay answered 409 with its generic `conflict` code. On push that is the G3
     /// signal: the relay holds this `(client_id, client_seq)` under different ciphertext.
     /// Only this positively identified body may trigger the reseed that drops unacked
@@ -122,9 +122,7 @@ pub enum SyncError {
     /// The relay has no floor-raise route (HTTP 404 or 405 on `PUT /sync/capability`): it
     /// predates the capability gate and would accept a gated batch without checking it. A
     /// push needing level `level` holds in `client_seq` order until the relay is updated.
-    #[error(
-        "the sync server needs an update before changes that need sync capability {level} can sync"
-    )]
+    #[error("the Relay needs an update before changes that need sync capability {level} can sync")]
     CapabilityGateMissing { level: i32 },
     #[error("http error: {0}")]
     Http(#[from] reqwest::Error),
@@ -155,5 +153,11 @@ impl SyncError {
     #[must_use]
     pub fn is_network(&self) -> bool {
         matches!(self, SyncError::Network(_))
+    }
+
+    /// True when the relay answered 403.
+    #[must_use]
+    pub fn is_forbidden(&self) -> bool {
+        matches!(self, SyncError::Http(e) if e.status() == Some(reqwest::StatusCode::FORBIDDEN))
     }
 }

@@ -1,3 +1,4 @@
+mod agents;
 mod commands;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod coreml_cache;
@@ -5,6 +6,9 @@ mod db;
 mod db_service;
 mod device_broker;
 mod logging;
+mod own_audio;
+mod quit_guard;
+mod recording_journal;
 mod system_volume;
 // YapStack Sync (Gate 5B, T010b). Behind the off-by-default `sync` feature so
 // the default build never links the vendored cr-sqlite CRR engine (nightly +
@@ -17,8 +21,6 @@ pub use sync::e2e::run_device as run_sync_e2e_device;
 const WINDOW_MAIN: &str = "main";
 #[cfg(target_os = "macos")]
 const WINDOW_DICTATION: &str = "dictation";
-#[cfg(target_os = "macos")]
-const WINDOW_RECORDING_INDICATOR: &str = "recording-indicator";
 #[cfg(target_os = "macos")]
 const WINDOW_INSIGHT: &str = "insight";
 
@@ -47,6 +49,7 @@ use yapstack_transcription::ModelManager;
 //   4. ModelManagerState
 //   5. TrayState
 use commands::audio::{AudioManagerState, BufferStatusDto, CaptureStatusDto, RingBufferInfoDto};
+use commands::presence::{PresenceState, ShellPresence};
 
 #[cfg(target_os = "macos")]
 tauri_nspanel::tauri_panel! {
@@ -83,18 +86,29 @@ fn buffer_display_changed(
     info_changed(&prev.mic, &curr.mic) || info_changed(&prev.system, &curr.system)
 }
 
+/// Tray strings. The tooltip is `TRAY_TOOLTIP_PREFIX` plus the presence words.
+const TRAY_TOOLTIP_PREFIX: &str = "YapStack · ";
+const TRAY_OPEN: &str = "Open YapStack";
+const TRAY_QUIT: &str = "Quit YapStack";
+const TRAY_REWIND_ON: &str = "Turn On Rewind";
+const TRAY_REWIND_PAUSE: &str = "Pause Rewind";
+const TRAY_START_RECORDING: &str = "Start Recording";
+const TRAY_STOP_RECORDING: &str = "Stop Recording";
+const TRAY_START_FROM_EARLIER: &str = "Start from Earlier";
+const TRAY_EARLIER_ITEMS: [(&str, &str); 5] = [
+    ("new_session_bf_30", "30 Sec Ago"),
+    ("new_session_bf_60", "1 Min Ago"),
+    ("new_session_bf_120", "2 Min Ago"),
+    ("new_session_bf_300", "5 Min Ago"),
+    ("new_session_bf_all", "Earliest"),
+];
+
 fn build_tray_menu(
     app: &AppHandle,
+    status_text: &str,
     is_capturing: bool,
     is_recording: bool,
 ) -> tauri::Result<Menu<tauri::Wry>> {
-    let status_text = if is_recording {
-        "Status: Recording"
-    } else if is_capturing {
-        "Status: Listening"
-    } else {
-        "Status: Idle"
-    };
     let status = MenuItemBuilder::with_id("status", status_text)
         .enabled(false)
         .build(app)?;
@@ -102,71 +116,79 @@ fn build_tray_menu(
     let sep1 = PredefinedMenuItem::separator(app)?;
 
     let can_start_session = is_capturing && !is_recording;
-    let new_session = MenuItemBuilder::with_id("new_session", "New Session")
+    let new_session = MenuItemBuilder::with_id("new_session", TRAY_START_RECORDING)
         .enabled(can_start_session)
         .build(app)?;
 
-    let backfill_submenu =
-        SubmenuBuilder::with_id(app, "backfill_submenu", "New Session with Rewind")
-            .enabled(can_start_session)
-            .item(
-                &MenuItemBuilder::with_id("new_session_bf_30", "30 Seconds")
-                    .enabled(can_start_session)
-                    .build(app)?,
-            )
-            .item(
-                &MenuItemBuilder::with_id("new_session_bf_60", "1 Minute")
-                    .enabled(can_start_session)
-                    .build(app)?,
-            )
-            .item(
-                &MenuItemBuilder::with_id("new_session_bf_120", "2 Minutes")
-                    .enabled(can_start_session)
-                    .build(app)?,
-            )
-            .item(
-                &MenuItemBuilder::with_id("new_session_bf_300", "5 Minutes")
-                    .enabled(can_start_session)
-                    .build(app)?,
-            )
-            .item(
-                &MenuItemBuilder::with_id("new_session_bf_all", "All Available")
-                    .enabled(can_start_session)
-                    .build(app)?,
-            )
-            .build()?;
+    let mut earlier = SubmenuBuilder::with_id(app, "backfill_submenu", TRAY_START_FROM_EARLIER)
+        .enabled(can_start_session);
+    for (id, label) in TRAY_EARLIER_ITEMS {
+        earlier = earlier.item(
+            &MenuItemBuilder::with_id(id, label)
+                .enabled(can_start_session)
+                .build(app)?,
+        );
+    }
+    let backfill_submenu = earlier.build()?;
 
     let sep2 = PredefinedMenuItem::separator(app)?;
 
-    let open = MenuItemBuilder::with_id("open", "Open YapStack").build(app)?;
+    let open = MenuItemBuilder::with_id("open", TRAY_OPEN).build(app)?;
     let sep3 = PredefinedMenuItem::separator(app)?;
-    let quit = MenuItemBuilder::with_id("quit", "Quit YapStack").build(app)?;
+    let quit = MenuItemBuilder::with_id("quit", TRAY_QUIT).build(app)?;
 
     let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = vec![&open, &sep1, &status];
 
-    let listen_toggle = if is_capturing {
-        MenuItemBuilder::with_id("stop_capture", "Stop Listening")
+    let rewind_toggle = if is_capturing {
+        MenuItemBuilder::with_id("stop_capture", TRAY_REWIND_PAUSE)
             .enabled(!is_recording)
             .build(app)?
     } else {
-        MenuItemBuilder::with_id("start_capture", "Start Listening").build(app)?
+        MenuItemBuilder::with_id("start_capture", TRAY_REWIND_ON).build(app)?
     };
-    items.push(&listen_toggle);
+    items.push(&rewind_toggle);
 
     items.push(&sep2 as &dyn tauri::menu::IsMenuItem<tauri::Wry>);
     items.push(&new_session);
     items.push(&backfill_submenu);
 
-    // Conditionally add "Stop Session" only when recording
     let stop_session;
     if is_recording {
-        stop_session = MenuItemBuilder::with_id("stop_session", "Stop Session").build(app)?;
+        stop_session = MenuItemBuilder::with_id("stop_session", TRAY_STOP_RECORDING).build(app)?;
         items.push(&stop_session);
     }
 
     items.extend([&sep3 as &dyn tauri::menu::IsMenuItem<tauri::Wry>, &quit]);
 
     Menu::with_items(app, &items)
+}
+
+/// One glyph shape per presence state, so a monochrome macOS template still
+/// carries the state. Off macOS the coloured icon stays visible on a dark
+/// taskbar.
+fn tray_icon(state: PresenceState) -> tauri::Result<tauri::image::Image<'static>> {
+    #[cfg(target_os = "macos")]
+    let bytes: &'static [u8] = match state {
+        PresenceState::Idle => include_bytes!("../icons/tray/macos-idle.png"),
+        PresenceState::RewindOn => include_bytes!("../icons/tray/macos-rewind-on.png"),
+        PresenceState::Capture => include_bytes!("../icons/tray/macos-capture.png"),
+        PresenceState::NeedsYou => include_bytes!("../icons/tray/macos-needs-you.png"),
+    };
+    #[cfg(not(target_os = "macos"))]
+    let bytes: &'static [u8] = match state {
+        PresenceState::Idle => include_bytes!("../icons/tray/windows-idle.png"),
+        PresenceState::RewindOn => include_bytes!("../icons/tray/windows-rewind-on.png"),
+        PresenceState::Capture => include_bytes!("../icons/tray/windows-capture.png"),
+        PresenceState::NeedsYou => include_bytes!("../icons/tray/windows-needs-you.png"),
+    };
+    tauri::image::Image::from_bytes(bytes)
+}
+
+fn presence_words(presence: &ShellPresence) -> String {
+    match presence.detail {
+        Some(detail) => format!("{} · {detail}", presence.title),
+        None => presence.title.to_string(),
+    }
 }
 
 /// Say why the library can't be opened, and quit once the user has read it. Returns at
@@ -199,10 +221,9 @@ type ShutdownSignal = Arc<watch::Sender<bool>>;
 
 /// Set of canonicalized directories the `audio-stream://` protocol handler
 /// and `delete_audio_files` will operate on. Seeded at startup from
-/// `$APP_DATA_DIR/audio` plus every distinct directory referenced by
-/// `session_audio_parts.file_path`, then appended whenever Rust finalizes a
-/// new part. Held in a sync `Mutex` because the protocol handler runs on a
-/// non-async thread.
+/// `$APP_DATA_DIR/audio` plus `audio_save_locations`, then appended whenever
+/// Rust records into a folder. Held in a
+/// sync `Mutex` because the protocol handler runs on a non-async thread.
 pub type TrustedAudioDirs = Arc<StdMutex<HashSet<PathBuf>>>;
 
 /// Path to the SQLite DB tauri-plugin-sql owns. Stored as state so commands
@@ -210,62 +231,57 @@ pub type TrustedAudioDirs = Arc<StdMutex<HashSet<PathBuf>>>;
 /// without re-resolving `app_config_dir` every time.
 pub type DbPath = Arc<PathBuf>;
 
-fn update_tray_menu(app: &AppHandle, is_capturing: bool, is_recording: bool) {
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let tray_state = app.state::<TrayState>();
-        let tray_guard = tray_state.lock().await;
-        if let Some(tray) = tray_guard.as_ref() {
-            if let Ok(menu) = build_tray_menu(&app, is_capturing, is_recording) {
-                let _ = tray.set_menu(Some(menu));
-            }
-        }
-    });
+/// Redraws the tray. Called only from the capture poll loop, so tray
+/// updates apply in presence order.
+async fn sync_tray(
+    app: &AppHandle,
+    presence: &ShellPresence,
+    presence_changed: bool,
+    is_capturing: bool,
+    is_recording: bool,
+) {
+    let tray_state = app.state::<TrayState>();
+    let tray_guard = tray_state.lock().await;
+    let Some(tray) = tray_guard.as_ref() else {
+        return;
+    };
+    let words = presence_words(presence);
+    if let Ok(menu) = build_tray_menu(app, &words, is_capturing, is_recording) {
+        let _ = tray.set_menu(Some(menu));
+    }
+    if !presence_changed {
+        return;
+    }
+    let _ = tray.set_tooltip(Some(format!("{TRAY_TOOLTIP_PREFIX}{words}")));
+    if let Ok(icon) = tray_icon(presence.state) {
+        // A template icon on macOS, recoloured for a light or dark menu bar; the same as
+        // `set_icon` elsewhere.
+        let _ = tray.set_icon_templated(Some(icon));
+    }
 }
 
-pub(crate) fn is_allowed_audio_path(audio_base_dir: &Path, abs_path: &Path) -> bool {
-    let resolved = match std::fs::canonicalize(abs_path) {
-        Ok(p) => p,
-        Err(_) => return false,
+/// The file the player may serve for `requested`: a full path, or a file name in the app's
+/// audio folder. Either way it must be a recording in a folder this device records into.
+fn playable(dirs: &[PathBuf], app_audio_dir: &Path, requested: &str) -> Result<PathBuf, u16> {
+    let path = Path::new(requested);
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else if requested.contains(['/', '\\', ':']) || requested.contains("..") {
+        return Err(400);
+    } else {
+        app_audio_dir.join(requested)
     };
-    let canonical_base = match std::fs::canonicalize(audio_base_dir) {
-        Ok(p) => p,
-        Err(_) => return false,
-    };
-    resolved.starts_with(canonical_base)
+    match own_audio::locate(dirs, &path) {
+        own_audio::Place::Own(real) => Ok(real),
+        own_audio::Place::Elsewhere => Err(403),
+        own_audio::Place::Missing => Err(404),
+    }
 }
 
-/// True if `abs_path` resolves under any of the directories registered in
-/// `TrustedAudioDirs`. The set is seeded from `session_audio_parts` at
-/// startup and grown whenever Rust finalizes a part, so it tracks every
-/// location the user has actually saved audio to — not just the current
-/// `audioSaveLocation` setting.
-pub(crate) fn audio_path_trusted(app: &AppHandle, abs_path: &Path) -> bool {
-    let Some(state) = app.try_state::<TrustedAudioDirs>() else {
-        return false;
-    };
-    let Ok(guard) = state.lock() else {
-        return false;
-    };
-    guard.iter().any(|dir| is_allowed_audio_path(dir, abs_path))
-}
-
-/// True if `dir` (canonicalized) is registered in `TrustedAudioDirs`. Useful
-/// when authorizing operations on a path whose target file may not exist —
-/// e.g. an idempotent delete where the row points at an already-removed file
-/// — because canonicalizing a missing file fails closed in
-/// `is_allowed_audio_path`.
-pub(crate) fn audio_dir_trusted(app: &AppHandle, dir: &Path) -> bool {
-    let Some(state) = app.try_state::<TrustedAudioDirs>() else {
-        return false;
-    };
-    let Ok(guard) = state.lock() else {
-        return false;
-    };
-    let Ok(canonical) = std::fs::canonicalize(dir) else {
-        return false;
-    };
-    guard.iter().any(|trusted| canonical.starts_with(trusted))
+pub(crate) fn trusted_audio_dirs(app: &AppHandle) -> Vec<PathBuf> {
+    app.try_state::<TrustedAudioDirs>()
+        .and_then(|state| Some(state.lock().ok()?.iter().cloned().collect()))
+        .unwrap_or_default()
 }
 
 /// Adds `dir`'s canonical form to the trusted set. Called from the
@@ -299,16 +315,17 @@ fn app_context() -> tauri::Context {
     tauri::generate_context!()
 }
 
-pub fn run() {
+fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     // The sync ceremony commands (T010e) are registered ONLY when the off-by-default
     // `sync` feature is on — the module and its deps (cr-sqlite/yapstack-crypto) exist
     // only there. `collect_commands!` cannot `#[cfg]` individual entries, so the builder
     // is constructed per-feature; the base command list is identical in both branches.
     #[cfg(not(feature = "sync"))]
-    let specta_builder =
+    let builder =
         tauri_specta::Builder::<tauri::Wry>::new().commands(tauri_specta::collect_commands![
             commands::health_check,
             commands::backend_ready,
+            commands::take_interrupted_recording,
             commands::audio::list_audio_devices,
             commands::audio::get_default_input_device,
             commands::audio::start_capture,
@@ -317,6 +334,7 @@ pub fn run() {
             commands::audio::check_system_audio_permission,
             commands::audio::get_buffer_info,
             commands::audio::peek_capture_energy,
+            commands::audio_level::get_rewind_waveform,
             commands::capture::delete_session_wav,
             commands::capture::delete_audio_files,
             commands::capture::audio_files_exist,
@@ -335,30 +353,52 @@ pub fn run() {
             commands::live_transcription::stop_live_transcription,
             commands::live_transcription::get_live_transcription_status,
             commands::dictation::clipboard_paste,
+            commands::polish::polish_text,
+            commands::polish::set_polish_lexicon,
+            commands::polish::restore_polish_spellings,
             commands::system_volume::apply_volume_duck,
             commands::system_volume::restore_volume,
             commands::permissions::check_screen_capture_permission,
             commands::permissions::request_screen_capture_permission,
+            commands::permissions::check_microphone_permission,
+            commands::permissions::check_accessibility_permission,
+            commands::permissions::check_automation_permission,
+            commands::permissions::open_privacy_settings,
             commands::get_autostart_enabled,
             commands::set_autostart_enabled,
             commands::show_overlay_panel,
             commands::hide_overlay_panel,
-            commands::get_cursor_position,
-            commands::set_overlay_ignore_cursor_events,
+            commands::presence::get_shell_presence,
+            commands::presence::claim_shell_presence,
+            commands::tray_panel::hide_tray_panel,
+            commands::tray_panel::fit_tray_panel,
+            commands::tray_panel::paste_from_panel,
+            commands::ambient::fit_ambient,
+            commands::ambient::active_ambient_display,
             commands::logs::get_recent_logs,
             commands::logs::clear_logs,
             commands::logs::get_log_dir,
             commands::logs::reveal_log_dir,
+            commands::logs::read_recording_journal,
             commands::logs::log_frontend,
             db_service::db_execute,
             db_service::db_select,
+            commands::search::search_library,
             commands::export::write_text_file,
+            commands::agents::get_agent_snippet,
+            commands::agents::test_agent_connection,
+            commands::agents::get_agent_access,
+            commands::agents::set_agent_access_enabled,
+            commands::agents::set_agent_view,
+            commands::agents::get_agent_activity,
+            commands::agents::clear_agent_activity,
         ]);
     #[cfg(feature = "sync")]
-    let specta_builder =
+    let builder =
         tauri_specta::Builder::<tauri::Wry>::new().commands(tauri_specta::collect_commands![
             commands::health_check,
             commands::backend_ready,
+            commands::take_interrupted_recording,
             commands::audio::list_audio_devices,
             commands::audio::get_default_input_device,
             commands::audio::start_capture,
@@ -367,6 +407,7 @@ pub fn run() {
             commands::audio::check_system_audio_permission,
             commands::audio::get_buffer_info,
             commands::audio::peek_capture_energy,
+            commands::audio_level::get_rewind_waveform,
             commands::capture::delete_session_wav,
             commands::capture::delete_audio_files,
             commands::capture::audio_files_exist,
@@ -385,23 +426,37 @@ pub fn run() {
             commands::live_transcription::stop_live_transcription,
             commands::live_transcription::get_live_transcription_status,
             commands::dictation::clipboard_paste,
+            commands::polish::polish_text,
+            commands::polish::set_polish_lexicon,
+            commands::polish::restore_polish_spellings,
             commands::system_volume::apply_volume_duck,
             commands::system_volume::restore_volume,
             commands::permissions::check_screen_capture_permission,
             commands::permissions::request_screen_capture_permission,
+            commands::permissions::check_microphone_permission,
+            commands::permissions::check_accessibility_permission,
+            commands::permissions::check_automation_permission,
+            commands::permissions::open_privacy_settings,
             commands::get_autostart_enabled,
             commands::set_autostart_enabled,
             commands::show_overlay_panel,
             commands::hide_overlay_panel,
-            commands::get_cursor_position,
-            commands::set_overlay_ignore_cursor_events,
+            commands::presence::get_shell_presence,
+            commands::presence::claim_shell_presence,
+            commands::tray_panel::hide_tray_panel,
+            commands::tray_panel::fit_tray_panel,
+            commands::tray_panel::paste_from_panel,
+            commands::ambient::fit_ambient,
+            commands::ambient::active_ambient_display,
             commands::logs::get_recent_logs,
             commands::logs::clear_logs,
             commands::logs::get_log_dir,
             commands::logs::reveal_log_dir,
+            commands::logs::read_recording_journal,
             commands::logs::log_frontend,
             db_service::db_execute,
             db_service::db_select,
+            commands::search::search_library,
             sync::sync_probe,
             sync::sync_status,
             sync::sync_signup,
@@ -409,12 +464,33 @@ pub fn run() {
             sync::sync_login_finish,
             sync::sync_recover,
             sync::sync_change_password,
+            sync::sync_account_switch,
             sync::sync_enable,
             sync::sync_approve_device,
             sync::sync_sign_out,
             sync::sync_disable,
             sync::sync_remove_device,
             sync::sync_forget_account,
+            sync::sync_accept_device_list,
+            sync::sync_refused_device_list,
+            sync::sync_decline_device,
+            sync::sync_dismiss_added_device,
+            sync::sync_pairing_offered,
+            sync::sync_pair_start,
+            sync::sync_pair_status,
+            sync::sync_pair_compare,
+            sync::sync_pair_identity_check,
+            sync::sync_pair_add_with_biometrics,
+            sync::sync_pair_add_with_password,
+            sync::sync_pair_cancel,
+            sync::sync_pair_read_code,
+            sync::sync_pair_accept,
+            sync::sync_pair_new_status,
+            sync::sync_pair_new_cancel,
+            sync::sync_pair_start_as_new_device,
+            sync::sync_paired_question,
+            sync::sync_paired_yes,
+            sync::sync_paired_no,
             sync::audio_enqueue_session,
             sync::audio_retry_failed_uploads,
             sync::sync_retry_crypto_quarantine,
@@ -425,45 +501,63 @@ pub fn run() {
             sync::audio_cache_stats,
             sync::audio_cache_clear,
             commands::export::write_text_file,
+            commands::agents::get_agent_snippet,
+            commands::agents::test_agent_connection,
+            commands::agents::get_agent_access,
+            commands::agents::set_agent_access_enabled,
+            commands::agents::set_agent_view,
+            commands::agents::get_agent_activity,
+            commands::agents::clear_agent_activity,
         ]);
 
-    #[cfg(debug_assertions)]
-    {
-        let types_path = "../src/lib/types.ts";
-        specta_builder
-            .export(
-                specta_typescript::Typescript::default()
-                    .header("// @ts-nocheck")
-                    .bigint(specta_typescript::BigIntExportBehavior::Number)
-                    .formatter(specta_typescript::formatter::prettier),
-                types_path,
-            )
-            .expect("failed to export specta types");
-        // Specta + the prettier formatter leaves trailing whitespace on
-        // JSDoc comment continuation lines (e.g. ` * ` produced from a Rust
-        // doc-comment with a blank intermediate line). Prettier doesn't
-        // normalize them and `git diff --check` flags them as "trailing
-        // whitespace". Strip per-line as a post-export pass so the
-        // generated file is clean every time and future regenerations
-        // can't reintroduce the diff noise.
-        if let Ok(contents) = std::fs::read_to_string(types_path) {
-            let trimmed: String = contents
-                .lines()
-                .map(str::trim_end)
-                .collect::<Vec<_>>()
-                .join("\n");
-            // Preserve a final newline if the original had one.
-            let needs_trailing_newline = contents.ends_with('\n');
-            let out = if needs_trailing_newline {
-                format!("{trimmed}\n")
-            } else {
-                trimmed
-            };
-            if out != contents {
-                let _ = std::fs::write(types_path, out);
-            }
+    builder
+}
+
+/// Writes the command and DTO types to `src/lib/types.ts`, relative to the
+/// crate root (debug builds at launch, or the `export_specta_types` test).
+#[cfg(debug_assertions)]
+fn export_types(builder: &tauri_specta::Builder<tauri::Wry>) {
+    let types_path = "../src/lib/types.ts";
+    builder
+        .export(
+            specta_typescript::Typescript::default()
+                .header("// @ts-nocheck")
+                .bigint(specta_typescript::BigIntExportBehavior::Number)
+                .formatter(specta_typescript::formatter::prettier),
+            types_path,
+        )
+        .expect("failed to export specta types");
+    // Specta + the prettier formatter leaves trailing whitespace on
+    // JSDoc comment continuation lines (e.g. ` * ` produced from a Rust
+    // doc-comment with a blank intermediate line). Prettier doesn't
+    // normalize them and `git diff --check` flags them as "trailing
+    // whitespace". Strip per-line as a post-export pass so the
+    // generated file is clean every time and future regenerations
+    // can't reintroduce the diff noise.
+    if let Ok(contents) = std::fs::read_to_string(types_path) {
+        let trimmed: String = contents
+            .lines()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n");
+        // Preserve a final newline if the original had one.
+        let needs_trailing_newline = contents.ends_with('\n');
+        let out = if needs_trailing_newline {
+            format!("{trimmed}\n")
+        } else {
+            trimmed
+        };
+        if out != contents {
+            let _ = std::fs::write(types_path, out);
         }
     }
+}
+
+pub fn run() {
+    let specta_builder = specta_builder();
+
+    #[cfg(debug_assertions)]
+    export_types(&specta_builder);
 
     let mut builder = tauri::Builder::default();
     // Must be the first plugin registered so a second launch short-circuits
@@ -516,39 +610,27 @@ pub fn run() {
                     .unwrap();
             }
 
-            // If the decoded path is absolute, use it directly (custom save location)
-            // after verifying it resolves within the app data audio directory.
-            // Otherwise, resolve relative to the default audio directory.
-            let file_path = if std::path::Path::new(decoded_path.as_ref()).is_absolute() {
-                let abs_path = std::path::PathBuf::from(decoded_path.as_ref());
-                if !audio_path_trusted(ctx.app_handle(), &abs_path) {
+            let app_audio_dir = match ctx.app_handle().path().app_data_dir() {
+                Ok(d) => d.join("audio"),
+                Err(_) => {
                     return tauri::http::Response::builder()
-                        .status(403)
+                        .status(500)
                         .body(Vec::new())
-                        .unwrap();
+                        .unwrap()
                 }
-                abs_path
-            } else {
-                // No path traversal in relative filenames
-                if decoded_path.contains('/')
-                    || decoded_path.contains('\\')
-                    || decoded_path.contains("..")
-                {
+            };
+            let file_path = match playable(
+                &trusted_audio_dirs(ctx.app_handle()),
+                &app_audio_dir,
+                decoded_path.as_ref(),
+            ) {
+                Ok(path) => path,
+                Err(status) => {
                     return tauri::http::Response::builder()
-                        .status(400)
+                        .status(status)
                         .body(Vec::new())
-                        .unwrap();
+                        .unwrap()
                 }
-                let app_data_dir = match ctx.app_handle().path().app_data_dir() {
-                    Ok(d) => d,
-                    Err(_) => {
-                        return tauri::http::Response::builder()
-                            .status(500)
-                            .body(Vec::new())
-                            .unwrap()
-                    }
-                };
-                app_data_dir.join("audio").join(decoded_path.as_ref())
             };
             let content_type = if file_path.extension().is_some_and(|e| e == "mp3") {
                 "audio/mpeg"
@@ -635,6 +717,13 @@ pub fn run() {
         })
         .manage(Arc::new(Mutex::new(AudioManager::new())) as commands::audio::AudioManagerState)
         .manage(Arc::new(Mutex::new(None::<TrayIcon>)) as TrayState)
+        .manage(commands::tray_panel::TrayIconBounds::default())
+        .manage(commands::ambient::AmbientPlacement::default())
+        .manage(commands::pointer_display::Following::default())
+        .manage(commands::pointer_display::ActiveDisplay::default())
+        .manage(commands::audio_level::LevelStream::default())
+        .manage(quit_guard::QuitGuard::default())
+        .manage(Arc::new(commands::presence::PresenceHub::new()) as commands::presence::PresenceHubState)
         .manage(
             Arc::new(Mutex::new(commands::live_transcription::LiveTranscriptionSlots::new()))
                 as commands::live_transcription::LiveTranscriptionState,
@@ -642,7 +731,9 @@ pub fn run() {
         .manage(Arc::new(StdMutex::new(None)) as commands::live_transcription::RestartIntentInbox)
         .manage(Arc::new(AtomicBool::new(false)) as commands::live_transcription::LiveSessionPresent)
         .manage(Arc::new(commands::BackendReadyFlag::new()) as commands::BackendReadyState)
+        .manage(Arc::new(StdMutex::new(None)) as commands::InterruptedRecordingInbox)
         .manage(Arc::new(StdMutex::new(HashSet::<PathBuf>::new())) as TrustedAudioDirs)
+        .manage(commands::polish::PolishLexiconState::default())
         .manage({
             let (tx, _) = watch::channel(false);
             Arc::new(tx) as ShutdownSignal
@@ -792,6 +883,7 @@ pub fn run() {
                 }
             };
             app.manage(db_service.clone());
+            db_service.renumber_search_in_background();
 
             // YapStack Sync runtime (deliverable A): manage the drain handle and,
             // if the keychain holds an enabled session, start the encrypted
@@ -856,60 +948,50 @@ pub fn run() {
             let me = sync::current_device_fingerprint();
             #[cfg(not(feature = "sync"))]
             let me: Option<String> = None;
-            db::ensure_runtime_schema(&db_path, me.as_deref());
+            let interrupted = db::ensure_runtime_schema(&db_path, me.as_deref());
+            if let Ok(mut inbox) = app.state::<commands::InterruptedRecordingInbox>().lock() {
+                *inbox = interrupted;
+            }
 
-            // Seed the trusted-audio-dirs set from existing parts rows + the
-            // default audio dir, then sweep those dirs for orphan files left
-            // by a crash between WAV finalize and the prior FE-driven INSERT.
+            // Seed the trusted-audio-dirs set from the folders this device has
+            // recorded into, then sweep those dirs for orphan files left by a
+            // crash between WAV finalize and the prior FE-driven INSERT.
             let app_audio_dir = app_data_dir.join("audio");
             let trusted_dirs = db::list_audio_part_directories(&db_path, &app_audio_dir);
             db::reconcile_audio_parts(&db_path, &trusted_dirs);
-            // Re-list after reconciliation so newly-recovered parts'
-            // directories land in the trusted set.
-            let trusted_dirs = db::list_audio_part_directories(&db_path, &app_audio_dir);
             if let Some(state) = app.try_state::<TrustedAudioDirs>() {
                 if let Ok(mut guard) = state.lock() {
                     guard.extend(trusted_dirs);
                 }
             }
 
-            let menu = build_tray_menu(app.handle(), false, false)?;
+            let presence = app
+                .state::<commands::presence::PresenceHubState>()
+                .current();
+            let words = presence_words(&presence);
+            let menu = build_tray_menu(app.handle(), &words, false, false)?;
 
-            // macOS uses a monochrome template glyph tinted by the system;
-            // `icon_as_template` is a no-op elsewhere, and the black glyph
-            // vanishes on the dark Win10/11 taskbar. Off macOS, fall back to
-            // the bundled colored window icon so the tray stays visible — the
-            // tray is the only re-entry point after close-to-tray.
-            #[cfg(target_os = "macos")]
-            let tray_builder = TrayIconBuilder::new()
-                .icon(tauri::image::Image::from_bytes(include_bytes!(
-                    "../icons/tray-icon.png"
-                ))?)
-                .icon_as_template(true);
-            #[cfg(not(target_os = "macos"))]
-            let tray_builder = {
-                let mut b = TrayIconBuilder::new();
-                if let Some(icon) = app.default_window_icon() {
-                    b = b.icon(icon.clone());
-                }
-                b
-            };
-
-            let tray = tray_builder
+            // `icon_templated` draws a template only on macOS. Elsewhere the
+            // coloured icon keeps the tray visible on a dark taskbar — the tray
+            // is the only re-entry point after close-to-tray.
+            let tray = TrayIconBuilder::new()
+                .icon_templated(tray_icon(presence.state)?)
+                .tooltip(format!("{TRAY_TOOLTIP_PREFIX}{words}"))
                 .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_tray_icon_event(|tray, event| {
+                    commands::tray_panel::on_tray_event(tray.app_handle(), &event);
+                })
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "start_capture" => {
                         let app = app.clone();
                         tauri::async_runtime::spawn(async move {
                             let state = app.state::<commands::audio::AudioManagerState>();
                             let mut manager = state.lock().await;
-                            if manager
-                                .start_capture(yapstack_common::types::CaptureSource::MicOnly, None)
-                                .is_ok()
-                            {
-                                drop(manager);
-                                update_tray_menu(&app, true, false);
-                            }
+                            let _ = manager
+                                .start_capture(yapstack_common::types::CaptureSource::MicOnly, None);
+                            drop(manager);
+                            commands::presence::signal_edge(&app);
                         });
                     }
                     "stop_capture" => {
@@ -917,10 +999,9 @@ pub fn run() {
                         tauri::async_runtime::spawn(async move {
                             let state = app.state::<commands::audio::AudioManagerState>();
                             let mut manager = state.lock().await;
-                            if manager.stop_all().is_ok() {
-                                drop(manager);
-                                update_tray_menu(&app, false, false);
-                            }
+                            let _ = manager.stop_all();
+                            drop(manager);
+                            commands::presence::signal_edge(&app);
                         });
                     }
                     "new_session" => {
@@ -953,11 +1034,7 @@ pub fn run() {
                     "open" => {
                         show_main_window(app);
                     }
-                    "quit" => {
-                        let shutdown = app.state::<ShutdownSignal>();
-                        let _ = shutdown.send(true);
-                        app.exit(0);
-                    }
+                    "quit" => app.exit(0),
                     _ => {}
                 })
                 .build(app)?;
@@ -988,23 +1065,30 @@ pub fn run() {
                 app.state::<ShutdownSignal>().subscribe(),
             );
 
-            // Spawn background event emitter for capture status + buffer info + tray updates
-            // Only emits when values actually change to avoid flooding the webview.
+            // Background emitter for capture status, buffer info, presence
+            // and the tray. Wakes every 500 ms, and at once on a presence
+            // edge, so a dictation shorter than one poll still flips the
+            // icon. Only emits when values change.
             let audio_state = app.state::<AudioManagerState>().inner().clone();
             let live_state = app
                 .state::<commands::live_transcription::LiveTranscriptionState>()
                 .inner()
                 .clone();
+            let presence = app
+                .state::<commands::presence::PresenceHubState>()
+                .inner()
+                .clone();
             let handle = app.handle().clone();
             let mut shutdown_rx = app.state::<ShutdownSignal>().subscribe();
             tauri::async_runtime::spawn(async move {
+                use commands::presence::{CaptureTruth, Mic, Session, PRESENCE_EVENT};
                 let mut prev_status: Option<CaptureStatusDto> = None;
                 let mut prev_buffer: Option<BufferStatusDto> = None;
-                let mut prev_capturing: Option<bool> = None;
-                let mut prev_recording: Option<bool> = None;
+                let mut prev_menu: Option<(bool, bool)> = None;
                 loop {
                     let should_stop = tokio::select! {
                         _ = tokio::time::sleep(Duration::from_millis(500)) => false,
+                        _ = presence.edge() => false,
                         _ = shutdown_rx.changed() => true,
                     };
                     if should_stop {
@@ -1018,18 +1102,19 @@ pub fn run() {
                     };
                     drop(manager);
 
-                    let is_capturing =
-                        matches!(status.state, commands::audio::CaptureStateDto::Capturing);
-                    let is_recording = {
-                        let guard = live_state.lock().await;
-                        // Tray "recording" indicator reflects the session
-                        // slot only — dictation is short-lived and shouldn't
-                        // flip the menu state.
-                        guard
-                            .session
-                            .runtime()
-                            .is_some_and(|r| r.controller.is_running())
+                    let mic = match status.state {
+                        commands::audio::CaptureStateDto::Idle => Mic::Closed,
+                        commands::audio::CaptureStateDto::Capturing => Mic::Open,
+                        commands::audio::CaptureStateDto::Error => Mic::Failed,
                     };
+                    let truth = CaptureTruth::read(mic, &*live_state.lock().await);
+                    handle
+                        .state::<quit_guard::QuitGuard>()
+                        .observe(&handle, truth.session);
+                    let changed = presence.update(truth);
+                    if let Some(p) = &changed {
+                        let _ = handle.emit(PRESENCE_EVENT, p);
+                    }
 
                     if prev_status.as_ref() != Some(&status) {
                         let _ = handle.emit("capture-status", &status);
@@ -1042,11 +1127,14 @@ pub fn run() {
                         let _ = handle.emit("buffer-info", &buffer_info);
                         prev_buffer = Some(buffer_info);
                     }
-                    if prev_capturing != Some(is_capturing) || prev_recording != Some(is_recording)
-                    {
-                        update_tray_menu(&handle, is_capturing, is_recording);
-                        prev_capturing = Some(is_capturing);
-                        prev_recording = Some(is_recording);
+
+                    // Saving still blocks starting a session or pausing
+                    // Rewind, so the menu treats it as recording.
+                    let menu = (mic == Mic::Open, truth.session != Session::None);
+                    if changed.is_some() || prev_menu != Some(menu) {
+                        let current = changed.unwrap_or_else(|| presence.current());
+                        sync_tray(&handle, &current, changed.is_some(), menu.0, menu.1).await;
+                        prev_menu = Some(menu);
                     }
                 }
             });
@@ -1061,23 +1149,15 @@ pub fn run() {
 
             // Convert overlay windows to NSPanels for fullscreen visibility
             #[cfg(target_os = "macos")]
-            for label in [WINDOW_DICTATION, WINDOW_RECORDING_INDICATOR, WINDOW_INSIGHT] {
+            for label in [WINDOW_DICTATION, WINDOW_INSIGHT] {
                 if let Some(window) = app.get_webview_window(label) {
                     let panel = window
                         .to_panel::<OverlayPanel>()
                         .expect("failed to convert overlay window to panel");
                     panel.set_level(PanelLevel::MainMenu.value());
-                    // Base panel style: non-activating so clicking it never
-                    // steals focus from the app the user is working in. The
-                    // insight overlay is additionally user-resizable (its
-                    // tauri.conf entry sets `resizable: true`); without the
-                    // Resizable mask bit here, NSPanel conversion would silently
-                    // drop that. The dictation bubble and recording indicator
-                    // are intentionally fixed-size, so they keep the bare mask.
-                    let mut style = StyleMask::empty().nonactivating_panel();
-                    if label == WINDOW_INSIGHT {
-                        style = style.resizable();
-                    }
+                    // Non-activating, so clicking it never steals focus from
+                    // the app the user is working in.
+                    let style = StyleMask::empty().nonactivating_panel();
                     if let Err(e) = panel.set_style_mask(style.into()) {
                         tracing::error!(window = label, "failed to set panel style mask: {e}");
                     }
@@ -1089,6 +1169,14 @@ pub fn run() {
                     );
                 }
             }
+
+            commands::tray_panel::install(app.handle());
+            commands::ambient::install(app.handle());
+            #[cfg(target_os = "macos")]
+            commands::pointer_display::watch_screens(app.handle());
+            #[cfg(target_os = "macos")]
+            commands::pointer_display::watch_focus(app.handle());
+            quit_guard::install(app.handle());
 
             // Every command dependency is managed — unblock frontends that
             // gate on `backend_ready` before their first engine command.
@@ -1106,18 +1194,23 @@ pub fn run() {
             std::process::exit(1);
         })
         .run(|_app, event| match event {
+            // `quit_without_library` closed the windows; its box is still up.
+            RunEvent::ExitRequested {
+                code: None, api, ..
+            } if _app.try_state::<db_service::DbServiceState>().is_none() => {
+                api.prevent_exit();
+            }
+            RunEvent::ExitRequested { api, .. } => {
+                if _app.state::<quit_guard::QuitGuard>().on_exit_requested(_app, &api) {
+                    let _ = _app.state::<ShutdownSignal>().send(true);
+                }
+            }
             #[cfg(target_os = "macos")]
             RunEvent::Reopen {
                 has_visible_windows: false,
                 ..
             } => {
                 show_main_window(_app);
-            }
-            // `quit_without_library` closed the windows; its box is still up.
-            RunEvent::ExitRequested {
-                code: None, api, ..
-            } if _app.try_state::<db_service::DbServiceState>().is_none() => {
-                api.prevent_exit();
             }
             RunEvent::Exit => {
                 // The aptabase plugin's own on_event handler calls flush_blocking()
@@ -1136,7 +1229,55 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_player_serves_only_recordings_in_the_recording_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().canonicalize().unwrap();
+        let (audio, saved, other) = (base.join("audio"), base.join("saved"), base.join("other"));
+        for dir in [&audio, &saved, &other] {
+            std::fs::create_dir(dir).unwrap();
+            std::fs::write(dir.join("s.0.wav"), b"audio").unwrap();
+        }
+        let dirs = [audio.clone(), saved.clone()];
+        let full = |dir: &Path| dir.join("s.0.wav").to_string_lossy().into_owned();
+        assert_eq!(
+            playable(&dirs, &audio, "s.0.wav"),
+            Ok(audio.join("s.0.wav"))
+        );
+        assert_eq!(
+            playable(&dirs, &audio, &full(&saved)),
+            Ok(saved.join("s.0.wav"))
+        );
+        assert_eq!(playable(&dirs, &audio, &full(&other)), Err(403));
+        assert_eq!(playable(&[saved], &audio, "s.0.wav"), Err(403));
+        assert_eq!(playable(&dirs, &audio, "gone.0.wav"), Err(404));
+        for name in ["../other/s.0.wav", "C:s.0.wav", r"other\s.0.wav", ".."] {
+            assert_eq!(playable(&dirs, &audio, name), Err(400), "{name}");
+        }
+    }
     use std::path::PathBuf;
+
+    /// Regenerates `src/lib/types.ts` without launching the app:
+    /// `cargo test -p yapstack-desktop --features sync -- --ignored export_specta_types`.
+    #[test]
+    #[ignore]
+    fn export_specta_types() {
+        export_types(&specta_builder());
+    }
+
+    /// `yapstack-mcp` finds the app's files with its own resolver. A Tauri
+    /// upgrade that moved `app_config_dir()` would split them (ADR 0009).
+    #[test]
+    fn agent_server_resolves_the_app_config_dir_tauri_does() {
+        let app = tauri::test::mock_builder()
+            .build(tauri::generate_context!(test = true))
+            .expect("mock app");
+        assert_eq!(
+            app.path().app_config_dir().ok(),
+            yapstack_library::paths::app_config_dir()
+        );
+    }
 
     fn test_temp_dir() -> PathBuf {
         let unique = format!(
@@ -1150,41 +1291,6 @@ mod tests {
         let dir = std::env::temp_dir().join(unique);
         std::fs::create_dir_all(&dir).expect("create temp test dir");
         dir
-    }
-
-    #[test]
-    fn allowed_audio_path_rejects_outside_base() {
-        let dir = test_temp_dir();
-        let base = dir.join("audio");
-        std::fs::create_dir_all(&base).expect("create base");
-
-        let outside = dir.join("outside.wav");
-        std::fs::write(&outside, b"wav").expect("write outside");
-        assert!(!is_allowed_audio_path(&base, &outside));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn allowed_audio_path_accepts_inside_base() {
-        let dir = test_temp_dir();
-        let base = dir.join("audio");
-        std::fs::create_dir_all(&base).expect("create base");
-
-        let inside = base.join("clip.wav");
-        std::fs::write(&inside, b"wav").expect("write inside");
-        assert!(is_allowed_audio_path(&base, &inside));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn allowed_audio_path_fails_closed_when_base_missing() {
-        let dir = test_temp_dir();
-        let base = dir.join("audio");
-        let outside = dir.join("outside.wav");
-        std::fs::write(&outside, b"wav").expect("write outside");
-
-        assert!(!is_allowed_audio_path(&base, &outside));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// R7 fresh-install boot regression: run the setup-equivalent boot sequence

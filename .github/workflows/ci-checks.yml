@@ -10,6 +10,32 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  changes:
+    name: Changed scopes
+    # Pull requests skip the Rust and Frontend jobs their diff can't affect;
+    # pushes to main run everything (release.yml checks those results).
+    # scripts/check-changed.mjs holds the path table `pnpm check:changed` uses.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.scopes.outputs.rust }}
+      frontend: ${{ steps.scopes.outputs.frontend }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          # A PR checks out its merge commit, whose first parent is the base
+          # tip, so two commits hold the whole PR diff.
+          fetch-depth: 2
+
+      - name: Classify changed paths
+        id: scopes
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            node scripts/check-changed.mjs --print-scopes --base HEAD^1
+          else
+            printf 'rust=true\nfrontend=true\n'
+          fi | tee -a "$GITHUB_OUTPUT"
+
   rust-fmt:
     name: Rust Format
     runs-on: ubuntu-latest
@@ -25,16 +51,38 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      - name: Check Tauri npm/Rust version alignment
-        # `tauri build` rejects npm/Rust plugin pairs whose major.minor differ.
-        run: node scripts/check-tauri-versions.mjs
+      - name: Repo-hygiene checks
+        # The MECHANICAL list in scripts/check-changed.mjs, the same one
+        # `pnpm check` runs: the path-scope test, Tauri version alignment,
+        # lockfile singletons and numbered-ledger uniqueness.
+        run: node scripts/check-changed.mjs --mechanical
 
-      - name: Check lockfile singleton packages
-        # ProseMirror and React break at runtime when two versions are loaded.
-        run: node scripts/check-lockfile-singletons.mjs
+      - name: Check changelog fragments
+        # The same `changelog:check` script `pnpm check` runs.
+        run: npm run --silent changelog:check
+
+      - name: Check the iPhone's model catalogue matches the desktop's
+        # The iPhone ships copies of the desktop's catalogue and its vectors; a drifted copy
+        # names models differently on the two.
+        run: |
+          status=0
+          while read -r desktop ios; do
+            if [ ! -f "$desktop" ]; then
+              echo "Skipping $ios: $desktop is not on this branch."
+            elif ! cmp "$desktop" "$ios"; then
+              echo "::error file=$ios::$ios differs from $desktop. Copy the desktop file over it."
+              status=1
+            fi
+          done <<'EOF'
+          apps/desktop/src/lib/model-catalogue.json apps/ios/Packages/YapCore/Sources/YapCore/Resources/model-catalogue.json
+          apps/desktop/src/lib/model-catalogue-vectors.json apps/ios/Packages/YapCore/Tests/Fixtures/model-catalogue-vectors.json
+          EOF
+          exit $status
 
   rust:
     name: Rust (macos-latest)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -74,10 +122,16 @@ jobs:
         # exist before linking. Locally `scripts/build-transcription-sidecar.sh`
         # copies them from target/<triple>/<profile>/; in CI we just
         # need the files to exist so cargo check / clippy / test pass.
+        # yapstack-mcp is staged as a real debug build, not an empty file:
+        # tauri-build copies every externalBin to target/debug/<name>, the
+        # same path cargo writes the yapstack-mcp binary its stdio tests
+        # spawn, so a placeholder there would replace the binary under test.
         run: |
           mkdir -p apps/desktop/src-tauri/binaries
           touch apps/desktop/src-tauri/binaries/yapstack-transcription-sidecar-aarch64-apple-darwin
           touch apps/desktop/src-tauri/binaries/libwebgpu_dawn.dylib
+          cargo build -p yapstack-mcp
+          cp target/debug/yapstack-mcp apps/desktop/src-tauri/binaries/yapstack-mcp-aarch64-apple-darwin
 
       - name: Clippy
         run: cargo clippy --all -- -D warnings
@@ -85,8 +139,13 @@ jobs:
       - name: Run tests
         run: cargo test --all
 
+      - name: Agent server has no network crates
+        run: scripts/check-mcp-no-network.sh
+
   rust-sync:
     name: Rust sync feature (macos-latest)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     # `cargo test --all` above builds the desktop crate without its `sync` feature, so the
     # desktop-side sync guards (migration runner on a CRR DB, CreateSyncTable, the drain's
     # boot heal, lane status) only run here. Release builds use `-f sync`.
@@ -124,6 +183,8 @@ jobs:
           mkdir -p apps/desktop/src-tauri/binaries
           touch apps/desktop/src-tauri/binaries/yapstack-transcription-sidecar-aarch64-apple-darwin
           touch apps/desktop/src-tauri/binaries/libwebgpu_dawn.dylib
+          cargo build -p yapstack-mcp
+          cp target/debug/yapstack-mcp apps/desktop/src-tauri/binaries/yapstack-mcp-aarch64-apple-darwin
 
       - name: Clippy (desktop, sync)
         run: cargo clippy -p yapstack-desktop --features sync --all-targets -- -D warnings
@@ -133,6 +194,8 @@ jobs:
 
   rust-fluidaudio:
     name: Rust fluidaudio feature (macos-26)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     # The sidecar's `fluidaudio` feature (ADR 0008) builds a Swift package
     # from build.rs, so it needs Swift 6.2+ and is only built on Apple
     # silicon. The other macOS jobs never enable it.
@@ -196,6 +259,8 @@ jobs:
 
   rust-windows:
     name: Rust (windows-latest)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: windows-latest
     timeout-minutes: 75
     steps:
@@ -223,12 +288,14 @@ jobs:
         # runtime set), and tauri-build HARD-FAILS on a glob that matches
         # zero files — release builds stage the real DLLs, this leg only
         # needs the glob to match. Mirrors the macOS leg's framework-dylib
-        # placeholder.
+        # placeholder. yapstack-mcp is a real debug build, as on the macOS leg.
         shell: bash
         run: |
           mkdir -p apps/desktop/src-tauri/binaries
           touch apps/desktop/src-tauri/binaries/yapstack-transcription-sidecar-x86_64-pc-windows-msvc.exe
           touch apps/desktop/src-tauri/binaries/webgpu_dawn.dll
+          cargo build -p yapstack-mcp
+          cp target/debug/yapstack-mcp.exe apps/desktop/src-tauri/binaries/yapstack-mcp-x86_64-pc-windows-msvc.exe
 
       - name: Clippy
         run: cargo clippy --all -- -D warnings
@@ -246,19 +313,68 @@ jobs:
         # /FORCE:MULTIPLE: the vendored cr-sqlite no_std bundle (crsql_bundle)
         # defines its own `rust_eh_personality`, which collides with libstd's on
         # the MSVC linker in yapstack-sync's test binaries (same as release.yml).
-        run: cargo test --all
+        # --no-fail-fast: few people build on Windows, so one run lists every failure.
+        run: cargo test --all --no-fail-fast
         env:
           RUSTFLAGS: "-Clink-arg=/FORCE:MULTIPLE"
+          # Gives test binaries the manifest they need to load. See the script.
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER: pwsh -NoProfile -File ${{ github.workspace }}\scripts\windows-test-runner.ps1
+
+  rust-sync-windows:
+    name: Rust sync setup (windows-latest)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    # The Windows release ships the `sync` feature. This runs the part that swaps database
+    # files, where Windows differs: a file that is still open can't be renamed.
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@4be9e76fd7c4901c61fb841f559994984270fce7 # stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install pinned nightly for the vendored cr-sqlite bundle
+        # See the Rust sync feature (macos-latest) job.
+        run: rustup toolchain install nightly-2023-10-05 --profile minimal
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ci-windows-latest-sync
+          cache-directories: ~/AppData/Local/ort.pyke.io
+
+      - name: Create sidecar + DLL placeholders
+        # See the Rust (windows-latest) job.
+        shell: bash
+        run: |
+          mkdir -p apps/desktop/src-tauri/binaries
+          touch apps/desktop/src-tauri/binaries/yapstack-transcription-sidecar-x86_64-pc-windows-msvc.exe
+          touch apps/desktop/src-tauri/binaries/webgpu_dawn.dll
+          cargo build -p yapstack-mcp
+          cp target/debug/yapstack-mcp.exe apps/desktop/src-tauri/binaries/yapstack-mcp-x86_64-pc-windows-msvc.exe
+
+      - name: Run the cutover, swap and recovery tests (desktop, sync)
+        # /FORCE:MULTIPLE: see the Rust (windows-latest) job.
+        run: cargo test -p yapstack-desktop --features sync --lib -- cutover swap recover rollback a_copy_that another_program
+        env:
+          RUSTFLAGS: "-Clink-arg=/FORCE:MULTIPLE"
+          # Gives test binaries the manifest they need to load. See the script.
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER: pwsh -NoProfile -File ${{ github.workspace }}\scripts\windows-test-runner.ps1
 
   frontend:
     name: Frontend
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # 24: db-runtime-schema.test.ts imports node:sqlite, which Node 22's
           # Vite can't resolve as a built-in.
@@ -291,3 +407,19 @@ jobs:
 
       - name: Test
         run: pnpm --filter @yapstack/desktop test
+
+  ci-ok:
+    name: ci-ok
+    # The one check branch protection requires: every job passed or was
+    # skipped by the path filter.
+    if: always()
+    needs: [changes, rust-fmt, rust, rust-sync, rust-fluidaudio, rust-windows, rust-sync-windows, frontend]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require success or a path-filter skip
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$NEEDS" | jq -e 'all(.[]; .result == "success" or .result == "skipped")' > /dev/null
