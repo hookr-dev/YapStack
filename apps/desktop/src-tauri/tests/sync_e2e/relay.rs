@@ -20,6 +20,15 @@ pub struct Relay {
     own: Option<Own>,
 }
 
+/// One container of a relay this test started, ready to be killed.
+pub struct KillSwitch(String);
+
+impl KillSwitch {
+    pub fn pull(&self) -> Result<(), String> {
+        docker(&["kill", &self.0]).map(|_| ())
+    }
+}
+
 struct Own {
     compose: Vec<String>,
     image: String,
@@ -202,6 +211,12 @@ impl Relay {
     pub fn kill(&self, service: &str) -> Result<(), String> {
         self.own.as_ref().ok_or("this relay is not ours to stop")?;
         docker(&["kill", &self.container(service)?]).map(|_| ())
+    }
+
+    /// [`Relay::kill`] with the container looked up now, so pulling it later is one Docker call.
+    pub fn kill_switch(&self, service: &str) -> Result<KillSwitch, String> {
+        self.own.as_ref().ok_or("this relay is not ours to stop")?;
+        Ok(KillSwitch(self.container(service)?))
     }
 
     pub fn start(&self, service: &str) -> Result<(), String> {

@@ -381,6 +381,17 @@ impl World {
         &mut self,
         what: &str,
         patience: Duration,
+        done: impl FnMut(&mut World) -> Result<bool, String>,
+    ) -> Result<(), String> {
+        self.wait_every(what, patience, Duration::from_millis(250), done)
+    }
+
+    /// [`World::wait`], looking every `every`.
+    pub fn wait_every(
+        &mut self,
+        what: &str,
+        patience: Duration,
+        every: Duration,
         mut done: impl FnMut(&mut World) -> Result<bool, String>,
     ) -> Result<(), String> {
         let deadline = Instant::now() + patience;
@@ -388,7 +399,7 @@ impl World {
             if Instant::now() > deadline {
                 return Err(format!("waited {patience:.0?} in vain until {what}"));
             }
-            std::thread::sleep(Duration::from_millis(250));
+            std::thread::sleep(every);
         }
         Ok(())
     }

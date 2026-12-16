@@ -3,6 +3,8 @@
 
 use std::time::Duration;
 
+use yapstack_common::sync::MAX_PULL_BYTES;
+
 use serde_json::json;
 
 use crate::world::{ensure, own_entry, text, wav, workspace, Account, Dev, Report, World, QUIET};
@@ -351,6 +353,9 @@ fn stored_hash(w: &World, url: &str, part: &str) -> Result<Option<String>, Strin
     Ok(Some(hash).filter(|h| !h.is_empty()))
 }
 
+/// How many large notes [`relay_restart`] writes: enough for a download of several pages.
+const NOTES: u32 = 3000;
+
 /// The relay dies while a large library is going up, and again while it's coming down.
 fn relay_restart(w: &mut World, r: &mut Report) -> Result<(), String> {
     let url = w.own()?.url.clone();
@@ -368,7 +373,7 @@ fn relay_restart(w: &mut World, r: &mut Report) -> Result<(), String> {
     w.on(b).kill();
     w.on(a).call("sync_disable", json!({}))?;
     let before = w.own()?.number(&count)?;
-    write_many(w, a, 1500)?;
+    write_many(w, a, NOTES)?;
     // Not waiting for it to finish, as `World::enable` does.
     w.on(a).call("sync_enable", json!({}))?;
     w.wait("the upload has begun", LATER, |w| {
@@ -389,11 +394,28 @@ fn relay_restart(w: &mut World, r: &mut Report) -> Result<(), String> {
     let read =
         "SELECT CAST(value AS INTEGER) AS n FROM _yapstack_sync_meta WHERE key = 'pull_watermark'";
     let behind = total - before;
-    w.on(b).launch()?;
-    w.wait("the download has begun", LATER, |w| {
-        Ok(w.on(b).select(read, json!([]))?[0]["n"].as_i64() > Some(before))
+    // The device moves its watermark once per page, and a page holds at most
+    // MAX_PULL_BYTES. With several pages to go when the first lands, and the relay killed
+    // within milliseconds of that, the device can't have the rest yet.
+    let bytes = w.own()?.number(&format!(
+        "SELECT sum(octet_length(ciphertext)) FROM changesets \
+         WHERE workspace_id = {} AND changeset_seq > {before}",
+        workspace(&account)
+    ))?;
+    let pages = bytes / MAX_PULL_BYTES as i64;
+    println!("   the download is at least {pages} full pages");
+    ensure(pages >= 3, || {
+        format!("{bytes} bytes to download is too few pages to stop in the middle")
     })?;
-    w.own()?.kill("server")?;
+    let switch = w.own()?.kill_switch("server")?;
+    w.on(b).launch()?;
+    w.wait_every(
+        "the download has begun",
+        LATER,
+        Duration::from_millis(20),
+        |w| Ok(w.on(b).select(read, json!([]))?[0]["n"].as_i64() > Some(before)),
+    )?;
+    switch.pull()?;
     let read_at_kill = w.on(b).select(read, json!([]))?[0]["n"]
         .as_i64()
         .unwrap_or(0)
@@ -414,7 +436,7 @@ fn relay_restart(w: &mut World, r: &mut Report) -> Result<(), String> {
             .select("SELECT count(*) AS n FROM notes", json!([]))?[0]["n"]
             .clone();
         r.check(
-            ensure(n == json!(1501), || format!("{n} notes")),
+            ensure(n == json!(NOTES + 1), || format!("{n} notes")),
             "every note is there",
         );
         r.check(has(w, dev, &first, "the first note"), "and so is the first");
