@@ -144,7 +144,7 @@ Full version in [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md).
 
 ## Changelog discipline
 
-`CHANGELOG.md` is a first-class artifact. A user-visible change **must add a changelog fragment in the same PR/commit**: a `changelog.d/<branch-name-with-slashes-as-dashes>.md` file, never a direct edit to `CHANGELOG.md`, so parallel PRs don't conflict. The release cut assembles fragments into `## [Unreleased]` (see [`changelog.d/README.md`](changelog.d/README.md) and [`docs/RELEASE.md`](docs/RELEASE.md)). "User-visible" means anything a downstream consumer notices: new features, API renames, schema migrations, behaviour changes, perf wins they can feel, bug fixes worth calling out, dependency upgrades that affect compatibility.
+`CHANGELOG.md` is a first-class artifact. A user-visible change **must add a changelog fragment in the same PR/commit**: a `changelog.d/<branch-name-with-slashes-as-dashes>.md` file (`changelog.d/ios/…` for an iPhone-only change, which keeps it out of the desktop release notes), never a direct edit to `CHANGELOG.md`, so parallel PRs don't conflict. The release cut assembles fragments into `## [Unreleased]` (see [`changelog.d/README.md`](changelog.d/README.md) and [`docs/RELEASE.md`](docs/RELEASE.md)). "User-visible" means anything a downstream consumer notices: new features, API renames, schema migrations, behaviour changes, perf wins they can feel, bug fixes worth calling out, dependency upgrades that affect compatibility.
 
 A fragment holds one or more [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings, each followed by bullets:
 

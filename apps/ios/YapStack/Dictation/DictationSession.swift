@@ -228,15 +228,15 @@ final class DictationSession {
                 // written, the recording goes to the library instead, so the dictation isn't lost.
                 if post(DictationResult(requestID: id, outcome: .transcribed(text))) {
                     try? FileManager.default.removeItem(at: url)
-                } else if !isPrivate {
-                    _ = save(take, at: url)
                 } else {
-                    _ = drop(url)
+                    recordUndelivered(id, audio: isPrivate ? drop(url) : save(take, at: url))
                 }
             } catch {
                 let isSilent = error == .noSpeech && take.peak < InKeyboardOutcome.voicedPeak
                 let audio = isSilent || isPrivate ? drop(url) : save(take, at: url)
-                post(DictationResult(requestID: id, outcome: .failed(.transcription(error, audio: audio))))
+                if !post(DictationResult(requestID: id, outcome: .failed(.transcription(error, audio: audio)))) {
+                    recordUndelivered(id, audio: audio)
+                }
             }
             guard state == .finishing(requestID: id) else { return }
             becomeReady()
@@ -291,6 +291,16 @@ final class DictationSession {
         }
         DarwinNotificationObserver.post(DictationSignal.resultPosted)
         return true
+    }
+
+    /// Tells the keyboard, once the session is ready again, what became of a dictation whose result
+    /// couldn't be posted. Without this record it can't say the audio was kept.
+    private func recordUndelivered(_ id: UUID, audio: DictationAudio) {
+        do {
+            try exchange?.undelivered.write(UndeliveredResult(requestID: id, audio: audio))
+        } catch {
+            Self.log.error("undelivered record not written: \((error as NSError).domain, privacy: .public) \((error as NSError).code, privacy: .public)")
+        }
     }
 
     private static let log = Logger(subsystem: "dev.yapstack.app", category: "dictation-session")

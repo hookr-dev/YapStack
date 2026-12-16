@@ -7,6 +7,7 @@ struct KeyboardFailureTests {
         + TranscriptionFailure.allCases.flatMap { failure in DictationAudio.allCases.map { .dictation(.transcription(failure, audio: $0)) } }
         + [InKeyboardFailure.microphone, .recognition, .stoppedEarly].flatMap { [.inKeyboard($0, audioSaved: true), .inKeyboard($0, audioSaved: false)] }
         + [.microphoneNotGranted, .recognizerUnavailable, .speechAssetNotInstalled, .lowMemory, .heldOffAfterFailures].map { .cannotDictateHere($0) }
+        + [.resultNotReceived(audioSaved: true), .resultNotReceived(audioSaved: false)]
 
     @Test(arguments: every) func theStripLabelIsTwoToFourWords(_ failure: KeyboardFailure) {
         let words = failure.stripLabel.split(separator: " ").count
@@ -65,6 +66,16 @@ struct KeyboardFailureTests {
         #expect(failure.stripLabel == "Needs microphone")
         #expect(failure.sentence == "The keyboard needs microphone access. Open YapStack to dictate there.")
         #expect(failure.action == .dictateInApp)
+    }
+
+    @Test func wordsThatNeverArriveSaySoAndPointToTheSavedAudio() {
+        let saved = KeyboardFailure.resultNotReceived(audioSaved: true)
+        #expect(saved.stripLabel == "Words not received")
+        #expect(saved.sentence == "Couldn't get the words. The audio is saved in YapStack.")
+        #expect(saved.action == .openApp)
+        let unsaved = KeyboardFailure.resultNotReceived(audioSaved: false)
+        #expect(unsaved.sentence == "Couldn't get the words. Try again.")
+        #expect(unsaved.action == .retry)
     }
 
     @Test func soundWithoutWordsDoesNotClaimThereWasNoSpeech() {
