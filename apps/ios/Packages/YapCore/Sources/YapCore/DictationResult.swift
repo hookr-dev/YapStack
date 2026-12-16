@@ -17,6 +17,24 @@ public struct DictationResult: Codable, Equatable, Sendable {
     }
 }
 
+/// A result the app couldn't leave in the mailbox, and what became of its audio. The app writes it
+/// before going back to ready, so the keyboard waiting on that request can say whether anything
+/// was kept. No record, or one for another request, means the keyboard doesn't know.
+public struct UndeliveredResult: Codable, Equatable, Sendable {
+    public let requestID: UUID
+    public let audio: DictationAudio
+
+    public init(requestID: UUID, audio: DictationAudio) {
+        self.requestID = requestID
+        self.audio = audio
+    }
+
+    /// True only when `record` is for `requestID` and says its audio was saved.
+    public static func savedAudio(of requestID: UUID, in record: UndeliveredResult?) -> Bool {
+        record?.requestID == requestID && record?.audio == .saved
+    }
+}
+
 /// Why the app couldn't turn a dictation into text. The keyboard shows each one; it never
 /// substitutes another recognizer.
 public enum DictationFailure: Codable, Equatable, Sendable {
