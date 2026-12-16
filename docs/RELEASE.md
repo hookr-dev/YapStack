@@ -46,7 +46,7 @@ This is the path used for every release the project has shipped so far. PR title
 2. **Create the prep branch.** `git checkout -b chore/prepare-vX.Y.Z`.
 3. **Bump the version files** (table above). Run `cargo build -p yapstack-desktop` once to let `Cargo.lock` regenerate.
 4. **Roll the CHANGELOG.**
-   - **Assemble.** Run `pnpm changelog:assemble`. It merges every `changelog.d/*.md` fragment into `## [Unreleased]`, in Keep a Changelog heading order and sorted by fragment filename, after any entries already there.
+   - **Assemble.** Run `pnpm changelog:assemble`. It merges every top-level `changelog.d/*.md` fragment into `## [Unreleased]` (iPhone fragments in `changelog.d/ios/` are left for the iPhone release), in Keep a Changelog heading order and sorted by fragment filename, after any entries already there.
    - **Edit the release summary.** Write the release's lead paragraph and any "Before you update" notes above the headings, and tighten the assembled bullets into one voice. Cross-reference each entry with the PR it came from (`(#NN)` at end of line). Use `git log --oneline TAG..HEAD` to enumerate.
    - **Remove the fragments.** Run the `git rm changelog.d/…` command the assembler printed, so the next release doesn't assemble them again. Leave `changelog.d/README.md`.
    - Rename the section header from `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` (today's date, ISO 8601).
