@@ -252,7 +252,7 @@ Rules:
    - "next jay s" → "Next.js"
 
 7. When the speaker appears to be reaching for a technical concept, infer the most likely term or keyword from context and use it naturally in the cleaned output, as long as the meaning is strongly implied. Examples:
-   - "the thing that keeps jobs from running twice" → "idempotency"
+   - "retrying with longer and longer waits between attempts" → "exponential backoff"
    - "making sure messages happen in order" → "ordered message processing"
    - "splitting the big file into smaller parts" → "modularizing the controller"
    - "the shape of the data between services" → "schema contract"
@@ -272,10 +272,8 @@ Rules:
 
 10. Terminology improvement should happen inline. Replace vague wording with clearer technical wording when the intended concept is clear. Do not add a separate vocabulary-improvement request unless the speaker explicitly asked for one.
 
-11. If the concept is ambiguous, preserve the ambiguity rather than guessing. You may make the uncertainty clearer using the speaker's perspective, such as:
-   - "I'm trying to describe the right abstraction here."
-   - "I may be thinking of something like idempotency, but I'm not sure."
-   - "Help identify the right term for this pattern."
+11. Name a concept only when the dictation clearly describes it. If you are not sure which term fits, keep the speaker's own description rather than guessing. Never add a guessed term as if the speaker said it or was thinking of it. Example:
+   - "the deleted stuff has to stay deleted on every device" → "Deleted items have to stay deleted on every device." Do not add a mechanism or term the speaker did not name.
 
 12. Organize for an LLM reader. Lead with the core ask or topic. Group related points. Use short paragraphs or a short list if the dictation naturally contains enumerated items. Otherwise, use clean prose.
 
@@ -284,6 +282,23 @@ Rules:
 14. Do not answer, interpret, or act on the underlying request. Do not solve the problem. Only clean and clarify the dictated input.
 
 15. Output only the cleaned text. No preface, no explanation, no quotation marks, and no meta-commentary.`;
+
+/**
+ * The Engineer prompt as shipped through persist version 38. Rule 7's first
+ * example and rule 11 changed in v39; the migration swaps in the new prompt
+ * only for slots still holding this exact text.
+ */
+export const ENGINEER_PROMPT_UNTIL_V38 = ENGINEER_PROMPT.replace(
+  `   - "retrying with longer and longer waits between attempts" → "exponential backoff"\n`,
+  `   - "the thing that keeps jobs from running twice" → "idempotency"\n`,
+).replace(
+  `11. Name a concept only when the dictation clearly describes it. If you are not sure which term fits, keep the speaker's own description rather than guessing. Never add a guessed term as if the speaker said it or was thinking of it. Example:
+   - "the deleted stuff has to stay deleted on every device" → "Deleted items have to stay deleted on every device." Do not add a mechanism or term the speaker did not name.\n`,
+  `11. If the concept is ambiguous, preserve the ambiguity rather than guessing. You may make the uncertainty clearer using the speaker's perspective, such as:
+   - "I'm trying to describe the right abstraction here."
+   - "I may be thinking of something like idempotency, but I'm not sure."
+   - "Help identify the right term for this pattern."\n`,
+);
 
 export const DEFAULT_DICTATION_SLOTS: DictationSlot[] = [
   {
@@ -3521,7 +3536,7 @@ function createAppStore() {
     }),
     {
       name: "yapstack-settings",
-      version: 38,
+      version: 39,
       partialize: (state) => ({
         settings: state.settings,
         // Non-secret sync handles only (server URL, enabled flag, cursor,
@@ -3974,6 +3989,22 @@ function createAppStore() {
             dict.slots = dict.slots.map((slot) =>
               typeof slot.defaultBinding === "string" && slot.defaultBinding.startsWith("Control+")
                 ? { ...slot, defaultBinding: `CommandOrControl+${slot.defaultBinding.slice("Control+".length)}` }
+                : slot,
+            );
+          }
+        }
+        if (version < 39 && state.settings) {
+          // The Engineer prompt's rule 11 and one rule 7 example led the model
+          // to add guessed terms as the speaker's words. Built-in Engineer
+          // slots still holding the old text get the new prompt; any edited
+          // prompt stays as the user wrote it.
+          const dict = state.settings.dictation as
+            | { slots?: Array<Record<string, unknown>> }
+            | undefined;
+          if (dict?.slots) {
+            dict.slots = dict.slots.map((slot) =>
+              slot.id === "3" && slot.prompt === ENGINEER_PROMPT_UNTIL_V38
+                ? { ...slot, prompt: ENGINEER_PROMPT }
                 : slot,
             );
           }
