@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import {
   Cloud,
   CloudCheck,
@@ -135,6 +135,7 @@ export function SyncGlyphIcon({
 }) {
   const toneClass = TONE_CLASS[tone];
   const size = cn("size-3.5 shrink-0", className);
+  const reducedMotion = usePrefersReducedMotion();
 
   switch (icon) {
     case "cloud":
@@ -148,15 +149,17 @@ export function SyncGlyphIcon({
     case "device-alert":
       return <MonitorSmartphone className={cn(size, toneClass)} aria-hidden />;
     case "refresh":
-      // Slow spin (~3s) so drain-cycle bursts don't strobe the sidebar. Motion
-      // is gated upstream by deriveSyncDisplay — we only honor its decision and
-      // NEVER animate any non-syncing state.
+      // One calm turn every 2s, linear so the speed never pulses. `motion` comes from
+      // deriveSyncDisplay and is true only while data is moving; every other state is
+      // still. Reduce Motion keeps it still too, and the status text says it instead.
       return (
         <RefreshCw
           className={cn(
             size,
             toneClass,
-            motion && "animate-spin [animation-duration:3s] motion-reduce:animate-none",
+            motion &&
+              !reducedMotion &&
+              "animate-spin [animation-duration:2s] motion-reduce:animate-none",
           )}
           aria-hidden
         />
@@ -169,6 +172,22 @@ export function SyncGlyphIcon({
         </span>
       );
   }
+}
+
+const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
+
+function subscribeReducedMotion(onChange: () => void): () => void {
+  if (typeof window.matchMedia !== "function") return () => {};
+  const query = window.matchMedia(REDUCED_MOTION);
+  query.addEventListener("change", onChange);
+  return () => query.removeEventListener("change", onChange);
+}
+
+/** Live Reduce Motion setting; follows the system setting as it changes. */
+function usePrefersReducedMotion(): boolean {
+  return useSyncExternalStore(subscribeReducedMotion, () =>
+    typeof window.matchMedia === "function" && window.matchMedia(REDUCED_MOTION).matches,
+  );
 }
 
 /**

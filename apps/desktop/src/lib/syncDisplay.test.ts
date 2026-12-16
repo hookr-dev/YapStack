@@ -2,7 +2,6 @@ import { describe, it, expect } from "vitest";
 import {
   deriveSyncDisplay,
   deriveSyncHealth,
-  SMALL_N,
   type SyncDisplayInput,
 } from "./syncDisplay";
 import type { RelayConnState, SyncStatus } from "./sync";
@@ -255,39 +254,31 @@ describe("deriveSyncDisplay — error", () => {
   });
 });
 
-describe("deriveSyncDisplay — syncing + motion gate", () => {
-  it("syncing with a small backlog does not animate", () => {
+describe("deriveSyncDisplay — syncing motion", () => {
+  it("animates any push, however small", () => {
     const d = derive({
-      status: status({ phase: "syncing", pendingEntries: SMALL_N, pendingBytes: 0 }),
+      status: status({ phase: "syncing", pendingEntries: 1, pendingBytes: 0 }),
     });
     expect(d.state).toBe("syncing");
     expect(d.tone).toBe("active");
     expect(d.icon).toBe("refresh");
-    expect(d.motion).toBe(false);
-    expect(d.label).toBe("Syncing — 3 items remaining");
+    expect(d.motion).toBe(true);
+    expect(d.label).toBe("Syncing — 1 item remaining");
   });
 
-  it("animates once the backlog exceeds SMALL_N", () => {
-    const d = derive({
-      status: status({ phase: "syncing", pendingEntries: SMALL_N + 1 }),
-    });
+  it("animates a large push", () => {
+    const d = derive({ status: status({ phase: "syncing", pendingEntries: 40 }) });
     expect(d.motion).toBe(true);
   });
 
-  it("animates for a small backlog once it has been syncing continuously > 2s", () => {
-    const d = derive({
-      status: status({ phase: "syncing", pendingEntries: 1 }),
-      syncingSince: NOW.getTime() - 3000,
-    });
-    expect(d.motion).toBe(true);
-  });
-
-  it("does not animate for a small backlog just-started (< 2s)", () => {
-    const d = derive({
-      status: status({ phase: "syncing", pendingEntries: 1 }),
-      syncingSince: NOW.getTime() - 500,
-    });
-    expect(d.motion).toBe(false);
+  it("stays still when nothing is moving: starting, queued, up to date", () => {
+    const still = [
+      status({ phase: "connected", lastSuccess: null }),
+      status({ phase: "connected", pendingEntries: 2 }),
+      status({ phase: "connected" }),
+    ].map((s) => derive({ status: s }));
+    expect(still.map((d) => d.state)).toEqual(["starting", "pending", "caught-up"]);
+    expect(still.every((d) => !d.motion)).toBe(true);
   });
 });
 

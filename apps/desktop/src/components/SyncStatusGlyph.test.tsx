@@ -143,21 +143,12 @@ describe("SyncStatusGlyph — icon + tone per state", () => {
     expect(icon).toHaveClass("text-muted-foreground");
   });
 
-  it("syncing over the motion gate → RefreshCw, active, spins", async () => {
+  it("syncing → RefreshCw, active", async () => {
     seed({ status: baseStatus({ phase: "syncing", pendingEntries: 5 }) });
     const { container } = await renderSettled();
     const icon = container.querySelector(".lucide-refresh-cw");
     expect(icon).toBeTruthy();
     expect(icon).toHaveClass("text-primary");
-    expect(icon).toHaveClass("animate-spin");
-  });
-
-  it("syncing under the motion gate → RefreshCw but no animation", async () => {
-    seed({ status: baseStatus({ phase: "syncing", pendingEntries: 2 }) });
-    const { container } = await renderSettled();
-    const icon = container.querySelector(".lucide-refresh-cw");
-    expect(icon).toBeTruthy();
-    expect(icon).not.toHaveClass("animate-spin");
   });
 
   it("pending idle backlog → Cloud + dot, muted", async () => {
@@ -320,5 +311,66 @@ describe("SyncStatusGlyph — app-wide polling", () => {
     expect(container.firstChild).not.toBeNull();
     await vi.advanceTimersByTimeAsync(5000);
     expect(invokeMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("SyncGlyphIcon — turns only while sync is moving data", () => {
+  function reduceMotion(on: boolean) {
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: vi.fn((query: string) => ({
+        matches: on && query === "(prefers-reduced-motion: reduce)",
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    });
+  }
+
+  afterEach(() => {
+    Reflect.deleteProperty(window, "matchMedia");
+  });
+
+  const spins = (container: HTMLElement) =>
+    container.querySelector("svg")?.classList.contains("animate-spin") ?? false;
+
+  it.each([
+    ["a small push", baseStatus({ phase: "syncing", pendingEntries: 1 })],
+    ["a large push", baseStatus({ phase: "syncing", pendingEntries: 40 })],
+    ["catching up", baseStatus({ phase: "catching_up", pullBehind: 12 })],
+  ])("turns slowly for %s", async (_name, status) => {
+    reduceMotion(false);
+    seed({ status });
+    const { container } = await renderSettled();
+    const icon = container.querySelector(".lucide-refresh-cw");
+    expect(icon).toHaveClass("animate-spin", "[animation-duration:2s]", "motion-reduce:animate-none");
+  });
+
+  it.each([
+    ["up to date", baseStatus()],
+    ["starting", baseStatus({ lastSuccess: null })],
+    ["changes queued", baseStatus({ pendingEntries: 2 })],
+    [
+      "a held push",
+      baseStatus({ phase: "syncing", pendingEntries: 9, capabilityNotice: { kind: "relay-needs-update" } }),
+    ],
+    ["an error", baseStatus({ phase: "error", lastError: "boom" })],
+    ["sign-in expired", baseStatus({ phase: "auth_expired" })],
+    ["relay unreachable", baseStatus({ phase: "unreachable" })],
+  ])("stays still when %s", async (_name, status) => {
+    reduceMotion(false);
+    seed({ status });
+    const { container } = await renderSettled();
+    expect(container.querySelector("svg")).toBeTruthy();
+    expect(spins(container)).toBe(false);
+  });
+
+  it("stays still under Reduce Motion, even while syncing", async () => {
+    reduceMotion(true);
+    seed({ status: baseStatus({ phase: "syncing", pendingEntries: 40 }) });
+    const { container } = await renderSettled();
+    expect(container.querySelector(".lucide-refresh-cw")).toBeTruthy();
+    expect(spins(container)).toBe(false);
   });
 });
