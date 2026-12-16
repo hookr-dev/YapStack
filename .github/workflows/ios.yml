@@ -4,8 +4,8 @@ name: iOS
 # app with its extensions built and tested on the iOS Simulator.
 #
 # Pull requests run on any base branch, so a stacked PR picks this up once its
-# branch contains the file. The workflow is path-filtered and advisory (not part
-# of the required ci-ok check). As in scripts/check-changed.mjs, a path that can
+# branch contains the file. The workflow is path-filtered and advisory: none of
+# its jobs is in ci-ok's needs. As in scripts/check-changed.mjs, a path that can
 # break a job must be listed: the app; the Rust crates, Cargo files and cargo
 # config its FFI builds from (scripts/build-ios-ffi.sh); and every file outside
 # apps/ios the iOS tests read (the polish vectors and dictation styles, the
