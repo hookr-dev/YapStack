@@ -351,7 +351,7 @@ describe("SyncSetupWizard — sign in", () => {
       }
       if (cmd === "sync_login_finish") {
         if (!accepted)
-          throw "The device list on your sync server doesn't match the one this device last checked.";
+          throw "The device list on your Relay doesn't match the one this device last checked.";
         return makeStatus({ roster: [{ ...SELF, pending: true }, PEER] });
       }
       return null;
@@ -378,11 +378,11 @@ describe("SyncSetupWizard — sign in", () => {
 
   it.each([
     [
-      "The device list on your sync server is older than the one this device last checked.",
+      "The device list on your Relay is older than the one this device last checked.",
       "It was restored. Use this list",
     ],
     [
-      "The device list on your sync server brings back a device that was removed from this account.",
+      "The device list on your Relay brings back a device that was removed from this account.",
       "Use this list",
     ],
   ])("makes bringing back a removed device an explicit choice (%s)", async (refusal, button) => {
@@ -422,7 +422,7 @@ describe("SyncSetupWizard — sign in", () => {
     );
   });
 
-  it("lets the person forget the account when the server was set up again", async () => {
+  it("lets the person forget the account when the Relay was set up again", async () => {
     const { dialog } = atAccount();
     await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
     let forgotten = false;
@@ -438,7 +438,7 @@ describe("SyncSetupWizard — sign in", () => {
     await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
     expect(await within(dialog()).findByText("Stopped for your safety")).toBeInTheDocument();
     await userEvent.click(
-      within(dialog()).getByRole("button", { name: "The server was set up again" }),
+      within(dialog()).getByRole("button", { name: "The Relay was set up again" }),
     );
     expect(within(dialog()).getByText(/its saved device list still counts/)).toBeInTheDocument();
     await userEvent.click(
@@ -924,7 +924,7 @@ describe("SyncSetupWizard — declined, the list after a recovery, and the salt 
       }
       if (cmd === "sync_recover") {
         if (!accepted)
-          throw "The device list on your sync server is older than the one this device last checked.";
+          throw "The device list on your Relay is older than the one this device last checked.";
         return makeStatus({ phase: "auth_expired", syncEnabled: true });
       }
       if (cmd === "sync_enable") return makeStatus({ syncEnabled: true });
@@ -964,7 +964,7 @@ describe("SyncSetupWizard — declined, the list after a recovery, and the salt 
     await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
     expect(await within(dialog()).findByText("Stopped for your safety")).toBeInTheDocument();
     await userEvent.click(
-      within(dialog()).getByRole("button", { name: "The server was set up again" }),
+      within(dialog()).getByRole("button", { name: "The Relay was set up again" }),
     );
     await userEvent.click(
       within(dialog()).getByRole("button", { name: "Forget this account on this device" }),

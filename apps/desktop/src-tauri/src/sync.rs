@@ -121,6 +121,11 @@ const SESSION_STORE_DOMAIN: &[u8] = b"yapstack.session.store.v2";
 /// (SSE wakeups + local-write kicks only ADD earlier cycles, never replace it), so a
 /// dead SSE stream or a missed kick degrades to at-worst this latency — never to no sync.
 const DRAIN_INTERVAL: Duration = Duration::from_secs(5);
+/// How long the drain's idle wait (at most [`DRAIN_INTERVAL`]) has to last by the wall clock
+/// before we take it that the computer slept through it. Measured by the wall clock because
+/// the monotonic clock stops during sleep on macOS but not on Windows; a sleeping computer
+/// moves the wall clock on both.
+const RESUME_GAP: Duration = Duration::from_secs(30);
 
 /// Trailing debounce for the local-write kick (deliverable 2). On each committed local
 /// write (`db_service::db_execute`) the kick deadline is pushed to `now + KICK_DEBOUNCE`;
@@ -2598,6 +2603,31 @@ fn remove_db_files(db: &Path) {
     remove_sidecars(db);
 }
 
+/// How long the cutover waits for reads already running when it starts the swap. An agent's
+/// call holds nothing the cutover waits on until its first read has its lock, which can take
+/// up to the 10-second `yapstack_schema::BUSY_TIMEOUT`; from then on it has a 2-second lock
+/// wait and a 3-second budget. A call still waiting for that first lock when the hold starts
+/// waits for the hold instead and then finds the journal.
+const READERS_FINISH_WITHIN: Duration = Duration::from_secs(6);
+
+/// Wait up to `wait` until no other connection has `db` open, then keep every other one out
+/// until the returned connection is dropped. Every connection to a WAL database holds a shared
+/// lock on the file for as long as it is open, between statements too; a connection in
+/// exclusive locking mode needs the file to itself before it can read, and then keeps that
+/// lock. It changes nothing in the file. Dropping it deletes `db`'s `-wal` by name.
+fn keep_readers_out(db: &Path, wait: Duration) -> rusqlite::Result<Connection> {
+    let only = Connection::open_with_flags(
+        db,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    only.busy_timeout(wait)?;
+    only.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
+    only.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+        r.get::<_, i64>(0)
+    })?;
+    Ok(only)
+}
+
 /// Remove only the `-wal`/`-shm` sidecars for `db` (best-effort).
 fn remove_sidecars(db: &Path) {
     for ext in ["-wal", "-shm"] {
@@ -2891,12 +2921,6 @@ fn cutover_with_steps(
         return Err(format!("cutover could not quiesce the DB pool: {e}"));
     }
 
-    // Step 5: remove stale sidecars for both files. Safe now: `close_for_swap` and the
-    // staging prep BOTH confirmed a FULL checkpoint (0 frames), so the main files are
-    // self-contained and the -wal/-shm hold nothing (F2).
-    remove_sidecars(live_db);
-    remove_sidecars(&staging);
-
     // Step 5b: preserve any pre-existing backup by MOVING it aside with a timestamp
     // suffix — NEVER delete a backup without positive proof it is stale (F1.3). Disk is
     // cheap; a user's transcripts are not. The "kept forever, never auto-deleted" promise
@@ -2941,13 +2965,46 @@ fn cutover_with_steps(
         ));
     }
 
+    // Step 5d: the journal turns new reads away; wait for the ones already running. An agent
+    // that opened the file before the journal was written would otherwise go on reading
+    // across the swap: on macOS and Linux nothing stops the rename, and it fails with "disk
+    // I/O error" or reads the old file through the new file's -wal.
+    let readers_out = match keep_readers_out(live_db, READERS_FINISH_WITHIN) {
+        Ok(held) => held,
+        Err(e) => {
+            remove_journal(live_db);
+            let _ = db_service.reopen();
+            remove_db_files(&staging);
+            tracing::error!(
+                "sync: cutover could not quiesce the database: another program is still reading it ({e})"
+            );
+            return Err(LIBRARY_IN_USE.to_string());
+        }
+    };
+
+    // Windows will not rename a file that is open, even by this process, so there the hold
+    // ends here; a reader that opens the file from now on makes the rename wait, as before.
+    // Elsewhere it lasts through the rename below, so such a reader waits on the lock and then
+    // finds the journal.
+    let readers_out = (!cfg!(windows)).then_some(readers_out);
+
+    // Step 5e: remove stale sidecars for both files. Safe now: `close_for_swap` and the
+    // staging prep BOTH confirmed a FULL checkpoint (0 frames), so the main files are
+    // self-contained and the -wal/-shm hold nothing (F2), and no reader has them.
+    remove_sidecars(live_db);
+    remove_sidecars(&staging);
+
     // Step 6a: rename live→backup, then fsync the directory so the rename is durable, then
     // advance the journal phase. Recovery treats SwapStarted-with-live-missing identically
     // to BackupMoved, so a crash before the phase write is still handled safely.
     let while_held = || {
         let _ = at_step(CutoverStep::RenameHeld);
     };
-    if let Err(e) = rename_when_free(live_db, &backup, &while_held) {
+    let moved = rename_when_free(live_db, &backup, &while_held);
+    // Closed before anything opens the library again, or that would wait on this hold. Its
+    // -wal is already gone from the live path, so the -wal it deletes on close is nobody's.
+    drop(readers_out);
+    if let Err(e) = moved {
         remove_journal(live_db);
         let _ = db_service.reopen();
         remove_db_files(&staging);
@@ -3055,11 +3112,14 @@ fn rename_when_free(from: &Path, to: &Path, while_held: &dyn Fn()) -> std::io::R
 
 /// What to tell the user about a rename that failed with `e`. `detail` is for the log when
 /// there is something they can do about it.
+/// What the setup dialog says when another program has the library open at the swap.
+const LIBRARY_IN_USE: &str =
+    "Another program is using your library. Close it, then turn on sync again.";
+
 fn swap_error(e: &std::io::Error, detail: String) -> String {
     if held_by_another_program(e) {
         tracing::error!("sync: {detail}");
-        return "Another program is using your library. Close it, then turn on sync again."
-            .to_string();
+        return LIBRARY_IN_USE.to_string();
     }
     detail
 }
@@ -3196,6 +3256,96 @@ fn pull_watermark_pub() -> &'static AtomicI64 {
 /// so the gate is unit-testable without a live relay.
 fn should_wake(event_seq: i64, watermark: i64) -> bool {
     watermark == i64::MIN || event_seq > watermark
+}
+
+/// Wall-clock time (epoch ms) the drain began its idle wait; 0 while a cycle runs or no drain
+/// is running. Lets the status say "catching up" as soon as the computer wakes, before the
+/// drain has had its first cycle.
+static DRAIN_IDLE_SINCE_MS: AtomicI64 = AtomicI64::new(0);
+
+fn wall_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+/// Whether an idle wait that began at `since_ms` (0 = not waiting) has lasted so much longer
+/// than it can that the computer must have slept, or lost its connection for as long.
+fn slept_through_wait(since_ms: i64, now_ms: i64) -> bool {
+    since_ms > 0 && now_ms.saturating_sub(since_ms) > RESUME_GAP.as_millis() as i64
+}
+
+/// Whether the drain can vouch that this device has everything on the relay. Once the
+/// computer wakes or the relay drops out, the tip it knew may be stale, so the status says
+/// "catching up", never "up to date", until a pull reaches the tip again.
+#[derive(Debug, Default)]
+struct TipCheck {
+    /// No pull has reached the relay's tip since the wake or the dropout.
+    unconfirmed: bool,
+    /// Ask the relay for its tip before the next cycle, once per wake, so the count is right.
+    ask: bool,
+    /// The last cycle's pull couldn't reach the relay: asking now would only wait out the
+    /// same timeout and delay "Can't reach Relay", so the ask waits for a cycle that got through.
+    offline: bool,
+}
+
+impl TipCheck {
+    /// The computer slept through the drain's idle wait.
+    fn woke(&mut self) {
+        self.unconfirmed = true;
+        self.ask = true;
+    }
+
+    /// After the drain's idle wait, begun at `since_ms` and ended at `now_ms`: a wait far
+    /// longer than it can be means the computer slept through it.
+    fn after_wait(&mut self, since_ms: i64, now_ms: i64) {
+        if slept_through_wait(since_ms, now_ms) {
+            tracing::debug!("sync: resumed after a pause; checking the relay for changes");
+            self.woke();
+        }
+    }
+
+    /// At the start of a cycle: publish catching up before the first page lands, and say
+    /// whether to ask the relay for its tip now.
+    fn start_cycle(&mut self, published: &PubCell<DrainProgress>) -> bool {
+        if !self.unconfirmed {
+            return false;
+        }
+        let prev = published.get();
+        published.set(DrainProgress {
+            catching_up: prev.pending_entries == 0,
+            ..prev
+        });
+        let ask = self.ask && !self.offline;
+        if ask {
+            self.ask = false;
+        }
+        ask
+    }
+
+    /// After a cycle whose pull ended with `pull_error`: only a clean pull reached the tip.
+    /// A pull that couldn't reach the relay leaves the tip unconfirmed even on a device that
+    /// had everything; any other error leaves it as it was.
+    fn after_cycle(&mut self, pull_error: Option<&yapstack_sync::SyncError>) {
+        self.offline = pull_error.is_some_and(yapstack_sync::SyncError::is_network);
+        self.unconfirmed = pull_error.is_some() && (self.unconfirmed || self.offline);
+        if !self.unconfirmed {
+            self.ask = false;
+        }
+    }
+
+    /// Whether the status after a cycle says catching up: the outbox is empty (a push backlog
+    /// shows as syncing instead) and the pull is behind or hasn't confirmed the tip.
+    fn catching_up(&self, pending_entries: u64, pull_behind: u64) -> bool {
+        pending_entries == 0 && (pull_behind > 0 || self.unconfirmed)
+    }
+}
+
+/// The drain's published progress as the status reports it: when the computer slept through
+/// the drain's idle wait and the first cycle since hasn't started, what it last published
+/// can't be vouched for.
+fn progress_for_status(now_ms: i64) -> DrainProgress {
+    let mut progress = DRAIN_PROGRESS.get();
+    progress.catching_up |= slept_through_wait(DRAIN_IDLE_SINCE_MS.load(Ordering::Acquire), now_ms);
+    progress
 }
 
 // ----- Boot stagger: the audio backfill walk waits out the drain's first cycle -----
@@ -4541,11 +4691,13 @@ fn cycle_progress<'a>(
                 entries: prev.pending_entries,
                 bytes: prev.pending_bytes,
             });
+            // There is more to pull, so this device is behind even when the tip it knew is
+            // stale and the count reads 0.
             published.set(DrainProgress {
                 pending_entries: pending.entries,
                 pending_bytes: pending.bytes,
                 syncing: pending.entries > 0,
-                catching_up: pending.entries == 0 && behind > 0,
+                catching_up: pending.entries == 0,
                 pull_behind: behind,
                 ..prev
             });
@@ -4870,6 +5022,8 @@ fn spawn_drain(
                 pull_watermark_pub().store(wm, Ordering::Release);
             }
 
+            let mut tip = TipCheck::default();
+
             while !stop.load(Ordering::SeqCst) {
                 if let Err(e) = rt.block_on(hold_drain_or_end_while_removed(&stop)) {
                     tracing::warn!("sync drain: this device was removed; stopping drain ({e})");
@@ -4877,6 +5031,15 @@ fn spawn_drain(
                 }
                 if stop.load(Ordering::SeqCst) {
                     break;
+                }
+
+                // After a wake or reconnect, say so before the first page lands. A failed
+                // ask leaves the count unknown; this cycle's pull surfaces the failure.
+                if tip.start_cycle(&DRAIN_PROGRESS) {
+                    match rt.block_on(transport.completeness()) {
+                        Ok(c) => last_server_max = Some(c.max_changeset_seq),
+                        Err(e) => tracing::debug!("sync: relay tip unknown after resume: {e}"),
+                    }
                 }
 
                 // R12: BEFORE the (possibly long, multi-page) drain, publish the catching-up
@@ -5134,6 +5297,7 @@ fn spawn_drain(
 
                 drop(on_progress);
                 last_server_max = relay_tip_after(recovery_tip.or(last_server_max), &report);
+                tip.after_cycle(report.pull_error.as_ref());
                 // Behind after this cycle: the last-known tip minus the watermark we reached.
                 // A CLEAN full pull drives this to 0; a failed/partial pull leaves the honest
                 // shortfall so we never claim "up to date" over an un-merged peer backlog.
@@ -5205,8 +5369,9 @@ fn spawn_drain(
                             last_success,
                             // Catching-up is a PULL-side state; a pending PUSH backlog
                             // (`syncing`) takes visual precedence, so only flag it when the
-                            // outbox is empty but the pull is still behind.
-                            catching_up: p.entries == 0 && pull_behind > 0,
+                            // outbox is empty but the pull is still behind (or, after a wake
+                            // or reconnect, hasn't yet reached the tip).
+                            catching_up: tip.catching_up(p.entries, pull_behind),
                             pull_behind,
                             // Item 1: the durable crypto-quarantine total drives the persistent
                             // "N unreadable" warning, refreshed every cycle from the table.
@@ -5228,13 +5393,16 @@ fn spawn_drain(
                 // A wake stored during the cycle above returns this immediately (coalesced to
                 // one follow-up). `stop` is re-checked at the loop head; `DrainHandle::stop`
                 // also notifies to break this wait promptly.
+                DRAIN_IDLE_SINCE_MS.store(wall_ms(), Ordering::Release);
                 rt.block_on(async {
                     tokio::select! {
                         () = drain_wake().notified() => {}
                         () = tokio::time::sleep(DRAIN_INTERVAL) => {}
                     }
                 });
+                tip.after_wait(DRAIN_IDLE_SINCE_MS.swap(0, Ordering::AcqRel), wall_ms());
             }
+            DRAIN_IDLE_SINCE_MS.store(0, Ordering::Release);
             // The drain is gone (stopped, or terminal auth expiry). Release the boot-stagger
             // latch so the audio lane never waits out its budget for a cycle that will never
             // come.
@@ -5684,7 +5852,7 @@ fn check_roster_names_account(roster: &SignedRoster, tenant_id: Uuid) -> Result<
     let first = roster.counter == 0 && roster.tenant_id.is_nil();
     if roster.tenant_id != tenant_id && !first {
         return Err(
-            "The device list on your sync server belongs to another account. Nothing was saved."
+            "The device list on your Relay belongs to another account. Nothing was saved."
                 .to_string(),
         );
     }
@@ -5954,7 +6122,7 @@ async fn refresh_login_nonce(pending: &PendingLogin) -> Result<Vec<u8>, String> 
         .map_err(|_| "relay salt_enc: invalid base64".to_string())?;
     if served_salt != pending.salt_enc {
         return Err(
-            "The server returned a different encryption salt mid sign-in — stopping for \
+            "Your Relay returned a different encryption salt mid sign-in — stopping for \
              your safety."
                 .to_string(),
         );
@@ -6012,12 +6180,12 @@ async fn send_json<Resp: serde::de::DeserializeOwned>(
 /// this install has had an account before.
 fn explain_second_account(error: String, creating: bool, had_account: bool) -> String {
     if error.contains("already enrolled under a different account") {
-        "This device already has another account on this server. Sign in to that one, or use \
-         another server."
+        "This device already has another account on this Relay. Sign in to that one, or use \
+         another Relay."
             .to_string()
     } else if creating && had_account && error.starts_with("relay error 500") {
-        "The server couldn't create the account. If this device already has one there, sign in \
-         to that one or use another server."
+        "Your Relay couldn't create the account. If this device already has one there, sign in \
+         to that one or use another Relay."
             .to_string()
     } else {
         error
@@ -6269,7 +6437,7 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
     // backlog remains, surface a distinct `syncing` phase (the owner had no way to tell a
     // push was in flight). auth_expired / failing keep their T023 treatment (they take
     // precedence over syncing — an expired session is not "syncing").
-    let progress = DRAIN_PROGRESS.get();
+    let progress = progress_for_status(wall_ms());
     // Once the sign-in can't be renewed, the list can't be read, so a removal the relay gave
     // as the reason it refused the renewal counts too.
     let removed = REMOVED.get() || was_removed(session).unwrap_or(false);
@@ -6457,7 +6625,7 @@ fn compute_version_advisory(
         Some(VersionAdvisory {
             min_client_version: min_client_version.to_string(),
             raw: format!(
-                "This app is version {app_version}; the relay requires at least \
+                "This app is version {app_version}; your Relay requires at least \
                  {min_client_version}. Update YapStack to keep syncing."
             ),
         })
@@ -8880,6 +9048,182 @@ mod tests {
     }
 
     #[test]
+    fn a_wait_far_longer_than_the_drain_interval_means_the_computer_slept() {
+        let now = 1_000_000_000;
+        assert!(!slept_through_wait(0, now), "not waiting");
+        assert!(
+            !slept_through_wait(now - 5_000, now),
+            "an ordinary idle wait"
+        );
+        assert!(!slept_through_wait(now, now));
+        assert!(
+            slept_through_wait(now - 8 * 3_600_000, now),
+            "a night asleep"
+        );
+        assert!(
+            !slept_through_wait(now + 60_000, now),
+            "the clock moved back"
+        );
+    }
+
+    /// After a wake the status says "catching up" until a pull reaches the relay's tip; a
+    /// device idling with everything never leaves "up to date".
+    #[test]
+    fn after_a_wake_only_a_pull_that_reaches_the_tip_counts_as_up_to_date() {
+        use yapstack_sync::SyncError;
+        static PUBLISHED: PubCell<DrainProgress> = PubCell::new();
+        let offline = SyncError::Network("connection refused".into());
+        let refused = SyncError::Transport("500".into());
+        let caught_up = DrainProgress {
+            last_success: Some("before".into()),
+            ..Default::default()
+        };
+        let mut tip = TipCheck::default();
+
+        // Normal idle: nothing published at the start, and clean cycles end up to date.
+        PUBLISHED.set(caught_up.clone());
+        assert!(!tip.start_cycle(&PUBLISHED));
+        assert_eq!(PUBLISHED.get(), caught_up);
+        tip.after_cycle(None);
+        assert!(!tip.catching_up(0, 0));
+        assert!(tip.catching_up(0, 3), "a known backlog still counts");
+
+        // Woke: catching up shows before the first page, and the relay is asked once.
+        tip.woke();
+        assert!(tip.start_cycle(&PUBLISHED));
+        assert!(PUBLISHED.get().catching_up, "{:?}", PUBLISHED.get());
+        // The network isn't back yet, then a pull fails part-way: still not up to date, even
+        // though no count is known.
+        tip.after_cycle(Some(&offline));
+        assert!(tip.catching_up(0, 0));
+        assert!(
+            !tip.catching_up(2, 0),
+            "a push backlog shows as syncing instead"
+        );
+        PUBLISHED.set(caught_up.clone());
+        assert!(!tip.start_cycle(&PUBLISHED), "asked once per wake");
+        assert!(PUBLISHED.get().catching_up);
+        tip.after_cycle(Some(&refused));
+        assert!(tip.catching_up(0, 0));
+        // A pull that reaches the tip settles it.
+        tip.after_cycle(None);
+        assert!(!tip.catching_up(0, 0));
+        PUBLISHED.set(caught_up.clone());
+        assert!(!tip.start_cycle(&PUBLISHED));
+        assert_eq!(PUBLISHED.get(), caught_up);
+
+        // Losing the relay counts like a wake; any other error on a confirmed device doesn't.
+        tip.after_cycle(Some(&refused));
+        assert!(!tip.catching_up(0, 0));
+        tip.after_cycle(Some(&offline));
+        assert!(tip.catching_up(0, 0));
+        tip.after_cycle(None);
+        assert!(!tip.catching_up(0, 0));
+    }
+
+    /// Only a wait the computer slept through starts a wake: catching up, and one ask.
+    #[test]
+    fn a_wait_the_computer_slept_through_starts_a_wake() {
+        static PUBLISHED: PubCell<DrainProgress> = PubCell::new();
+        let now = 1_000_000_000;
+
+        let mut tip = TipCheck::default();
+        tip.after_wait(now - 5_000, now);
+        assert!(!tip.catching_up(0, 0), "an ordinary idle wait");
+        assert!(!tip.start_cycle(&PUBLISHED));
+
+        tip.after_wait(now - 8 * 3_600_000, now);
+        assert!(tip.catching_up(0, 0), "a night asleep");
+        assert!(tip.start_cycle(&PUBLISHED), "asks the relay for its tip");
+        assert!(!tip.start_cycle(&PUBLISHED), "once");
+    }
+
+    /// Offline after a wake, the relay is asked for its tip once, not before every cycle:
+    /// each ask can wait out the connect timeout and delay "Can't reach Relay".
+    #[test]
+    fn the_relay_is_asked_for_its_tip_once_per_wake_and_not_while_it_is_unreachable() {
+        use yapstack_sync::SyncError;
+        static PUBLISHED: PubCell<DrainProgress> = PubCell::new();
+        let offline = SyncError::Network("connection refused".into());
+        let asks = |tip: &mut TipCheck, pulls: &[Option<&SyncError>]| {
+            pulls
+                .iter()
+                .filter(|pull| {
+                    let asked = tip.start_cycle(&PUBLISHED);
+                    tip.after_cycle(**pull);
+                    asked
+                })
+                .count()
+        };
+
+        // Woke offline: one ask, then none for the cycles while the relay stays unreachable.
+        let mut tip = TipCheck::default();
+        tip.woke();
+        assert_eq!(asks(&mut tip, &[Some(&offline); 5]), 1);
+
+        // Asleep while offline: no ask until a cycle gets through.
+        let mut tip = TipCheck::default();
+        tip.after_cycle(Some(&offline));
+        tip.woke();
+        assert_eq!(asks(&mut tip, &[Some(&offline); 5]), 0);
+        let partial = SyncError::Transport("500".into());
+        assert_eq!(
+            asks(&mut tip, &[Some(&partial)]),
+            0,
+            "this cycle followed an offline one"
+        );
+        assert_eq!(asks(&mut tip, &[None]), 1, "the next cycle asks");
+
+        // A dropout on its own is no wake: no ask, the pull confirms the tip.
+        let mut tip = TipCheck::default();
+        assert_eq!(
+            asks(&mut tip, &[Some(&offline), Some(&offline), None, None]),
+            0
+        );
+    }
+
+    /// A status read while the drain's idle wait has overrun (the computer slept and the first
+    /// cycle since hasn't started) says catching up, never up to date.
+    #[tokio::test]
+    async fn the_status_says_catching_up_while_the_computer_has_slept_through_the_idle_wait() {
+        // The drain cells are process-wide; tests that run the lanes hold this slot.
+        let _slot = SESSION_SLOT.lock().await;
+        use_test_store();
+        let session = Session {
+            // Nothing listens here, so the device list fails fast and leaves the phase alone.
+            server_url: "http://127.0.0.1:9".into(),
+            email: "asleep@example.com".into(),
+            vault_key_b64: B64.encode([1u8; 32]),
+            epoch: 0,
+            tenant_id: Uuid::nil(),
+            bearer: "access".into(),
+            refresh_token: None,
+            device_fingerprint: None,
+            sync_enabled: true,
+            client_id: Uuid::from_u128(11),
+            device_sk_b64: B64.encode([7u8; 32]),
+            salt_enc_b64: None,
+            roster_counter: 0,
+            roster_fingerprint: None,
+        };
+        DRAIN_HEALTH.set(DrainHealth::Ok);
+        REMOVED.set(false);
+        DRAIN_PROGRESS.set(DrainProgress {
+            last_success: Some(chrono::Utc::now().to_rfc3339()),
+            ..Default::default()
+        });
+        let mut phases = Vec::new();
+        for idle_since in [0, wall_ms() - 4_000, wall_ms() - 8 * 3_600_000] {
+            DRAIN_IDLE_SINCE_MS.store(idle_since, Ordering::Release);
+            phases.push(build_status_dto(&session).await.phase);
+        }
+        DRAIN_IDLE_SINCE_MS.store(0, Ordering::Release);
+        DRAIN_PROGRESS.reset();
+        // In a cycle, an ordinary idle wait, then a night asleep.
+        assert_eq!(phases, ["connected", "connected", "catching_up"]);
+    }
+
+    #[test]
     fn the_known_relay_tip_drops_only_after_a_clean_pull() {
         let report = |server_max, pull_failed: bool| outbox::DrainReport {
             server_max,
@@ -10115,8 +10459,8 @@ mod tests {
         let mut aborted = 0;
         while let Err(e) = perform_cutover(&path, &svc) {
             assert!(
-                e.starts_with("cutover could not quiesce"),
-                "only the checkpoint may abort: {e}"
+                e.starts_with("cutover could not quiesce") || e == LIBRARY_IN_USE,
+                "only the checkpoint or a reader that stays open may abort: {e}"
             );
             aborted += 1;
             assert!(aborted < 20, "the cutover never got past the reader: {e}");
@@ -10130,6 +10474,71 @@ mod tests {
             .list_sessions(&View::default(), &SessionQuery::default())
             .expect("the reader works on the CRR database");
         assert_eq!(after.items.len(), 2);
+    }
+
+    /// A reader that opened the library before the cutover journal was written keeps the
+    /// swap waiting until it closes, idle between statements or not, and a reader that opens
+    /// while the hold lasts gets no rows.
+    #[test]
+    fn the_swap_waits_for_a_reader_that_is_already_open() {
+        let (_dir, path, svc) = cutover_fixture();
+        svc.close_for_swap().unwrap();
+        let reader = yapstack_schema::open_read_only(&path).unwrap();
+        let err = keep_readers_out(&path, Duration::from_millis(100))
+            .expect_err("an open reader keeps the swap out");
+        assert_eq!(
+            err.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy)
+        );
+
+        let closes = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(reader);
+        });
+        let held = keep_readers_out(&path, Duration::from_secs(5))
+            .expect("the swap goes ahead once the reader closes");
+        closes.join().unwrap();
+
+        let late = rusqlite::Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        late.busy_timeout(Duration::from_millis(100)).unwrap();
+        assert!(late
+            .query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, i64>(0))
+            .is_err());
+        drop(late);
+        drop(held);
+        svc.reopen().unwrap();
+        assert_eq!(
+            svc.select("SELECT count(*) AS c FROM sessions", &[])
+                .unwrap()[0]["c"],
+            serde_json::json!(2)
+        );
+    }
+
+    /// A reader that stays open past the wait stops the cutover with the plain line, and the
+    /// library is left as it was.
+    #[test]
+    fn a_reader_that_stays_open_stops_the_cutover_with_a_plain_line() {
+        let (_dir, path, svc) = cutover_fixture();
+        let reader = std::cell::RefCell::new(None);
+        let err = cutover_with_steps(&path, &svc, &|step| {
+            if step == CutoverStep::CaughtUp {
+                *reader.borrow_mut() = Some(hold_open(&path));
+            }
+            Ok(())
+        })
+        .expect_err("the reader never closes");
+        assert_eq!(err, LIBRARY_IN_USE);
+        drop(reader.take());
+        assert!(!crr_prepared(&path), "the live file is untouched");
+        assert!(!cutover_journal_path(&path).exists());
+        assert!(!cutover_staging_path(&path).exists());
+        assert_eq!(library_value(&svc, "SELECT count(*) FROM sessions"), 2);
+        perform_cutover(&path, &svc).expect("works once the reader is gone");
+        assert!(crr_prepared(&path));
     }
 
     #[test]
@@ -10453,7 +10862,8 @@ mod tests {
     }
 
     /// A cycle that sends this device back to the start reports the distance from there at
-    /// once, and less after each page, for both ways a recovery begins.
+    /// once, and less after each page, for both ways a recovery begins. An ordinary catch-up
+    /// from a stale tip (after a night asleep) still reads as catching up on every page.
     #[tokio::test]
     async fn pulling_everything_again_shows_how_far_there_is_to_go() {
         use yapstack_common::sync::{PushChange, PushRequest};
@@ -10522,8 +10932,11 @@ mod tests {
                 (shown, recovery_tip)
             }
         };
-        let first = cycle(1_200).await;
+        // The tip this device knew before it slept says it had everything; each page still
+        // reads as catching up (checked in `cycle`), just without a count.
+        let first = cycle(0).await;
         assert!(first.1.is_none(), "an ordinary pull isn't a recovery");
+        assert_eq!(first.0, [0, 0], "two more pages after the first");
         let tip = state::pull_watermark(conn).unwrap();
         assert!(tip > 1_200, "this device's own changes follow");
 
@@ -11603,19 +12016,27 @@ mod tests {
     }
 
     /// Another program has the library, or the copy about to replace it, open at the swap.
-    /// Windows refuses the rename; it's tried again, and works once the program lets go.
+    /// The swap waits for the library to be closed on every platform. Windows also refuses to
+    /// rename the copy; that rename is tried again, and works once the program lets go.
     #[test]
     fn the_swap_waits_for_another_program_to_let_go() {
         for during in [CutoverStep::CaughtUp, CutoverStep::BetweenRenames] {
             let (_dir, path, svc) = cutover_fixture();
             let holder = std::cell::RefCell::new(None);
+            let lets_go = std::cell::RefCell::new(None);
             let refused = std::cell::Cell::new(false);
             cutover_with_steps(&path, &svc, &|step| {
                 if step == during {
-                    *holder.borrow_mut() = Some(match during {
-                        CutoverStep::CaughtUp => hold_open(&path),
-                        _ => hold_open(&cutover_staging_path(&path)),
-                    });
+                    match during {
+                        CutoverStep::CaughtUp => {
+                            let reader = hold_open(&path);
+                            *lets_go.borrow_mut() = Some(std::thread::spawn(move || {
+                                std::thread::sleep(Duration::from_millis(300));
+                                drop(reader);
+                            }));
+                        }
+                        _ => *holder.borrow_mut() = Some(hold_open(&cutover_staging_path(&path))),
+                    }
                 }
                 if step == CutoverStep::RenameHeld {
                     refused.set(true);
@@ -11624,7 +12045,14 @@ mod tests {
                 Ok(())
             })
             .unwrap_or_else(|e| panic!("{during:?}: {e}"));
-            assert_eq!(refused.get(), cfg!(windows), "{during:?}");
+            if let Some(reader) = lets_go.take() {
+                reader.join().unwrap();
+            }
+            assert_eq!(
+                refused.get(),
+                cfg!(windows) && during == CutoverStep::BetweenRenames,
+                "{during:?}"
+            );
             assert!(crr_prepared(&path));
             let sessions = library_value(&svc, "SELECT count(*) FROM sessions");
             assert_eq!(sessions, 2);

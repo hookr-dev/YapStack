@@ -145,16 +145,30 @@ impl Library {
         &self.db_path
     }
 
+    fn updating(&self) -> bool {
+        self.db_path
+            .with_file_name(paths::CUTOVER_JOURNAL_FILE)
+            .exists()
+    }
+
     fn open(&self) -> Result<Connection> {
         // The cutover renames the file away before it renames the new one in,
         // so the journal check comes first.
-        if self
-            .db_path
-            .with_file_name(paths::CUTOVER_JOURNAL_FILE)
-            .exists()
-        {
+        if self.updating() {
             return Err(Error::Updating);
         }
+        // A cutover can start between that check and the first read. The first
+        // read takes the lock the cutover waits on before it swaps the file, so
+        // once it is done, a journal that is still missing means this call can
+        // finish on the file it has open. Anything that fails while the journal
+        // is there failed because of the swap.
+        match self.open_unchecked() {
+            _ if self.updating() => Err(Error::Updating),
+            opened => opened,
+        }
+    }
+
+    fn open_unchecked(&self) -> Result<Connection> {
         if !self.db_path.is_file() {
             return Err(Error::NoLibrary(self.db_path.clone()));
         }

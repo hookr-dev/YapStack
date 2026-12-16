@@ -1,0 +1,34 @@
+{
+  "slots": [
+    {
+      "id": "1",
+      "name": "Dictate",
+      "enabled": true,
+      "style": "standard",
+      "model": "off",
+      "outputAction": "paste",
+      "defaultBinding": "Control+Shift+D",
+      "promptSHA256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "2",
+      "name": "Clean & Focus",
+      "enabled": true,
+      "style": "standard",
+      "model": "off",
+      "outputAction": "paste",
+      "defaultBinding": "Control+Shift+C",
+      "promptSHA256": "5cadaaa2577d81203c8d6252a7798e0cb1d34c03a933f66ed591f67af76028be"
+    },
+    {
+      "id": "3",
+      "name": "Engineer",
+      "enabled": true,
+      "style": "standard",
+      "model": "off",
+      "outputAction": "paste",
+      "defaultBinding": "Control+Shift+X",
+      "promptSHA256": "eb40559713fd7873c000ef3f4d3a6c87ff67e64671e72601c2f19d1cb7b45c55"
+    }
+  ]
+}

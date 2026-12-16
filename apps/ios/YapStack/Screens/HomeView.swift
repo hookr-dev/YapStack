@@ -1,66 +1,116 @@
 import SwiftUI
 import YapCore
+import YapKeyboardUI
 
 struct HomeView: View {
     @Environment(CaptureModel.self) private var model
-    @State private var page: RecordingKind = .meeting
+    @AppStorage(KeyboardPreference.haptics, store: KeyboardPreference.shared) private var hapticsEnabled = true
+    @State private var filter = LibraryFilter.all
+    @State private var path: [LibraryEntry.ID] = []
+    /// A meeting keeps recording when its recorder is minimized to the live capsule.
+    @State private var isMeetingMinimized = false
+    #if DEBUG
+    /// `-openSettings root|providers|provider-<id>|slot-<id>|picker-<id>|<page>` opens Settings or
+    /// one of its pages, for screenshots.
+    @State private var settingsOnLaunch: String?
+    #endif
 
     var body: some View {
-        @Bindable var model = model
-        NavigationStack {
-            VStack(spacing: 0) {
-                Picker("Recordings", selection: $page) {
-                    ForEach(RecordingKind.allCases, id: \.self) { kind in
-                        Text(kind.pluralTitle).tag(kind)
+        NavigationStack(path: $path) {
+            LibraryList(filter: $filter) { path = [$0] }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    BottomBar(isMeetingMinimized: $isMeetingMinimized)
+                }
+                .background(.canvas)
+                .navigationTitle("Library")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Image.yapStackMark
+                            .resizable()
+                            .scaledToFit()
+                            .frame(height: 26)
+                            .foregroundStyle(.ink)
+                            .accessibilityLabel("YapStack")
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("New note", systemImage: "square.and.pencil") {
+                            if let id = model.createTypedNote() { path = [id] }
+                        }
+                        .disabled(model.library == nil)
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        NavigationLink {
+                            SettingsView()
+                        } label: {
+                            Label("Settings", systemImage: "gearshape")
+                        }
                     }
                 }
-                .pickerStyle(.segmented)
-                .padding(.horizontal)
-                .padding(.bottom, 8)
-
-                TabView(selection: $page) {
-                    ForEach(RecordingKind.allCases, id: \.self) { kind in
-                        RecordingList(kind: kind).tag(kind)
-                    }
+                .navigationDestination(for: LibraryEntry.ID.self) { id in
+                    RecordingDetailView(id: id)
                 }
-                .tabViewStyle(.page(indexDisplayMode: .never))
-            }
-            .background(.paper)
-            .safeAreaInset(edge: .bottom) {
-                StartButton(kind: page)
-            }
-            .navigationTitle("YapStack")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    NavigationLink {
+                #if DEBUG
+                .navigationDestination(item: $settingsOnLaunch) { name in
+                    if let page = SettingsPage(rawValue: name) {
+                        SettingsPageView(page: page)
+                    } else if name == "keyboard-tryout" {
+                        KeyboardTryout()
+                    } else if name == "providers" {
+                        AIProvidersView()
+                    } else if name.hasPrefix("slot-") {
+                        DictationSlotView(id: String(name.dropFirst(5)))
+                    } else if name.hasPrefix("picker-") {
+                        SlotPickerPreview(slotID: String(name.dropFirst(7)))
+                    } else if name.hasPrefix("provider-") {
+                        ProviderDetailView(id: String(name.dropFirst(9)))
+                    } else {
                         SettingsView()
-                    } label: {
-                        Label("Settings", systemImage: "gearshape")
                     }
                 }
+                #endif
+        }
+        .sensoryFeedback(.selection, trigger: filter) { _, _ in hapticsEnabled }
+        #if DEBUG
+        .task {
+            settingsOnLaunch = UserDefaults.standard.string(forKey: "openSettings")
+                ?? UserDefaults.standard.string(forKey: "tryoutVariant").map { _ in "keyboard-tryout" }
+            if let file = UserDefaults.standard.string(forKey: "transcribeFile"),
+               let id = model.importForTranscription(from: URL(filePath: file)) {
+                path = [id.uuidString.lowercased()]
             }
-            .navigationDestination(for: Recording.ID.self) { id in
-                RecordingDetailView(id: id)
+            if let index = Int(UserDefaults.standard.string(forKey: "openRecording") ?? ""),
+               model.items.indices.contains(index) {
+                path = [model.items[index].id]
             }
         }
-        .fullScreenCover(item: capture(of: .meeting)) { _ in
-            RecorderView()
+        #endif
+        .fullScreenCover(isPresented: meetingRecorderShown) {
+            RecorderView { isMeetingMinimized = true }
+                .captureProblemAlert()
         }
         .sheet(item: capture(of: .voiceNote)) { _ in
             RecorderView()
-                .presentationDetents([.medium])
+                .captureProblemAlert()
+                .presentationDetents([.fraction(0.64)])
+                .presentationBackground(.canvas)
                 .interactiveDismissDisabled()
         }
-        .alert(item: $model.problem) { problem in
-            Alert(
-                title: Text(problem.title),
-                message: Text(problem.message),
-                dismissButton: .default(Text("OK"))
-            )
+        .onChange(of: model.capture?.id) {
+            isMeetingMinimized = false
         }
+        .captureProblemAlert()
     }
 
-    /// The recorder is dismissed only by Stop or Cancel, so the setter ignores dismissal.
+    private var meetingRecorderShown: Binding<Bool> {
+        Binding(
+            get: { model.capture?.recording.kind == .meeting && !isMeetingMinimized },
+            set: { if !$0 { isMeetingMinimized = true } }
+        )
+    }
+
+    /// The voice-note recorder is dismissed only by Stop or Discard, so the setter ignores dismissal.
     private func capture(of kind: RecordingKind) -> Binding<ActiveCapture?> {
         Binding(
             get: { model.capture?.recording.kind == kind ? model.capture : nil },
@@ -69,135 +119,105 @@ struct HomeView: View {
     }
 }
 
-private struct RecordingList: View {
+private struct BottomBar: View {
     @Environment(CaptureModel.self) private var model
-    let kind: RecordingKind
+    @Binding var isMeetingMinimized: Bool
 
     var body: some View {
-        let recordings = model.recordings.filter { $0.kind == kind && $0.state != .capturing }
-        List {
-            Section {
-                Text(kind.promise)
-                    .font(.subheadline)
-                    .foregroundStyle(.inkMuted)
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                if model.transcriber == nil {
-                    SpeechNotInstalledRow()
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                }
-            }
-
-            Section {
-                ForEach(recordings) { recording in
-                    NavigationLink(value: recording.id) {
-                        RecordingRow(recording: recording)
+        Group {
+            if model.capture?.recording.kind == .meeting {
+                LiveCapsule { isMeetingMinimized = false }
+            } else {
+                HStack(spacing: 12) {
+                    Button {
+                        Task { await model.start(.meeting) }
+                    } label: {
+                        Label("Record meeting", systemImage: "record.circle")
+                            .frame(maxWidth: .infinity)
                     }
-                    .listRowBackground(Color.clear)
-                    .listRowSeparatorTint(.hairline)
+                    .buttonStyle(InkCapsuleStyle())
+
+                    Button {
+                        Task { await model.start(.voiceNote) }
+                    } label: {
+                        Image(systemName: "mic")
+                            .font(.system(size: 22, weight: .medium))
+                            .foregroundStyle(.ink)
+                            .frame(width: 56, height: 56)
+                    }
+                    .glassEffect(.regular.interactive(), in: .circle)
+                    .accessibilityLabel("Record voice note")
                 }
+                .disabled(model.capture != nil)
             }
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .overlay {
-            if recordings.isEmpty {
-                Text(kind.emptyText)
-                    .font(.subheadline)
-                    .foregroundStyle(.inkMuted)
-            }
-        }
-    }
-}
-
-private struct SpeechNotInstalledRow: View {
-    var body: some View {
-        Label {
-            Text("Speech recognition isn't on this iPhone yet. Recordings keep their audio until it is.")
-                .font(.footnote)
-                .foregroundStyle(.ink)
-        } icon: {
-            Image(systemName: "waveform")
-                .foregroundStyle(.inkMuted)
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.surface, in: .rect(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.hairline))
-    }
-}
-
-struct RecordingRow: View {
-    let recording: Recording
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(recording.startedAt.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).hour().minute()))
-                    .font(.body)
-                    .foregroundStyle(.ink)
-                Spacer()
-                Text(recording.duration.lengthText)
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(.inkMuted)
-            }
-            if recording.state.needsTranscript {
-                Text(recording.state.statusLine)
-                    .font(.footnote)
-                    .foregroundStyle(.inkMuted)
-            } else if case .transcribed(let text) = recording.state {
-                Text(text)
-                    .font(.footnote)
-                    .foregroundStyle(.inkMuted)
-                    .lineLimit(2)
-            }
-        }
-        .padding(.vertical, 4)
-    }
-}
-
-private struct StartButton: View {
-    @Environment(CaptureModel.self) private var model
-    let kind: RecordingKind
-
-    var body: some View {
-        Button {
-            Task { await model.start(kind) }
-        } label: {
-            Label(kind.startLabel, systemImage: "record.circle")
-                .font(.headline)
-                .frame(maxWidth: .infinity, minHeight: 56)
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(.onInk)
-        .background(.ink, in: .capsule)
-        .padding(.horizontal)
+        .padding(.horizontal, 16)
+        .padding(.top, 28)
         .padding(.bottom, 8)
-        .disabled(model.capture != nil)
-        .animation(.stateChange, value: kind)
+        .background {
+            LinearGradient(stops: [.init(color: .canvas.opacity(0), location: 0), .init(color: .canvas, location: 0.48)], startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
+        }
+        .animation(.morph, value: model.capture?.id)
     }
 }
 
-private extension RecordingKind {
-    var promise: String {
-        switch self {
-        case .meeting: "Records the microphone, for meetings in the room. Audio is saved on this iPhone as you record."
-        case .voiceNote: "A quick thought, kept the moment you say it. Audio is saved on this iPhone as you record."
-        }
-    }
+/// A minimized meeting: always black, like the Dynamic Island it echoes.
+private struct LiveCapsule: View {
+    @Environment(CaptureModel.self) private var model
+    let open: () -> Void
 
-    var emptyText: String {
-        switch self {
-        case .meeting: "No meetings yet."
-        case .voiceNote: "No voice notes yet."
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 10) {
+                Circle()
+                    .fill(model.capture?.pause == nil ? AnyShapeStyle(.capture) : AnyShapeStyle(.clear))
+                    .strokeBorder(.capture, lineWidth: model.capture?.pause == nil ? 0 : 1.5)
+                    .frame(width: 7, height: 7)
+                Text("Meeting")
+                    .font(.headline)
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    Text(model.elapsed.clockText)
+                        .font(.body.weight(.medium).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.6))
+                }
+                Spacer(minLength: 8)
+                LevelStrip(levels: model.levels, isLive: model.capture?.pause == nil, metrics: .capsule, rest: .white.opacity(0.3))
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.6))
+            }
+            .foregroundStyle(.white)
+            .padding(.leading, 20)
+            .padding(.trailing, 18)
+            .frame(height: 56)
+            .background(.black, in: .capsule)
+            .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
         }
+        .buttonStyle(PressStyle())
+        .accessibilityLabel("Return to the meeting recording")
     }
+}
 
-    var startLabel: String {
-        switch self {
-        case .meeting: "Start meeting"
-        case .voiceNote: "Record voice note"
+extension View {
+    /// The capture model's problem as an alert. Home and the recorder both carry it: while the
+    /// recorder covers Home, only the recorder can present one.
+    func captureProblemAlert() -> some View {
+        modifier(CaptureProblemAlert())
+    }
+}
+
+private struct CaptureProblemAlert: ViewModifier {
+    @Environment(CaptureModel.self) private var model
+
+    func body(content: Content) -> some View {
+        @Bindable var model = model
+        content.alert(item: $model.problem) { problem in
+            Alert(
+                title: Text(problem.title),
+                message: Text(problem.message),
+                dismissButton: .default(Text("OK"))
+            )
         }
     }
 }

@@ -23,15 +23,15 @@ impl ListRefused {
     pub(super) fn sentence(self) -> &'static str {
         match self {
             Self::Older => {
-                "The device list on your sync server is older than the one this device last \
+                "The device list on your Relay is older than the one this device last \
                  checked."
             }
             Self::Different => {
-                "The device list on your sync server doesn't match the one this device last \
+                "The device list on your Relay doesn't match the one this device last \
                  checked."
             }
             Self::BringsBackRemoved => {
-                "The device list on your sync server brings back a device that was removed \
+                "The device list on your Relay brings back a device that was removed \
                  from this account."
             }
         }
@@ -40,7 +40,7 @@ impl ListRefused {
     /// For commands of a signed-in device, where signing in again is the way out.
     fn while_signed_in(self) -> String {
         format!(
-            "{} Nothing was changed. If you restored the server from a backup, sign out and \
+            "{} Nothing was changed. If you restored the Relay from a backup, sign out and \
              sign in again.",
             self.sentence()
         )
