@@ -357,6 +357,54 @@ struct AISettingsTests {
 
         #expect(settings(folder: folder).slots.first?.prompt == "Changed")
     }
+
+    // MARK: Retired built-in prompts
+
+    /// A slots file whose Engineer slot holds `engineerPrompt`, written with a trailing newline
+    /// the app's encoder never adds, so a rewrite shows in the bytes.
+    func folder(engineerPrompt: String) throws -> URL {
+        var slots = DictationSlot.defaults
+        slots[2].prompt = engineerPrompt
+        let json = String(decoding: try JSONEncoder.shared.encode(slots), as: UTF8.self) + "\n"
+        return try folder(config: nil, slots: json)
+    }
+
+    func slotsOnDisk(_ folder: URL) throws -> String {
+        try String(contentsOf: folder.appending(path: "dictation-slots.json"), encoding: .utf8)
+    }
+
+    @Test func aRetiredBuiltInPromptIsUpgradedAndSavedOnce() throws {
+        let folder = try folder(engineerPrompt: DictationSlotTests.retiredEngineerPrompt)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let ai = settings(folder: folder)
+
+        #expect(ai.slot("3")?.prompt == DictationSlot.engineerPrompt)
+        #expect(ai.slots.map(\.prompt) == DictationSlot.defaults.map(\.prompt))
+        let saved = try slotsOnDisk(folder)
+        #expect(!saved.hasSuffix("\n"), "The upgraded slots are saved")
+        #expect(settings(folder: folder).slot("3")?.prompt == DictationSlot.engineerPrompt)
+        #expect(try slotsOnDisk(folder) == saved, "A second launch has nothing to upgrade")
+    }
+
+    @Test func anEditedPromptIsKeptAndTheFileIsLeftAlone() throws {
+        let edited = DictationSlotTests.retiredEngineerPrompt + "\n\n16. Use British spelling."
+        let folder = try folder(engineerPrompt: edited)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let before = try slotsOnDisk(folder)
+
+        #expect(settings(folder: folder).slot("3")?.prompt == edited)
+        #expect(try slotsOnDisk(folder) == before)
+    }
+
+    @Test func currentPromptsLeaveTheFileAlone() throws {
+        let folder = try folder(engineerPrompt: DictationSlot.engineerPrompt)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let before = try slotsOnDisk(folder)
+
+        #expect(settings(folder: folder).slots == DictationSlot.defaults)
+        #expect(try slotsOnDisk(folder) == before)
+    }
 }
 
 struct ProviderKeychainTests {
