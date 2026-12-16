@@ -41,25 +41,38 @@ struct AwayResultTests {
 
     /// The record left on disk while the words are only in memory names the request, never the words.
     @Test func heldWordsLeaveARecordWithoutTheirText() throws {
+        let now = Date()
         let held = try #require(AwayResult.of(.text("Hi there."), from: Self.origin) { _ in false })
-        #expect(held.record == UndeliveredResult(requestID: Self.origin.requestID, audio: .saved))
-        let data = try JSONEncoder().encode(held.record)
+        let record = try #require(held.record(heldAt: now))
+        #expect(record == HeldWordsRecord(result: UndeliveredResult(requestID: Self.origin.requestID, audio: .saved), heldAt: now))
+        let data = try JSONEncoder().encode(record)
         #expect(!String(decoding: data, as: UTF8.self).contains("Hi there"))
         let privateHeld = try #require(AwayResult.of(.text("Hi."), from: Self.privateOrigin) { _ in false })
-        #expect(privateHeld.record?.audio == .nothingToSave)
-        #expect(AwayResult.failure(.inKeyboard(.stoppedEarly, audioSaved: true)).record == nil)
+        #expect(privateHeld.record()?.result.audio == .nothingToSave)
+        #expect(AwayResult.failure(.inKeyboard(.stoppedEarly, audioSaved: true)).record() == nil)
     }
 
     /// The process holding the words ended before the keyboard came back. The next one says the
     /// words didn't arrive, not that the recording stopped early, and promises audio only when kept.
-    @Test func wordsLostWithTheirProcessSayWhatWasKept() {
-        let saved = AwayResult.lost(UndeliveredResult(requestID: Self.origin.requestID, audio: .saved))
+    @Test func wordsLostWithTheirProcessSayWhatWasKept() throws {
+        let now = Date()
+        let savedRecord = HeldWordsRecord(result: UndeliveredResult(requestID: Self.origin.requestID, audio: .saved), heldAt: now - 60)
+        let saved = AwayResult.lost(savedRecord, now: now)
         #expect(saved == .failure(.resultNotReceived(audioSaved: true)))
-        if case let .failure(failure) = saved {
+        if case let .failure(failure) = try #require(saved) {
             #expect(failure.sentence == "Couldn't get the words. The audio is saved in YapStack.")
             #expect(failure.action == .openApp)
         }
-        let unsaved = AwayResult.lost(UndeliveredResult(requestID: Self.privateOrigin.requestID, audio: .nothingToSave))
-        #expect(unsaved == .failure(.resultNotReceived(audioSaved: false)))
+        let unsavedRecord = HeldWordsRecord(result: UndeliveredResult(requestID: Self.privateOrigin.requestID, audio: .nothingToSave), heldAt: now - 60)
+        #expect(AwayResult.lost(unsavedRecord, now: now) == .failure(.resultNotReceived(audioSaved: false)))
+    }
+
+    /// Words lost as long ago as Recents keeps a dictation say nothing: it would only surprise.
+    @Test func wordsLostLongAgoShowNothing() {
+        let now = Date()
+        let result = UndeliveredResult(requestID: Self.origin.requestID, audio: .saved)
+        #expect(AwayResult.lost(HeldWordsRecord(result: result, heldAt: now - RecentDictation.lifetime + 60), now: now) != nil)
+        #expect(AwayResult.lost(HeldWordsRecord(result: result, heldAt: now - RecentDictation.lifetime), now: now) == nil)
+        #expect(AwayResult.lost(HeldWordsRecord(result: result, heldAt: now - 3 * RecentDictation.lifetime), now: now) == nil)
     }
 }

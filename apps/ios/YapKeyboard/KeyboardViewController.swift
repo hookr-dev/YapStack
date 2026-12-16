@@ -912,14 +912,15 @@ final class KeyboardViewController: UIInputViewController {
         if let away {
             Self.resultWhileAway = away
             // Held words keep their audio sealed for the app until they're placed.
-            Self.discardHeldCapture = away.record == nil ? nil : dictation.captureDiscarder
-            Self.saveHeldWords(away.record)
+            let record = away.record()
+            Self.discardHeldCapture = record == nil ? nil : dictation.captureDiscarder
+            Self.saveHeldWords(record)
         }
         guard handedOff || away != nil else { return }
         DarwinNotificationObserver.post(DictationSignal.resultPosted)
     }
 
-    private static func saveHeldWords(_ record: UndeliveredResult?) {
+    private static func saveHeldWords(_ record: HeldWordsRecord?) {
         if let record, let data = try? JSONEncoder().encode(record) {
             UserDefaults.standard.set(data, forKey: heldWordsKey)
         } else {
@@ -927,12 +928,12 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    /// Words a keyboard process that has since ended was holding (`heldWordsKey`). Nil while this
-    /// process still holds them.
-    private static func takeLostWords() -> UndeliveredResult? {
+    /// What to show for words a keyboard process that has since ended was holding (`heldWordsKey`).
+    /// Nil while this process still holds them; a record too old to show is cleared all the same.
+    private static func takeLostWords() -> AwayResult? {
         guard resultWhileAway == nil, let data = UserDefaults.standard.data(forKey: heldWordsKey) else { return nil }
         UserDefaults.standard.removeObject(forKey: heldWordsKey)
-        return try? JSONDecoder().decode(UndeliveredResult.self, from: data)
+        return (try? JSONDecoder().decode(HeldWordsRecord.self, from: data)).flatMap { AwayResult.lost($0) }
     }
 
     /// Sound the recognizer found no words in. Its audio is saved unless the field was private.
@@ -1075,7 +1076,7 @@ final class KeyboardViewController: UIInputViewController {
     /// keyboard may be in another field or app.
     private func collectResult() {
         guard documentConnected else { return }
-        if let lost = Self.takeLostWords() { Self.resultWhileAway = .lost(lost) }
+        if let lost = Self.takeLostWords() { Self.resultWhileAway = lost }
         if let away = Self.resultWhileAway {
             Self.resultWhileAway = nil
             switch away {
