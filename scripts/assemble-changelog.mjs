@@ -2,16 +2,30 @@
 // Merges changelog.d/*.md fragments into CHANGELOG.md's `## [Unreleased]`
 // section. Fragments keep parallel PRs from conflicting on CHANGELOG.md.
 //
+// iPhone fragments live in changelog.d/ios/. They are validated with the rest
+// but never assembled into the desktop CHANGELOG.md.
+//
 //   node scripts/assemble-changelog.mjs           assemble, then list fragments to `git rm`
-//   node scripts/assemble-changelog.mjs --check   validate fragments only
+//   node scripts/assemble-changelog.mjs --check   validate fragments only (changelog.d/ios too)
 //   --dir <path> / --changelog <path>             override changelog.d / CHANGELOG.md
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export const HEADINGS = ["Added", "Changed", "Deprecated", "Removed", "Fixed", "Security"];
 
 const UNRELEASED = "## [Unreleased]";
+
+// Subfolder of changelog.d for iPhone fragments, which ship in iPhone releases.
+export const IOS_DIR = "ios";
+// `feat-ios-…`, `fix-ios-…`: a branch name that marks an iPhone change.
+const IOS_NAME = /^[a-z]+-ios-/;
+
+// Top-level fragments named like an iPhone change. A misplaced one would land in
+// the desktop release notes, so assembling refuses while any are left.
+export function misplacedIosFragments(fragments) {
+  return fragments.filter((f) => IOS_NAME.test(f.name)).map((f) => f.path);
+}
 
 // Lines under each `### <Heading>`, keyed by heading. Continuation lines of a
 // multi-line bullet stay attached to it.
@@ -96,10 +110,25 @@ function main(argv) {
   const dir = option("--dir", "changelog.d");
   const changelogPath = option("--changelog", "CHANGELOG.md");
 
+  // Only top-level .md files are fragments here, so changelog.d/ios/ is skipped.
   const fragments = readFragments(dir);
+  const iosDir = join(dir, IOS_DIR);
+  const iosFragments = existsSync(iosDir) ? readFragments(iosDir) : [];
+  const misplaced = basename(dir) === IOS_DIR ? [] : misplacedIosFragments(fragments);
+  const moveHint = `  git mv ${misplaced.join(" ")} ${iosDir}/`;
   if (argv.includes("--check")) {
-    console.log(`${fragments.length} changelog fragment(s) in ${dir} parse cleanly`);
+    console.log(
+      `${fragments.length} changelog fragment(s) in ${dir} and ${iosFragments.length} in ${iosDir} parse cleanly`,
+    );
+    // A warning, not a failure: a PR branched before changelog.d/ios/ existed
+    // shouldn't turn main red. Assembling refuses instead.
+    if (misplaced.length) {
+      console.warn(`iPhone fragment(s) outside ${iosDir}; move them before the release:\n${moveHint}`);
+    }
     return;
+  }
+  if (misplaced.length) {
+    throw new Error(`iPhone fragment(s) would land in ${changelogPath}. Move them first:\n${moveHint}`);
   }
   if (fragments.length === 0) {
     console.log(`No fragments in ${dir}; ${changelogPath} unchanged`);

@@ -12,6 +12,13 @@ struct DictationExchangeTests {
         #expect(exchange.session.read() == nil)
     }
 
+    @Test func noUndeliveredRecordReadsAsUnknown() throws {
+        #expect(exchange.undelivered.read() == nil)
+        let record = UndeliveredResult(requestID: UUID(), audio: .saved)
+        try exchange.undelivered.write(record)
+        #expect(exchange.undelivered.read() == record)
+    }
+
     @Test func sessionRoundTripsAndClears() throws {
         let state = DictationSessionState.dictating(requestID: UUID(), startedAt: now)
         try exchange.session.write(state)

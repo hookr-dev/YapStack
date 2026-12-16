@@ -51,6 +51,8 @@ public struct DictationExchange: Sendable {
     public let mailbox: DictationMailbox
     /// Written by the keyboard with each pending request.
     public let origin: SharedFile<DictationOrigin>
+    /// Written by the app when a result couldn't be posted to `mailbox`.
+    public let undelivered: SharedFile<UndeliveredResult>
 
     public init(directory: URL) {
         session = SharedFile(url: directory.appending(path: "session.json"))
@@ -58,6 +60,7 @@ public struct DictationExchange: Sendable {
         recent = SharedFile(url: directory.appending(path: "recent.json"))
         mailbox = DictationMailbox(directory: directory.appending(path: "Results", directoryHint: .isDirectory))
         origin = SharedFile(url: directory.appending(path: "pending-origin.json"))
+        undelivered = SharedFile(url: directory.appending(path: "undelivered-result.json"))
     }
 
     /// Nil when the App Group is unreachable, as it is to a keyboard without Full Access. Opening

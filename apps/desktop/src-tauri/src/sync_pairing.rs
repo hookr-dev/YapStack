@@ -3,8 +3,8 @@
 //! `yapstack_crypto::pairing`; this module talks to the relay and keeps the rules that need the
 //! roster, the store or the clock.
 //!
-//! N's staged record and the question in step 14 come in the next change. Until then N keeps
-//! what it receives in memory only, and nothing reaches the session, identity or anchors.
+//! N keeps what it receives in a staged record (`pairing_staged`) until the question in step 14
+//! is answered; nothing reaches the session, identity or anchors before then.
 
 pub(super) use super::pairing_check::IdentityChecked;
 #[cfg(test)]

@@ -288,6 +288,7 @@ struct KeyboardSeed: Sendable {
         ("speechNotInstalled", .cannotDictateHere(.speechAssetNotInstalled)),
         ("speechUnavailable", .cannotDictateHere(.recognizerUnavailable)),
         ("failedTwice", .cannotDictateHere(.heldOffAfterFailures)),
+        ("resultNotReceived", .resultNotReceived(audioSaved: true)),
     ]
 
     private static func compact(_ name: String, _ body: @escaping @MainActor @Sendable (KeyboardState) -> Void) -> KeyboardSeed {
