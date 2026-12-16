@@ -6,5 +6,5 @@
 
 ### Fixed
 
-- iPhone: the model picker lists the newest models available when a provider's saved list has none of the recommended ones, and leaves out live voice models such as GPT-Live.
+- iPhone: the model picker lists the newest models available when a provider's saved list has none of the recommended ones, and leaves out live voice models.
 - iPhone: connecting another AI provider keeps your default model.
