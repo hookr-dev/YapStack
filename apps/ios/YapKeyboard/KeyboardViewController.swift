@@ -993,12 +993,20 @@ final class KeyboardViewController: UIInputViewController {
         updateAvailability(session)
         guard let pending = exchange.pendingRequest.read() else { return }
         guard session?.requestID == pending else {
-            // The session ended under a live dictation, from the island or by timing out.
-            if session == nil, state.phase.isCapturing {
+            if session != nil, case .finishing = state.phase {
+                // The app posts before it moves on, so the result is in the mailbox if it was written.
+                // Only a connected document can take it; otherwise the next appearance checks again.
+                guard documentConnected else { return }
+                collectResult()
+            }
+            // The session ended under a live dictation, from the island or by timing out, or moved
+            // on from a finished one whose result never arrived.
+            let startedPrivate = DictationOrigin.startedInPrivateField(pending, stored: exchange.origin.read())
+            if let next = state.phase.afterSessionLeftRequest(session, startedPrivate: startedPrivate) {
                 exchange.pendingRequest.clear()
-                state.phase = .idle
+                state.phase = next
                 stopLevel()
-                Task { await OtherAudioPause.shared.release(pending, "session ended") }
+                Task { await OtherAudioPause.shared.release(pending, "session moved on") }
             }
             return
         }
@@ -1282,15 +1290,6 @@ final class KeyboardViewController: UIInputViewController {
     private func stopLevel() {
         levelTimer?.invalidate()
         levelTimer = nil
-    }
-}
-
-private extension DictationPhase {
-    var isCapturing: Bool {
-        switch self {
-        case .starting, .listening, .paused: true
-        default: false
-        }
     }
 }
 

@@ -136,6 +136,25 @@ public enum DictationPhase: Equatable, Sendable {
     case failed(KeyboardFailure)
 }
 
+extension DictationPhase {
+    /// The phase once the app's session stops naming the request the keyboard is waiting on, and
+    /// no result for it was found. Nil leaves the phase as it is.
+    ///
+    /// The app posts a dictation's result before it moves on from `.finishing`, so a running
+    /// session that is ready again, or names another request, means the result couldn't be
+    /// written. An ended session is different: a dictation already being transcribed still posts.
+    public func afterSessionLeftRequest(_ session: DictationSessionState?, startedPrivate: Bool) -> DictationPhase? {
+        switch self {
+        case .starting, .listening, .paused:
+            session == nil ? .idle : nil
+        case .finishing:
+            session == nil ? nil : .failed(.resultNotReceived(audioSaved: !startedPrivate))
+        default:
+            nil
+        }
+    }
+}
+
 /// Who is recording the current dictation, so the keyboard names the right one.
 public enum DictationSource: Sendable {
     case app
