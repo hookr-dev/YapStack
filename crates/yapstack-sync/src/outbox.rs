@@ -693,16 +693,7 @@ fn hold_oversized_entries(
     Ok(())
 }
 
-/// Push unacked outbox entries in as many back-to-back batches as it takes to drain them
-/// (up to `PUSH_MAX_ENTRIES_PER_CYCLE`), marking each acked with its assigned
-/// `changeset_seq`. Idempotent: a re-push of `(client_id, client_seq)` returns the
-/// ORIGINAL seq and never double-inserts.
-///
-/// Every request respects BOTH server limits: at most [`MAX_PUSH_CHANGES`] entries AND at
-/// most [`MAX_PUSH_BYTES`] raw; several entries together stay under [`PUSH_WIRE_BUDGET`]. Batches are planned from cheap `(seq, length)` metadata so we
-/// never hold more blob bytes in memory than a single request carries. A mid-loop failure
-/// simply leaves the remaining entries un-acked for the next cycle — no loss, no
-/// double-count (the watermark advanced at capture time, and idempotency covers re-push).
+/// [`push_outbox_reporting`] on the real clock, reporting nothing. Tests only.
 #[cfg(test)]
 async fn push_outbox<T: SyncTransport + ?Sized>(
     conn: &Connection,
@@ -719,8 +710,8 @@ fn unix_now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
-/// [`push_outbox`] on an injected clock (milliseconds), read at the moment each backoff
-/// decision is made, so the raise backoff is testable without waiting.
+/// [`push_outbox_reporting`] reporting nothing, on an injected clock, so the raise backoff is
+/// testable without waiting. Tests only.
 #[cfg(test)]
 async fn push_outbox_with_clock<T: SyncTransport + ?Sized>(
     conn: &Connection,
@@ -731,7 +722,21 @@ async fn push_outbox_with_clock<T: SyncTransport + ?Sized>(
     push_outbox_reporting(conn, client_id, transport, now_ms, &mut |_| {}).await
 }
 
-/// [`push_outbox_with_clock`] that reports [`Progress::Pushing`] before each batch.
+/// Push unacked outbox entries in as many back-to-back batches as it takes to drain them
+/// (up to `PUSH_MAX_ENTRIES_PER_CYCLE`), marking each acked with its assigned
+/// `changeset_seq`. Idempotent: a re-push of `(client_id, client_seq)` returns the
+/// ORIGINAL seq and never double-inserts.
+///
+/// Every request respects BOTH server limits: at most [`MAX_PUSH_CHANGES`] entries AND at
+/// most [`MAX_PUSH_BYTES`] raw; several entries together stay under [`PUSH_WIRE_BUDGET`].
+/// Batches are planned from cheap `(seq, length)` metadata so we never hold more blob bytes
+/// in memory than a single request carries. A mid-loop failure simply leaves the remaining
+/// entries un-acked for the next cycle — no loss, no double-count (the watermark advanced at
+/// capture time, and idempotency covers re-push).
+///
+/// Reports [`Progress::Pushing`] before each batch goes up, so a push in flight can be shown
+/// while it runs. `now_ms` (milliseconds) is read at the moment each raise-backoff decision
+/// is made.
 async fn push_outbox_reporting<T: SyncTransport + ?Sized>(
     conn: &Connection,
     client_id: uuid::Uuid,
