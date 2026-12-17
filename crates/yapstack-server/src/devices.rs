@@ -545,7 +545,11 @@ pub async fn put_roster(
     // (e.g. the recovery login) also cannot mutate the roster here.
     let mut tx = db::begin_tenant_tx(&st.pool, auth.tenant_id).await?;
 
-    let caller = auth.client_id.ok_or(AppError::Forbidden)?;
+    // Refused like every other write gate: a 403 in an account the relay has, a 401 when the
+    // token names one it doesn't (its database was emptied after the token was issued).
+    let Some(caller) = auth.client_id else {
+        return Err(refusal(&mut tx, auth.tenant_id).await);
+    };
 
     // The user row comes first, as in every route that starts or ends sign-ins: a password
     // change that is running either finished before this, or waits and then ends what this
@@ -586,7 +590,7 @@ pub async fn put_roster(
     let recovery_bootstrap = match caller_row {
         Some((ref s, _)) if s == "active" => false,
         Some((_, true)) => true,
-        _ => return Err(AppError::Forbidden),
+        _ => return Err(refusal(&mut tx, auth.tenant_id).await),
     };
     // Pairing never comes together with a removal. A caller on the recovery path can't pair
     // either: its gate below lets it make no device active but itself.
