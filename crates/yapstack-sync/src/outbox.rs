@@ -703,6 +703,7 @@ fn hold_oversized_entries(
 /// never hold more blob bytes in memory than a single request carries. A mid-loop failure
 /// simply leaves the remaining entries un-acked for the next cycle — no loss, no
 /// double-count (the watermark advanced at capture time, and idempotency covers re-push).
+#[cfg(test)]
 async fn push_outbox<T: SyncTransport + ?Sized>(
     conn: &Connection,
     client_id: uuid::Uuid,
@@ -720,6 +721,7 @@ fn unix_now_ms() -> i64 {
 
 /// [`push_outbox`] on an injected clock (milliseconds), read at the moment each backoff
 /// decision is made, so the raise backoff is testable without waiting.
+#[cfg(test)]
 async fn push_outbox_with_clock<T: SyncTransport + ?Sized>(
     conn: &Connection,
     client_id: uuid::Uuid,
