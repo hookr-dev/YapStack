@@ -4670,9 +4670,10 @@ fn applied_announcer(app: tauri::AppHandle) -> impl Fn(SyncAppliedEvent) + Send 
     }
 }
 
-/// Keep the published progress truthful during a long pull: how far behind this device still
-/// is, after each page and from the moment a recovery sends it back to pull again. Puts the
-/// relay's newest change as of that recovery in `recovery_tip`.
+/// Keep the published progress truthful during a cycle: a push as it goes up, and during a
+/// long pull how far behind this device still is, after each page and from the moment a
+/// recovery sends it back to pull again. Puts the relay's newest change as of that recovery
+/// in `recovery_tip`.
 fn cycle_progress<'a>(
     conn: &'a Connection,
     published: &'static PubCell<DrainProgress>,
@@ -4682,6 +4683,17 @@ fn cycle_progress<'a>(
 ) -> impl FnMut(outbox::Progress) + 'a {
     move |progress| match progress {
         outbox::Progress::Applied(rows) => on_applied(rows),
+        // A push is going up: show it as syncing while it runs, not only after it lands. The
+        // end of the cycle publishes the backlog left behind.
+        outbox::Progress::Pushing { entries, bytes } => {
+            let prev = published.get();
+            published.set(DrainProgress {
+                pending_entries: entries,
+                pending_bytes: bytes,
+                syncing: entries > 0,
+                ..prev
+            });
+        }
         outbox::Progress::Pulling { cursor, tip } => {
             *recovery_tip = tip.or(*recovery_tip);
             let behind = recovery_tip.or(last_tip).map_or(0, |t| (t - cursor).max(0)) as u64;
@@ -10859,6 +10871,69 @@ mod tests {
         sync(&new_device, &relay_b, tenant_b, 3).await;
         assert!(titles(&path).contains(&"Theirs".to_string()));
         assert_eq!(titles(&new_device), titles(&path));
+    }
+
+    /// Progress shows syncing while a push is in flight, not only once it has landed: the
+    /// status poll reads the published progress mid-cycle. The "last synced" time from before
+    /// is kept, and once the push is done the cycle's pull no longer reads as syncing.
+    #[tokio::test]
+    async fn progress_shows_syncing_while_a_push_is_in_flight() {
+        use yapstack_sync::transport::MockRelay;
+        static PUBLISHED: PubCell<DrainProgress> = PubCell::new();
+
+        let (_dir, path, svc) = cutover_fixture();
+        perform_cutover(&path, &svc).unwrap();
+        let db = CrsqlDb::open(&path).unwrap();
+        let conn = db.conn();
+        let relay = MockRelay::new();
+        let cipher = ChangesetCipher::new(
+            [7u8; 32],
+            1,
+            Uuid::nil(),
+            SYNC_SCHEMA_VERSION,
+            CRSQLITE_ENGINE_VERSION,
+        );
+        PUBLISHED.set(DrainProgress {
+            last_success: Some("before".into()),
+            ..Default::default()
+        });
+        let mut in_flight = Vec::new();
+        let mut after_push = Vec::new();
+        let mut recovery_tip = None;
+        let mut publish = cycle_progress(conn, &PUBLISHED, Some(0), &mut recovery_tip, |_| ());
+        let report = outbox::drain_once_with_progress(
+            conn,
+            &cipher,
+            &relay,
+            Uuid::from_u128(1),
+            SYNC_SCHEMA_VERSION as i32,
+            CRSQLITE_ENGINE_VERSION as i32,
+            &mut |p| {
+                publish(p);
+                match p {
+                    outbox::Progress::Pushing { .. } => in_flight.push(PUBLISHED.get()),
+                    outbox::Progress::Pulling { .. } => after_push.push(PUBLISHED.get()),
+                    outbox::Progress::Applied(_) => {}
+                }
+            },
+        )
+        .await
+        .unwrap();
+        drop(publish);
+        assert!(report.first_transport_error().is_none(), "{report:?}");
+        assert!(report.pushed > 0, "this device's own changes go up");
+
+        assert!(
+            !in_flight.is_empty(),
+            "the push was reported before it went up"
+        );
+        for shown in &in_flight {
+            assert!(shown.syncing && shown.pending_entries > 0, "{shown:?}");
+            assert_eq!(shown.last_success.as_deref(), Some("before"));
+        }
+        for shown in &after_push {
+            assert!(!shown.syncing && shown.pending_entries == 0, "{shown:?}");
+        }
     }
 
     /// A cycle that sends this device back to the start reports the distance from there at

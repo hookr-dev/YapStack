@@ -9,7 +9,7 @@ import { EVENTS, emitEvent, type BubbleState, type DictationStateEvent } from "@
 import type { useAppStore } from "@/stores/appStore";
 import { seededLibrary, type Library } from "./library";
 import { EmitOnMount } from "./EmitOnMount";
-import { SYNC_STATES } from "./sync-states";
+import { SIDEBAR_SYNC_STATES, SYNC_STATES } from "./sync-states";
 
 type AppState = ReturnType<typeof useAppStore.getState>;
 
@@ -82,6 +82,7 @@ const persistent = { duration: Infinity } as const;
 
 export const GALLERY: GalleryGroup[] = [
   { title: "Sync settings", states: SYNC_STATES },
+  { title: "Sidebar sync status", states: SIDEBAR_SYNC_STATES },
   {
     title: "Dictation pill",
     states: [

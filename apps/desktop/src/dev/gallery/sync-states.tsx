@@ -1,4 +1,7 @@
+import { Settings } from "lucide-react";
 import { SettingsPanel } from "@/components/SettingsPanel";
+import { sidebarRowClass } from "@/components/sidebar-row";
+import { SyncStatusGlyph } from "@/components/SyncStatusGlyph";
 import type { DeviceRosterEntry, SyncStatus } from "@/lib/sync";
 import type { GalleryState } from "./states";
 
@@ -66,6 +69,7 @@ const FIXTURES: { id: string; label: string; sync: SyncStatus | null; email?: st
   { id: "starting", label: "Setting up: first check", sync: status({ lastSuccess: null, audioUploadedTotal: 0, roster: [self] }) },
   { id: "first-upload", label: "Setting up: first upload", sync: status({ phase: "syncing", lastSuccess: null, pendingEntries: 137, pendingBytes: 71_303_168, ackedThisSession: 263, audioUploadOutstanding: 42, audioBackfillOutstanding: 42, audioUploadedTotal: 6, roster: [self] }) },
   { id: "asking", label: "Another device asks to join", sync: status({ roster: [self, asking, office] }) },
+  { id: "sending", label: "Sending a few changes", sync: status({ phase: "syncing", pendingEntries: 2 }) },
   { id: "catching-up", label: "Getting changes", sync: status({ phase: "catching_up", pullBehind: 42 }) },
   { id: "up-to-date", label: "Up to date", sync: status() },
   { id: "expired", label: "Sign-in expired", sync: status({ phase: "auth_expired", roster: [], lastError: EXPIRED }) },
@@ -125,3 +129,33 @@ export const SYNC_STATES: GalleryState[] = FIXTURES.map(({ id, label, sync, emai
     </div>
   ),
 }));
+
+/** The sidebar footer's Settings row and its sync glyph. */
+export const SIDEBAR_SYNC_STATES: GalleryState[] = (
+  [
+    ["sending", "Sending a few changes"],
+    ["catching-up", "Getting changes"],
+    ["up-to-date", "Up to date"],
+    ["blocked", "Waiting for other devices to update"],
+  ] as const
+).map(([id, label]) => {
+  const page = SYNC_STATES.find((s) => s.id === `sync-${id}`)!;
+  return {
+    id: `sidebar-sync-${id}`,
+    label,
+    width: 240,
+    height: 56,
+    store: page.store,
+    render: () => (
+      <div className="border-t border-sidebar-border bg-sidebar px-2 py-2">
+        <div className="flex items-center gap-1">
+          <button className={sidebarRowClass(false, "flex-1")} aria-label="Settings">
+            <Settings className="h-3.5 w-3.5 shrink-0" />
+            Settings
+          </button>
+          <SyncStatusGlyph />
+        </div>
+      </div>
+    ),
+  };
+});
