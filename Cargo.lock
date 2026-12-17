@@ -8721,6 +8721,7 @@ dependencies = [
 name = "yapstack-desktop"
 version = "1.0.0-alpha.15"
 dependencies = [
+ "async-trait",
  "base64 0.22.1",
  "block2",
  "chrono",
