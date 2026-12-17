@@ -31,6 +31,7 @@ export type SyncDisplayState =
   | "too-big"
   | "syncing"
   | "catching-up"
+  | "backing-up"
   | "pending"
   | "auth-expired"
   | "unreachable"
@@ -54,7 +55,8 @@ export interface SyncDisplay {
   label: string;
   tone: SyncDisplayTone;
   icon: SyncDisplayIcon;
-  /** Animate the glyph: true only while sync is moving data (`syncing`, `catching-up`). */
+  /** Animate the glyph: true only while sync is moving data (`syncing`, `catching-up`,
+   *  `backing-up`). */
   motion: boolean;
   /** Only when it adds to `label`; the glyph falls back to the label. */
   tooltip?: string;
@@ -153,8 +155,8 @@ export function deriveSyncDisplay(input: SyncDisplayInput): SyncDisplay {
  * Whether sync itself is working on this device, leaving out requests from other devices.
  * The Sync page shows those in its device list, so a waiting request can't hide an
  * unreachable Relay there. Precedence: off → unreachable → auth-expired → update-needed →
- * error → syncing (push) → catching-up (pull behind) → pending → quarantined → starting →
- * too-big → caught-up.
+ * error → syncing (push) → catching-up (pull behind) → backing-up (recordings) → pending →
+ * quarantined → starting → too-big → caught-up.
  *
  * Connection failure short-circuits BEFORE any sync phase, "catching up" outranks "up to
  * date" so a pull backlog can never masquerade as green, and — at the caught-up slot only —
@@ -270,6 +272,21 @@ export function deriveSyncHealth(input: SyncDisplayInput): SyncDisplay {
     return {
       state: "catching-up",
       label: formatCatchingUp(pullBehind),
+      tone: "active",
+      icon: "refresh",
+      motion: true,
+    };
+  }
+
+  // 6b. Changes are in, but recordings are uploading at normal priority (new recordings,
+  //     not the first-time library backfill, which the audio row reports on its own).
+  //     Below the problem states so they still win, above queued so it reads as moving.
+  const recordingsUploading =
+    (status?.audioUploadOutstanding ?? 0) - (status?.audioBackfillOutstanding ?? 0);
+  if (recordingsUploading > 0) {
+    return {
+      state: "backing-up",
+      label: "Backing up recordings",
       tone: "active",
       icon: "refresh",
       motion: true,

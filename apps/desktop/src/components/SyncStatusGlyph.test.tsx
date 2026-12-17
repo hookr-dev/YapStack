@@ -314,6 +314,37 @@ describe("SyncStatusGlyph — app-wide polling", () => {
   });
 });
 
+describe("SyncStatusGlyph — poll cadence", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** The delay of the poll's next tick after the first one settles. */
+  async function nextPollDelay(status: SyncStatus): Promise<number | undefined> {
+    const timeout = vi.spyOn(globalThis, "setTimeout");
+    seed({ status });
+    await renderSettled();
+    const delays = () =>
+      timeout.mock.calls.map(([, ms]) => ms).filter((ms) => ms === 2000 || ms === 5000);
+    await waitFor(() => expect(delays().length).toBeGreaterThan(0));
+    return delays()[0];
+  }
+
+  it.each([
+    ["syncing", baseStatus({ phase: "syncing", pendingEntries: 1 }), 2000],
+    ["catching up", baseStatus({ phase: "catching_up", pullBehind: 3 }), 2000],
+    ["new recordings uploading", baseStatus({ audioUploadOutstanding: 1 }), 2000],
+    [
+      "only the first-time library backfill uploading",
+      baseStatus({ audioUploadOutstanding: 42, audioBackfillOutstanding: 42 }),
+      5000,
+    ],
+    ["up to date", baseStatus(), 5000],
+  ])("checks again after the right delay when %s", async (_name, status, delay) => {
+    expect(await nextPollDelay(status)).toBe(delay);
+  });
+});
+
 describe("SyncGlyphIcon — turns only while sync is moving data", () => {
   function reduceMotion(on: boolean) {
     Object.defineProperty(window, "matchMedia", {
@@ -339,6 +370,7 @@ describe("SyncGlyphIcon — turns only while sync is moving data", () => {
     ["a small push", baseStatus({ phase: "syncing", pendingEntries: 1 })],
     ["a large push", baseStatus({ phase: "syncing", pendingEntries: 40 })],
     ["catching up", baseStatus({ phase: "catching_up", pullBehind: 12 })],
+    ["recordings uploading", baseStatus({ audioUploadOutstanding: 2 })],
   ])("turns slowly for %s", async (_name, status) => {
     reduceMotion(false);
     seed({ status });
@@ -351,6 +383,10 @@ describe("SyncGlyphIcon — turns only while sync is moving data", () => {
     ["up to date", baseStatus()],
     ["starting", baseStatus({ lastSuccess: null })],
     ["changes queued", baseStatus({ pendingEntries: 2 })],
+    [
+      "only the first-time library backfill uploading",
+      baseStatus({ audioUploadOutstanding: 42, audioBackfillOutstanding: 42 }),
+    ],
     [
       "a held push",
       baseStatus({ phase: "syncing", pendingEntries: 9, capabilityNotice: { kind: "relay-needs-update" } }),

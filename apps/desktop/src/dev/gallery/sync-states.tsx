@@ -70,6 +70,7 @@ const FIXTURES: { id: string; label: string; sync: SyncStatus | null; email?: st
   { id: "first-upload", label: "Setting up: first upload", sync: status({ phase: "syncing", lastSuccess: null, pendingEntries: 137, pendingBytes: 71_303_168, ackedThisSession: 263, audioUploadOutstanding: 42, audioBackfillOutstanding: 42, audioUploadedTotal: 6, roster: [self] }) },
   { id: "asking", label: "Another device asks to join", sync: status({ roster: [self, asking, office] }) },
   { id: "sending", label: "Sending a few changes", sync: status({ phase: "syncing", pendingEntries: 2 }) },
+  { id: "recordings", label: "Backing up recordings", sync: status({ audioUploadOutstanding: 2, audioUploadedTotal: 46 }) },
   { id: "catching-up", label: "Getting changes", sync: status({ phase: "catching_up", pullBehind: 42 }) },
   { id: "up-to-date", label: "Up to date", sync: status() },
   { id: "expired", label: "Sign-in expired", sync: status({ phase: "auth_expired", roster: [], lastError: EXPIRED }) },
@@ -135,6 +136,7 @@ export const SIDEBAR_SYNC_STATES: GalleryState[] = (
   [
     ["sending", "Sending a few changes"],
     ["catching-up", "Getting changes"],
+    ["recordings", "Backing up recordings"],
     ["up-to-date", "Up to date"],
     ["blocked", "Waiting for other devices to update"],
   ] as const
