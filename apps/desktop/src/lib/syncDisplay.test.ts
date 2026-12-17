@@ -282,6 +282,57 @@ describe("deriveSyncDisplay — syncing motion", () => {
   });
 });
 
+describe("deriveSyncDisplay — recordings uploading", () => {
+  it("turns while new recordings upload", () => {
+    const d = derive({
+      status: status({ audioUploadOutstanding: 2, audioBackfillOutstanding: 0 }),
+    });
+    expect(d).toMatchObject({
+      state: "backing-up",
+      label: "Backing up recordings",
+      tone: "active",
+      icon: "refresh",
+      motion: true,
+    });
+  });
+
+  it("counts only uploads beyond the first-time library backfill", () => {
+    const backfillOnly = derive({
+      status: status({ audioUploadOutstanding: 42, audioBackfillOutstanding: 42 }),
+    });
+    expect(backfillOnly.state).toBe("caught-up");
+    expect(backfillOnly.motion).toBe(false);
+    const both = derive({
+      status: status({ audioUploadOutstanding: 43, audioBackfillOutstanding: 42 }),
+    });
+    expect(both.state).toBe("backing-up");
+  });
+
+  it("ranks below problems, pushing and catching up, above queued changes", () => {
+    const uploading = { audioUploadOutstanding: 1 };
+    const states = [
+      status({ ...uploading, phase: "error", lastError: "boom" }),
+      status({ ...uploading, phase: "auth_expired" }),
+      status({ ...uploading, phase: "unreachable" }),
+      status({ ...uploading, phase: "syncing", pendingEntries: 3 }),
+      status({ ...uploading, phase: "catching_up", pullBehind: 5 }),
+      status({ ...uploading, pendingEntries: 2 }),
+      status({ ...uploading, lastSuccess: null }),
+      status({ ...uploading, cryptoQuarantined: 1 }),
+    ].map((s) => derive({ status: s }).state);
+    expect(states).toEqual([
+      "error",
+      "auth-expired",
+      "unreachable",
+      "syncing",
+      "catching-up",
+      "backing-up",
+      "backing-up",
+      "backing-up",
+    ]);
+  });
+});
+
 describe("deriveSyncDisplay — catching up (R12, pull behind)", () => {
   it("counts down while an up-to-date device pulls everything again", () => {
     const lastSuccess = new Date().toISOString();

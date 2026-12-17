@@ -339,6 +339,7 @@ describe("SyncGlyphIcon — turns only while sync is moving data", () => {
     ["a small push", baseStatus({ phase: "syncing", pendingEntries: 1 })],
     ["a large push", baseStatus({ phase: "syncing", pendingEntries: 40 })],
     ["catching up", baseStatus({ phase: "catching_up", pullBehind: 12 })],
+    ["recordings uploading", baseStatus({ audioUploadOutstanding: 2 })],
   ])("turns slowly for %s", async (_name, status) => {
     reduceMotion(false);
     seed({ status });
@@ -351,6 +352,10 @@ describe("SyncGlyphIcon — turns only while sync is moving data", () => {
     ["up to date", baseStatus()],
     ["starting", baseStatus({ lastSuccess: null })],
     ["changes queued", baseStatus({ pendingEntries: 2 })],
+    [
+      "only the first-time library backfill uploading",
+      baseStatus({ audioUploadOutstanding: 42, audioBackfillOutstanding: 42 }),
+    ],
     [
       "a held push",
       baseStatus({ phase: "syncing", pendingEntries: 9, capabilityNotice: { kind: "relay-needs-update" } }),

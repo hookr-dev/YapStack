@@ -1164,9 +1164,11 @@ doing on this device, in precedence order:
 `off` → `unreachable` (probe failure or drain `unreachable`) → `auth-expired` →
 `update-needed` (`update-required` notice) → `error` (phase error or any `lastError`) →
 `syncing` (a push held by `waiting-for-devices` or `relay-needs-update` reads as
-`pending`) → `catching-up` (phase or `pullBehind > 0`) →
-`pending` → `quarantined` ("Synced, N changes unreadable") → `starting` (nothing left to
-do but no successful cycle yet) → `caught-up`.
+`pending`) → `catching-up` (phase or `pullBehind > 0`) → `backing-up` (recordings
+uploading beyond the first-time library backfill, `audioUploadOutstanding -
+audioBackfillOutstanding > 0`: "Backing up recordings") → `pending` → `quarantined`
+("Synced, N changes unreadable") → `starting` (nothing left to do but no successful cycle
+yet) → `caught-up`.
 
 `deriveSyncDisplay` puts `removed` and the approval states first (`off` signed out →
 `removed` → `waiting-approval` → `approval-needed` → `off` not enabled) and is what the
@@ -1174,12 +1176,13 @@ sidebar glyph renders; the page uses `deriveSyncHealth` so a request to join doe
 problem.
 
 The sync icon turns (one turn every 2 s, linear) while sync is sending or receiving:
-`syncing` and `catching-up`. It never turns for a held push, a problem or any idle state,
-and Reduce Motion keeps it still; the status text says the same. The drain publishes
+`syncing`, `catching-up` and `backing-up`; the first-time library backfill shows only in
+the Audio backup row. It never turns for a held push, a problem or any idle state, and
+Reduce Motion keeps it still; the status text says the same. The drain publishes
 `syncing` before each push batch goes up, so a push in flight shows while it runs, not only
 once it has landed.
 
-The glyph polls every 5 s (2 s while syncing or catching up) once the user has ever signed
+The glyph polls every 5 s (2 s while syncing, catching up or backing up recordings) once the user has ever signed
 in or enabled sync, and raises a persistent "A new device is requesting access" toast per
 pending peer count change.
 

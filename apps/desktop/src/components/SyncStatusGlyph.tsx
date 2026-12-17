@@ -216,8 +216,11 @@ function useAmbientSyncPoll(engaged: boolean): boolean {
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     const schedule = () => {
-      const phase = useAppStore.getState().syncStatus?.phase;
-      const active = phase === "syncing" || phase === "catching_up";
+      const s = useAppStore.getState().syncStatus;
+      const active =
+        s?.phase === "syncing" ||
+        s?.phase === "catching_up" ||
+        (s != null && s.audioUploadOutstanding > s.audioBackfillOutstanding);
       timer = setTimeout(tick, active ? 2000 : 5000);
     };
 
