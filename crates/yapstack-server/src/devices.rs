@@ -79,6 +79,9 @@ pub async fn list(
     .bind(auth.tenant_id)
     .fetch_all(&mut *tx)
     .await?;
+    if rows.is_empty() && !db::workspace_exists(&mut tx, auth.tenant_id).await? {
+        return Err(AppError::Unauthorized);
+    }
     tx.commit().await?;
 
     let devices = rows
@@ -123,13 +126,17 @@ pub async fn get_roster(
     .bind(auth.tenant_id)
     .fetch_optional(&mut *tx)
     .await?;
-    tx.commit().await?;
-
-    // A roster row always exists for an authenticated tenant (created at signup); its
-    // absence is a corrupt account, not a client-supplied condition.
+    // A roster row always exists for an account the relay has (created at signup); its
+    // absence is a corrupt account, not a client-supplied condition. Without the account
+    // (the relay's database was emptied), the token's sign-in is refused.
     let Some((device_list, signature, counter, vault_key_epoch)) = row else {
-        return Err(AppError::NotFound);
+        return Err(if db::workspace_exists(&mut tx, auth.tenant_id).await? {
+            AppError::NotFound
+        } else {
+            AppError::Unauthorized
+        });
     };
+    tx.commit().await?;
     Ok(Json(RosterFetchResponse {
         device_list,
         signature: B64.encode(signature),
@@ -152,13 +159,17 @@ pub async fn get_roster(
 /// RLS-scoped.
 ///
 /// # Errors
-/// [`AppError::Forbidden`] when the caller is not an active device; a DB error otherwise.
+/// [`AppError::Forbidden`] when the caller is not an active device;
+/// [`AppError::Unauthorized`] when the token names an account the relay doesn't have; a DB
+/// error otherwise.
 pub async fn require_active_caller(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     tenant_id: Uuid,
     client_id: Option<Uuid>,
 ) -> Result<(), AppError> {
-    let caller = client_id.ok_or(AppError::Forbidden)?;
+    let Some(caller) = client_id else {
+        return Err(refusal(tx, tenant_id).await);
+    };
     let status: Option<(String,)> =
         sqlx::query_as("SELECT status FROM devices WHERE workspace_id = $1 AND client_id = $2")
             .bind(tenant_id)
@@ -168,7 +179,7 @@ pub async fn require_active_caller(
     if matches!(status.as_ref(), Some((s,)) if s == "active") {
         Ok(())
     } else {
-        Err(AppError::Forbidden)
+        Err(refusal(tx, tenant_id).await)
     }
 }
 
@@ -183,13 +194,17 @@ pub async fn require_active_caller(
 /// The price is that one device's reads run one after another in the database.
 ///
 /// # Errors
-/// [`AppError::Forbidden`] when the caller is not an active device; a DB error otherwise.
+/// [`AppError::Forbidden`] when the caller is not an active device;
+/// [`AppError::Unauthorized`] when the token names an account the relay doesn't have; a DB
+/// error otherwise.
 pub async fn require_active_caller_locked(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     tenant_id: Uuid,
     client_id: Option<Uuid>,
 ) -> Result<(), AppError> {
-    let caller = client_id.ok_or(AppError::Forbidden)?;
+    let Some(caller) = client_id else {
+        return Err(refusal(tx, tenant_id).await);
+    };
     let status: Option<(String,)> = sqlx::query_as(
         "SELECT status FROM devices WHERE workspace_id = $1 AND client_id = $2 \
          FOR NO KEY UPDATE",
@@ -201,7 +216,19 @@ pub async fn require_active_caller_locked(
     if matches!(status.as_ref(), Some((s,)) if s == "active") {
         Ok(())
     } else {
-        Err(AppError::Forbidden)
+        Err(refusal(tx, tenant_id).await)
+    }
+}
+
+/// Why a caller that isn't an active device is refused: [`AppError::Forbidden`] in an account
+/// the relay has, and [`AppError::Unauthorized`] when the token names an account it doesn't
+/// (its database was emptied after the token was issued), so the app treats it as the ended
+/// sign-in it is.
+async fn refusal(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, tenant_id: Uuid) -> AppError {
+    match db::workspace_exists(tx, tenant_id).await {
+        Ok(true) => AppError::Forbidden,
+        Ok(false) => AppError::Unauthorized,
+        Err(e) => e.into(),
     }
 }
 
