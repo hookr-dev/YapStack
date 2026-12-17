@@ -178,8 +178,10 @@ left unfixed. Its old images can no longer be pulled, so the compose file now us
 (AGPL-3.0), for Intel/AMD and ARM.
 
 Nothing needs migrating. The service is still called `minio`, and the `minio-data` volume, the
-`MINIO_*` settings, the ports and the web console stay as they are. If you pointed the compose
-file at a different storage image or at S3, keep your setting.
+`MINIO_*` settings and the ports stay as they are. One thing changed: the web console (`9001`)
+now listens on the host alone. To open it from another machine, see
+[Who can reach MinIO](#reverse-proxy-tls). If you pointed the compose file at a different
+storage image or at S3, keep your setting.
 
 The volume is opened in place, so before this upgrade:
 

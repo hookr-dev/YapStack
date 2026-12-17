@@ -99,6 +99,14 @@ fn routes() -> Vec<(&'static str, String, Option<Value>)> {
         ("GET", "/devices".into(), None),
         ("GET", "/devices/roster".into(), None),
         (
+            "PUT",
+            "/devices/roster".into(),
+            Some(json!({
+                "device_list": { "devices": [] }, "signature": B64.encode([4u8; 64]),
+                "counter": 1, "vault_key_epoch": 0
+            })),
+        ),
+        (
             "POST",
             "/devices/decline".into(),
             Some(json!({ "client_id": Uuid::new_v4(), "request_id": Uuid::new_v4() })),
