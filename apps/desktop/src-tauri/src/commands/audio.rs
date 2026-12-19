@@ -273,6 +273,35 @@ pub async fn start_capture(
             // terminal during `npm run dev`, or a Bluetooth output device that
             // cpal loopback can't tap).
             let status = manager.status();
+            // The saved mic couldn't be opened and the system default is in
+            // use: say so, since the user's pick isn't what's recording.
+            if let Some(fallback) = manager.mic_fallback() {
+                warn!("start_capture: requested mic couldn't be opened, using the system default");
+                let _ = app_handle.emit(
+                    "stream-health",
+                    CaptureStreamHealthEvent {
+                        source: "Mic",
+                        status: "fell_back",
+                        message: mic_fallback_words(fallback),
+                    },
+                );
+            }
+            // In Mixed mode a mic that won't open no longer stops system
+            // audio; `start_all` keeps it running and stores why the mic is off.
+            if matches!(requested_source, types::CaptureSource::Mixed) && !status.mic_active {
+                warn!(
+                    "start_capture: mixed mode degraded to system audio only — {}",
+                    status.error_message.as_deref().unwrap_or("unknown error")
+                );
+                let _ = app_handle.emit(
+                    "stream-health",
+                    CaptureStreamHealthEvent {
+                        source: "Mic",
+                        status: "restart_failed",
+                        message: mic_unavailable_words(status.error_message.as_deref()),
+                    },
+                );
+            }
             if matches!(requested_source, types::CaptureSource::Mixed)
                 && !status.system_audio_active
             {
@@ -302,6 +331,31 @@ pub async fn start_capture(
             error!("start_capture failed: {}", e);
             Err(CommandError::from(e))
         }
+    }
+}
+
+/// What the user is told when the saved mic couldn't be opened and the
+/// system default was used instead.
+fn mic_fallback_words(fallback: &yapstack_audio::manager::MicFallback) -> String {
+    let requested = match &fallback.requested_name {
+        Some(name) => format!("Couldn't open {name}."),
+        None => "Couldn't open your chosen mic.".to_string(),
+    };
+    match &fallback.bound_name {
+        Some(name) => format!("{requested} Using {name} instead."),
+        None => format!("{requested} Using the system default instead."),
+    }
+}
+
+/// What the user is told when Mixed capture runs without a mic. Plain words
+/// for a known failure are passed on; a raw error stays in the log and the
+/// status.
+fn mic_unavailable_words(stored: Option<&str>) -> String {
+    use yapstack_audio::manager::MIC_UNSUPPORTED_FORMAT_WORDS;
+    const SYSTEM_ONLY: &str = "Recording system audio only.";
+    match stored {
+        Some(words) if words == MIC_UNSUPPORTED_FORMAT_WORDS => format!("{words} {SYSTEM_ONLY}"),
+        _ => format!("Mic couldn't start. {SYSTEM_ONLY}"),
     }
 }
 
@@ -374,6 +428,47 @@ pub async fn peek_capture_energy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yapstack_audio::manager::MicFallback;
+
+    #[test]
+    fn mic_fallback_words_name_both_mics() {
+        let words = mic_fallback_words(&MicFallback {
+            requested_name: Some("USB Mic".into()),
+            bound_name: Some("Laptop Mic".into()),
+        });
+        assert_eq!(words, "Couldn't open USB Mic. Using Laptop Mic instead.");
+    }
+
+    #[test]
+    fn mic_fallback_words_without_names() {
+        let words = mic_fallback_words(&MicFallback {
+            requested_name: None,
+            bound_name: None,
+        });
+        assert_eq!(
+            words,
+            "Couldn't open your chosen mic. Using the system default instead."
+        );
+    }
+
+    #[test]
+    fn mic_unavailable_words_never_show_a_raw_error() {
+        let plain = yapstack_audio::manager::MIC_UNSUPPORTED_FORMAT_WORDS;
+        assert_eq!(
+            mic_unavailable_words(Some(plain)),
+            format!("{plain} Recording system audio only.")
+        );
+        assert_eq!(
+            mic_unavailable_words(Some(
+                "Mixed mode degraded to system-only: failed to initialize audio device: 0x1"
+            )),
+            "Mic couldn't start. Recording system audio only."
+        );
+        assert_eq!(
+            mic_unavailable_words(None),
+            "Mic couldn't start. Recording system audio only."
+        );
+    }
 
     #[test]
     fn test_mix_config_sanitized_valid() {

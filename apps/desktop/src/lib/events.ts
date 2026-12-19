@@ -42,7 +42,11 @@ export type LiveTranscriptionWarningEvent = {
 
 export type StreamHealthEvent = {
   source: "Mic" | "System";
-  status: "restarted" | "restart_failed" | "restart_abandoned";
+  /**
+   * `fell_back`: at capture start the chosen mic couldn't be opened, so the
+   * system default is recording instead. `message` names both.
+   */
+  status: "restarted" | "restart_failed" | "restart_abandoned" | "fell_back";
   message: string;
   /**
    * Human-readable name of the device the Stream is bound to after the
