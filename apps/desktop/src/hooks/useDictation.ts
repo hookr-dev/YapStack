@@ -337,7 +337,9 @@ export function useDictation() {
         return;
       }
 
-      if (s.captureStatus?.state !== "Capturing") {
+      // Mixed capture can run on system audio alone when no microphone
+      // opened, so capturing doesn't mean the mic is on.
+      if (s.captureStatus?.state !== "Capturing" || !s.captureStatus.mic_active) {
         toast.error("The mic isn't on yet.");
         return;
       }

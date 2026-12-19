@@ -146,7 +146,7 @@ async function dictate(slotId: string) {
 function setSlot(outputAction: "paste" | "clipboard", model: SlotModelChoice = MODEL_A) {
   useAppStore.setState((s) => ({
     enginePhase: "ready",
-    captureStatus: { state: "Capturing" } as never,
+    captureStatus: { state: "Capturing", mic_active: true } as never,
     currentView: "note-list",
     settingsRequest: null,
     settings: {
@@ -181,6 +181,29 @@ beforeEach(() => {
   insertDictationHistoryMock.mockResolvedValue(undefined);
   vi.mocked(commands.polishText).mockResolvedValue({ kind: "text", text: POLISHED });
   setSlot("paste");
+});
+
+describe("useDictation capture gate", () => {
+  it("refuses in plain words when capture runs without the microphone", async () => {
+    // Mixed capture that kept system audio after no microphone opened.
+    useAppStore.setState({
+      captureStatus: {
+        state: "Capturing",
+        mic_active: false,
+        system_audio_active: true,
+        error_message: null,
+        mic_device_name: null,
+      },
+    });
+    renderHook(() => useDictation());
+
+    window.dispatchEvent(
+      new CustomEvent("yapstack:dictation-start", { detail: { slotId: "slot-clean" } }),
+    );
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("The mic isn't on yet."));
+    expect(commands.startLiveTranscription).not.toHaveBeenCalled();
+  });
 });
 
 describe("useDictation AI rewrite failure", () => {
