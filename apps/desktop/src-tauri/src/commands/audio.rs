@@ -44,6 +44,7 @@ pub struct CaptureStatusDto {
     pub mic_active: bool,
     pub system_audio_active: bool,
     pub error_message: Option<String>,
+    pub mic_device_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
@@ -163,6 +164,7 @@ impl From<types::CaptureStatus> for CaptureStatusDto {
             mic_active: s.mic_active,
             system_audio_active: s.system_audio_active,
             error_message: s.error_message,
+            mic_device_name: s.mic_device_name,
         }
     }
 }
@@ -339,7 +341,7 @@ pub async fn start_capture(
 fn mic_fallback_words(fallback: &yapstack_audio::manager::MicFallback) -> String {
     let requested = match &fallback.requested_name {
         Some(name) => format!("Couldn't open {name}."),
-        None => "Couldn't open your chosen mic.".to_string(),
+        None => "Couldn't open your chosen microphone.".to_string(),
     };
     match &fallback.bound_name {
         Some(name) => format!("{requested} Using {name} instead."),
@@ -355,7 +357,7 @@ fn mic_unavailable_words(stored: Option<&str>) -> String {
     const SYSTEM_ONLY: &str = "Recording system audio only.";
     match stored {
         Some(words) if words == MIC_UNSUPPORTED_FORMAT_WORDS => format!("{words} {SYSTEM_ONLY}"),
-        _ => format!("Mic couldn't start. {SYSTEM_ONLY}"),
+        _ => format!("Microphone couldn't start. {SYSTEM_ONLY}"),
     }
 }
 
@@ -447,7 +449,7 @@ mod tests {
         });
         assert_eq!(
             words,
-            "Couldn't open your chosen mic. Using the system default instead."
+            "Couldn't open your chosen microphone. Using the system default instead."
         );
     }
 
@@ -462,11 +464,11 @@ mod tests {
             mic_unavailable_words(Some(
                 "Mixed mode degraded to system-only: failed to initialize audio device: 0x1"
             )),
-            "Mic couldn't start. Recording system audio only."
+            "Microphone couldn't start. Recording system audio only."
         );
         assert_eq!(
             mic_unavailable_words(None),
-            "Mic couldn't start. Recording system audio only."
+            "Microphone couldn't start. Recording system audio only."
         );
     }
 

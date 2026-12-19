@@ -437,6 +437,11 @@ impl AudioManager {
             mic_active: self.mic.is_running(),
             system_audio_active: self.system.is_running(),
             error_message: self.error_message.clone(),
+            mic_device_name: self
+                .mic
+                .is_running()
+                .then(|| self.mic.last_device_name().map(str::to_string))
+                .flatten(),
         }
     }
 

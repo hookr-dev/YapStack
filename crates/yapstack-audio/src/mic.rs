@@ -5,7 +5,7 @@ use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::StreamConfig;
 use tracing::info;
 
-use crate::device::resolve_input_device;
+use crate::device::{device_name, resolve_input_device};
 use crate::error::AudioError;
 use crate::ring_buffer::AudioRingBuffer;
 use crate::stream::{build_capture_stream, SendStream};
@@ -60,10 +60,10 @@ impl MicrophoneCapture {
         }
 
         let device = resolve_input_device(device_id, None)?;
-        let device_actual_name = device
-            .description()
-            .map(|d| d.name().to_string())
-            .unwrap_or_else(|_| "unknown".to_string());
+        // The same name the device list shows (on Windows the friendly name,
+        // e.g. "Microphone (USB Audio)"), so it can be shown to the user and
+        // matched again by name on restart.
+        let device_actual_name = device_name(&device).unwrap_or_else(|| "unknown".to_string());
 
         let supported = device.default_input_config()?;
 

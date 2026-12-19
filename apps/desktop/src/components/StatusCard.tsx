@@ -183,7 +183,11 @@ function Signals({ presence }: { presence: ShellPresence | null }) {
   const systemActive = useAppStore(
     (s) => s.captureStatus?.system_audio_active ?? false,
   );
+  // The mic actually recording comes first: it differs from the saved choice
+  // when that couldn't be opened and the system default is in use.
   const micName = useAppStore((s) => {
+    const bound = s.captureStatus?.mic_device_name;
+    if (bound) return bound;
     const id = s.settings.selectedMicDeviceId;
     if (!id) return null;
     return (

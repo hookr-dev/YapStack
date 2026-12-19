@@ -224,6 +224,7 @@ describe("createAndStartSession surfaces failures and marks itself busy", () => 
         mic_active: true,
         system_audio_active: false,
         error_message: null,
+        mic_device_name: null,
       },
       activeSessionId: null,
       creatingSession: false,

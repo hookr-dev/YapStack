@@ -441,6 +441,7 @@ describe("resume guard (resume-race defense-in-depth)", () => {
         mic_active: true,
         system_audio_active: false,
         error_message: null,
+        mic_device_name: null,
       },
       liveTranscriptionActive: false,
       sessionStopping: false,

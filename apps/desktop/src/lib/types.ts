@@ -1406,7 +1406,7 @@ fingerprint: string | null }
 export type CaptureEnergyDto = { mic_rms: number | null; system_rms: number | null }
 export type CaptureSourceDto = "MicOnly" | "SystemOnly" | "Mixed"
 export type CaptureStateDto = "Idle" | "Capturing" | "Error"
-export type CaptureStatusDto = { state: CaptureStateDto; mic_active: boolean; system_audio_active: boolean; error_message: string | null }
+export type CaptureStatusDto = { state: CaptureStateDto; mic_active: boolean; system_audio_active: boolean; error_message: string | null; mic_device_name: string | null }
 export type ClientView = { client: AgentClient; view: AgentView }
 /**
  * Unified error type for all Tauri commands.

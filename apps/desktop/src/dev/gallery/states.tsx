@@ -30,7 +30,7 @@ export interface GalleryGroup {
   states: GalleryState[];
 }
 
-const capturing = { state: "Capturing", mic_active: true, system_audio_active: true, error_message: null } as const;
+const capturing = { state: "Capturing", mic_active: true, system_audio_active: true, error_message: null, mic_device_name: null } as const;
 const engineReady: () => Partial<AppState> = () => ({ enginePhase: "ready", captureStatus: capturing });
 
 // Keyed by BubbleState so a new bubble state fails typecheck until it is added here.

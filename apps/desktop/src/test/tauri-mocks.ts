@@ -129,6 +129,7 @@ export const tauriCommandsMock = () => ({
         mic_active: false,
         system_audio_active: false,
         error_message: null,
+        mic_device_name: null,
       },
     }),
     checkSystemAudioPermission: vi

@@ -1941,6 +1941,19 @@ fn should_stall_restart(label: &AudioSourceLabel) -> bool {
     !(cfg!(target_os = "windows") && matches!(label, AudioSourceLabel::System))
 }
 
+/// Whether a run reads the mic. Mixed capture keeps going on system audio
+/// when no microphone opened at start, so there the mic counts only while
+/// its stream runs: a buffer left from an earlier stream isn't being written,
+/// and treating it as live would make the stall watchdog restart (and then
+/// abandon) a mic that was never open.
+fn reads_mic(source: CaptureSource, mic_running: bool) -> bool {
+    match source {
+        CaptureSource::MicOnly => true,
+        CaptureSource::Mixed => mic_running,
+        CaptureSource::SystemOnly => false,
+    }
+}
+
 /// Window used by the pre-flight health check to observe whether `write_pos`
 /// is advancing. Must be long enough to see at least one cpal callback
 /// (typical buffer periods are 5–20 ms) and short enough to not add noticeable
@@ -1965,18 +1978,13 @@ async fn preflight_stream_health(
     source: &CaptureSource,
     app_handle: &AppHandle,
 ) -> Result<(), CommandError> {
-    let check_mic = matches!(source, CaptureSource::MicOnly | CaptureSource::Mixed);
     let check_system = matches!(source, CaptureSource::SystemOnly | CaptureSource::Mixed);
-
-    if !check_mic && !check_system {
-        return Ok(());
-    }
 
     // Snapshot symptom-layer state + consume any pending default-device-
     // change notification. Consuming the flag here means a listener event
     // fired between sessions still triggers a rebind on preflight, before
     // first extraction reads stale audio.
-    let (mic_initial, sys_initial, mic_err, sys_err, has_mic_buf, has_sys_buf) = {
+    let (mic_initial, sys_initial, mic_err, sys_err, has_mic_buf, has_sys_buf, check_mic) = {
         let m = audio_state.lock().await;
         (
             m.mic_write_pos(),
@@ -1985,6 +1993,7 @@ async fn preflight_stream_health(
             m.system_has_stream_error(),
             m.mic_buffer().is_some(),
             m.system_buffer().is_some(),
+            reads_mic(*source, m.status().mic_active),
         )
     };
 
@@ -4294,6 +4303,10 @@ async fn build_initial_sources_and_backfill(
     let mut sources: Vec<SourceVadState> = Vec::with_capacity(2);
     let mut backfill: Vec<(Vec<f32>, u32, AudioSourceLabel)> = Vec::new();
 
+    let check_mic = check_mic && reads_mic(source, manager.status().mic_active);
+    if !check_mic && matches!(source, CaptureSource::Mixed) {
+        warn!("mixed mode: microphone isn't running, running system-audio only");
+    }
     if check_mic {
         let (initial_pos, session_start, sr, ch) = if let Some(buf) = manager.mic_buffer() {
             let sr = buf.sample_rate();
@@ -6172,6 +6185,68 @@ mod replay_harness;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_mic_only_while_it_runs_in_mixed_mode() {
+        assert!(reads_mic(CaptureSource::MicOnly, false));
+        assert!(reads_mic(CaptureSource::Mixed, true));
+        assert!(!reads_mic(CaptureSource::Mixed, false));
+        assert!(!reads_mic(CaptureSource::SystemOnly, true));
+    }
+
+    /// A manager holding a buffer per source with no stream running, as
+    /// after a mic that never opened (or a stopped one whose buffer remains).
+    fn manager_with_idle_buffers() -> AudioManagerState {
+        let mic = Arc::new(yapstack_audio::AudioRingBuffer::with_duration(
+            10.0, 48_000, 1,
+        ));
+        let system = Arc::new(yapstack_audio::AudioRingBuffer::with_duration(
+            10.0, 48_000, 2,
+        ));
+        Arc::new(Mutex::new(AudioManager::with_buffers(mic, system)))
+    }
+
+    fn config_for(source: &str) -> LiveTranscriptionConfig {
+        serde_json::from_value(serde_json::json!({ "backfill_seconds": 0.0, "source": source }))
+            .expect("config")
+    }
+
+    #[tokio::test]
+    async fn mixed_run_without_a_running_mic_keeps_system_audio_only() {
+        let audio_state = manager_with_idle_buffers();
+        let (sources, _) = build_initial_sources_and_backfill(
+            &audio_state,
+            &config_for("Mixed"),
+            true,
+            true,
+            CaptureSource::Mixed,
+            None,
+            0.0,
+        )
+        .await;
+        let labels: Vec<_> = sources.iter().map(|s| s.label).collect();
+        assert_eq!(labels, vec![AudioSourceLabel::System]);
+        // The stall watchdog and the Mixed fail-fast only look at these
+        // sources, so the absent mic can't be restarted or end the run.
+        assert!(!sources.iter().any(SourceVadState::restart_budget_exhausted));
+    }
+
+    #[tokio::test]
+    async fn mic_only_run_still_reads_the_mic() {
+        let audio_state = manager_with_idle_buffers();
+        let (sources, _) = build_initial_sources_and_backfill(
+            &audio_state,
+            &config_for("MicOnly"),
+            true,
+            false,
+            CaptureSource::MicOnly,
+            None,
+            0.0,
+        )
+        .await;
+        let labels: Vec<_> = sources.iter().map(|s| s.label).collect();
+        assert_eq!(labels, vec![AudioSourceLabel::Mic]);
+    }
 
     /// A multi-minute MP3 encode at session stop must not occupy an async
     /// worker. On a single-worker runtime, the fake encoder can only see the
