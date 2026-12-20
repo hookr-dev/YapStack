@@ -81,7 +81,7 @@ beforeEach(() => {
   insertDictationHistoryMock.mockResolvedValue(undefined);
   useAppStore.setState((s) => ({
     enginePhase: "ready",
-    captureStatus: { state: "Capturing" } as never,
+    captureStatus: { state: "Capturing", mic_active: true } as never,
     settings: {
       ...s.settings,
       dictationDuckEnabled: false,

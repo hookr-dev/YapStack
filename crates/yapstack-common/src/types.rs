@@ -146,6 +146,11 @@ pub struct CaptureStatus {
     pub mic_active: bool,
     pub system_audio_active: bool,
     pub error_message: Option<String>,
+    /// Display name of the microphone being recorded while the mic runs.
+    /// Differs from the saved choice when that couldn't be opened and the
+    /// system default was used instead.
+    #[serde(default)]
+    pub mic_device_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,6 +228,7 @@ mod tests {
             mic_active: true,
             system_audio_active: false,
             error_message: None,
+            mic_device_name: Some("USB Mic".to_string()),
         };
         let json = serde_json::to_string(&status).unwrap();
         let deserialized: CaptureStatus = serde_json::from_str(&json).unwrap();
@@ -230,12 +236,14 @@ mod tests {
         assert_eq!(deserialized.mic_active, status.mic_active);
         assert_eq!(deserialized.system_audio_active, status.system_audio_active);
         assert_eq!(deserialized.error_message, status.error_message);
+        assert_eq!(deserialized.mic_device_name, status.mic_device_name);
 
         let status_with_error = CaptureStatus {
             state: CaptureState::Error,
             mic_active: false,
             system_audio_active: false,
             error_message: Some("device disconnected".to_string()),
+            mic_device_name: None,
         };
         let json = serde_json::to_string(&status_with_error).unwrap();
         let deserialized: CaptureStatus = serde_json::from_str(&json).unwrap();
