@@ -276,9 +276,10 @@ jobs:
         # The scheme's unit tests: the app's own (YapStackTests, where present)
         # and the packages', including the iOS-only ones. UI tests are skipped:
         # they drive the app's interface and are left to local runs. They take
-        # one to five minutes; on the overloaded image above they can hang, so
-        # stop there rather than at the job's timeout.
-        timeout-minutes: 15
+        # one to five minutes; on the overloaded image above they have taken 14
+        # minutes just to start, or hung. Leave room for a slow start, but stop
+        # a hang before the job's timeout, which would skip the results upload.
+        timeout-minutes: 30
         working-directory: apps/ios
         run: |
           skip=()
