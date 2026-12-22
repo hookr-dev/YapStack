@@ -243,8 +243,8 @@ jobs:
 
       - name: Boot the simulator
         # After the build: from image 20261216.0451 a booted simulator keeps
-        # the runner overloaded, and resolving packages beside it hung for the
-        # job's whole timeout (actions/runner-images#15553). Before the tests,
+        # the runner overloaded, and resolving packages beside it has hung for
+        # the job's whole timeout (actions/runner-images#15553). Before the tests,
         # so a cold boot (about four minutes here) can't outlast the test
         # runner's connection timeout. The wait polls rather than using simctl
         # bootstatus, which has both given up early and hung for the job's
@@ -276,8 +276,8 @@ jobs:
         # The scheme's unit tests: the app's own (YapStackTests, where present)
         # and the packages', including the iOS-only ones. UI tests are skipped:
         # they drive the app's interface and are left to local runs. They take
-        # one to five minutes; on the overloaded image above they never start,
-        # so stop there rather than at the job's timeout.
+        # one to five minutes; on the overloaded image above they can hang, so
+        # stop there rather than at the job's timeout.
         timeout-minutes: 15
         working-directory: apps/ios
         run: |
