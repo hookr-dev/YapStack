@@ -296,9 +296,9 @@ jobs:
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER=
 
       - name: Shut down the simulator
-        # Left running on the overloaded image above, it hung the cache save
-        # after passing tests until the job's timeout. Only cleanup, so it
-        # can't fail the job; the test step's own result still does.
+        # On the overloaded image above, the cache save hung beside a running
+        # simulator after passing tests, until the job's timeout. Only cleanup,
+        # so it can't fail the job; the test step's own result still does.
         if: always() && steps.sim.outputs.udid != ''
         continue-on-error: true
         timeout-minutes: 5
