@@ -125,7 +125,9 @@ describe("AgentIndicator", () => {
 
     send(EVENTS.AGENT_REQUESTS, [request("list_sessions"), request("search_library")]);
     expect(button).toHaveTextContent("Searching");
-    expect(button).toHaveClass("text-foreground");
+    // Only the icon darkens: the words stay as quiet as Ready beside them.
+    expect(button.querySelector("svg")).toHaveClass("text-foreground");
+    expect(button).toHaveClass("text-muted-foreground");
     expect(pulsing()).toBe(true);
 
     act(() => vi.advanceTimersByTime(3000));

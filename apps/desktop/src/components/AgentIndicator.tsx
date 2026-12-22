@@ -45,13 +45,13 @@ export function AgentIndicator() {
             setSettingsRequest("agent-activity");
             navigateTo("settings");
           }}
-          className={cn(
-            "flex h-6 shrink-0 animate-in items-center rounded px-1.5 text-xs text-muted-foreground transition-colors duration-(--duration-state) ease-(--ease-state) fade-in-0 hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none",
-            active && "text-foreground",
-          )}
+          className="flex shrink-0 animate-in items-center rounded px-2 py-0.5 text-xs text-muted-foreground transition-colors duration-(--duration-state) ease-(--ease-state) fade-in-0 hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
         >
           <Bot
-            className={cn("size-3.5 shrink-0", active && "animate-presence-pulse")}
+            className={cn(
+              "size-3 shrink-0 transition-colors duration-(--duration-state) ease-(--ease-state)",
+              active && "animate-presence-pulse text-foreground",
+            )}
             aria-hidden
           />
           <span
