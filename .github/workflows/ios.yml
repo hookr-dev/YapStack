@@ -184,20 +184,13 @@ jobs:
           xcodegen --version
           xcodegen generate
 
-      - name: Pick and boot a simulator
-        # A numbered iPhone (Pro first) on the pinned iOS runtime, booted
-        # before the build so a cold boot (about four minutes here) can't
-        # outlast the test runner's connection timeout. Booting it alongside
-        # the build was tried: the device stalled or dropped out of
-        # xcodebuild's destinations. The wait polls rather than using simctl
-        # bootstatus, which has both given up early and hung for the job's
-        # whole timeout on this image; a boot that stalls for five minutes is
-        # restarted once.
-        # The runtime is pinned like Xcode: on the xcode-27 image the iOS 27.2
-        # runtime fails to boot ("Malformed bundle"), hangs for up to 20
-        # minutes and then drops out of xcodebuild's destinations. The FFI only
-        # ships an arm64 simulator slice, so build for one device rather than
-        # the generic destination (which adds x86_64).
+      - name: Pick a simulator
+        # A numbered iPhone (Pro first) on the pinned iOS runtime. The runtime
+        # is pinned like Xcode: on the xcode-27 image the iOS 27.2 runtime
+        # fails to boot ("Malformed bundle"), hangs for up to 20 minutes and
+        # then drops out of xcodebuild's destinations. The FFI only ships an
+        # arm64 simulator slice, so build for one device rather than the
+        # generic destination (which adds x86_64).
         id: sim
         env:
           SIM_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-0
@@ -212,25 +205,8 @@ jobs:
             exit 1
           fi
           xcrun simctl list devices available | grep "$udid"
-          xcrun simctl boot "$udid"
-          booted() { xcrun simctl list devices | grep "$udid" | grep -q '(Booted)'; }
-          for attempt in 1 2; do
-            for _ in $(seq 1 60); do
-              if booted; then
-                echo "destination=platform=iOS Simulator,id=$udid" >> "$GITHUB_OUTPUT"
-                exit 0
-              fi
-              sleep 5
-            done
-            if [ "$attempt" -eq 1 ]; then
-              echo "::warning::Simulator $udid still not booted after five minutes; restarting it."
-              xcrun simctl shutdown "$udid" || true
-              xcrun simctl boot "$udid"
-            fi
-          done
-          echo "::error::Simulator $udid did not boot."
-          xcrun simctl list devices
-          exit 1
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+          echo "destination=platform=iOS Simulator,id=$udid" >> "$GITHUB_OUTPUT"
 
       - name: Resolve Swift packages
         # Not cached: the checkouts and binary artifacts come to about 1.4 GB,
@@ -265,10 +241,45 @@ jobs:
             -skipPackagePluginValidation -skipMacroValidation \
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER=
 
+      - name: Boot the simulator
+        # After the build: from image 20261216.0451 a booted simulator keeps
+        # the runner overloaded, and resolving packages beside it has hung for
+        # the job's whole timeout (actions/runner-images#15553). Before the tests,
+        # so a cold boot (about four minutes here) can't outlast the test
+        # runner's connection timeout. The wait polls rather than using simctl
+        # bootstatus, which has both given up early and hung for the job's
+        # whole timeout on this image; a boot that stalls for five minutes is
+        # restarted once.
+        env:
+          UDID: ${{ steps.sim.outputs.udid }}
+        run: |
+          xcrun simctl boot "$UDID"
+          booted() { xcrun simctl list devices | grep "$UDID" | grep -q '(Booted)'; }
+          for attempt in 1 2; do
+            for _ in $(seq 1 60); do
+              if booted; then
+                exit 0
+              fi
+              sleep 5
+            done
+            if [ "$attempt" -eq 1 ]; then
+              echo "::warning::Simulator $UDID still not booted after five minutes; restarting it."
+              xcrun simctl shutdown "$UDID" || true
+              xcrun simctl boot "$UDID"
+            fi
+          done
+          echo "::error::Simulator $UDID did not boot."
+          xcrun simctl list devices
+          exit 1
+
       - name: Run the scheme's tests
         # The scheme's unit tests: the app's own (YapStackTests, where present)
         # and the packages', including the iOS-only ones. UI tests are skipped:
-        # they drive the app's interface and are left to local runs.
+        # they drive the app's interface and are left to local runs. They take
+        # one to five minutes; on the overloaded image above they have taken 14
+        # minutes just to start, or hung. Leave room for a slow start, but stop
+        # a hang before the job's timeout, which would skip the results upload.
+        timeout-minutes: 30
         working-directory: apps/ios
         run: |
           skip=()
@@ -283,6 +294,17 @@ jobs:
             -resultBundlePath "$RUNNER_TEMP/YapStack.xcresult" \
             "${skip[@]}" \
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER=
+
+      - name: Shut down the simulator
+        # On the overloaded image above, the cache save hung beside a running
+        # simulator after passing tests, until the job's timeout. Only cleanup,
+        # so it can't fail the job; the test step's own result still does.
+        if: always() && steps.sim.outputs.udid != ''
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          UDID: ${{ steps.sim.outputs.udid }}
+        run: xcrun simctl shutdown "$UDID"
 
       - name: Upload the test results
         if: failure()
