@@ -11,6 +11,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 
 pub mod agents;
+pub mod connections;
 mod dictations;
 mod excerpt;
 #[cfg(any(test, feature = "fixture"))]

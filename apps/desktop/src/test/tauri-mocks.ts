@@ -290,6 +290,9 @@ export const tauriCommandsMock = () => ({
     getAgentActivity: vi
       .fn()
       .mockResolvedValue({ status: "ok", data: { recent: [], clientsThisWeek: [] } }),
+    getAgentConnections: vi
+      .fn()
+      .mockResolvedValue({ seq: 0, enabled: false, connected: [] }),
     clearAgentActivity: vi.fn().mockResolvedValue({ status: "ok", data: null }),
   },
 });

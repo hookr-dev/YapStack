@@ -363,7 +363,8 @@ export const DEFAULT_DICTATION_SETTINGS: DictationSettings = {
  * One-shot deep links into Settings. `"sync"` lands on the Sync tab; `"sync-setup"`
  * lands there AND opens the setup wizard (from first-run onboarding or the not-set-up
  * hero); `"ai"` lands on the AI page; `"audio"`, `"diagnostics"` and `"about"`
- * land on the Audio, Advanced and About pages.
+ * land on the Audio, Advanced and About pages; `"agent-activity"` lands on
+ * Recent activity in the Agents page.
  */
 export type SettingsRequest =
   | "ai"
@@ -372,6 +373,7 @@ export type SettingsRequest =
   | "sync-setup"
   | "audio"
   | "diagnostics"
+  | "agent-activity"
   | null;
 
 /// "auto" shows setup until it is finished, resuming where it was left. The

@@ -11,11 +11,12 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{json, Value};
 use specta::Type;
+use yapstack_library::agents::TEST_CLIENT_NAME;
 
 pub const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The only tool a server lists while agent access is off.
-const STATUS_TOOL: &str = "yapstack_status";
+pub(super) const STATUS_TOOL: &str = "yapstack_status";
 
 /// The environment an AI app is likely to pass: enough for the server to
 /// find the app's data folder, nothing else.
@@ -130,7 +131,7 @@ impl<W: Write> Session<'_, W> {
             json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
                 "protocolVersion": "2025-11-25",
                 "capabilities": {},
-                "clientInfo": {"name": "yapstack-test", "version": env!("CARGO_PKG_VERSION")}
+                "clientInfo": {"name": TEST_CLIENT_NAME, "version": env!("CARGO_PKG_VERSION")}
             }}),
         );
         let init = match self.response(1) {
@@ -240,6 +241,10 @@ mod tests {
                 .join(yapstack_library::agents::ACTIVITY_FILE)
                 .exists(),
             "Test calls no tool, so nothing is logged"
+        );
+        assert!(
+            !dir.path().join("agents-connected").exists(),
+            "Test is not a connected app"
         );
     }
 

@@ -10,7 +10,7 @@ import { GalleryFrame } from "./Gallery";
 function mountState(id: string) {
   const state = STATES_BY_ID.get(id)!;
   const library = state.library?.(Date.now()) ?? EMPTY_LIBRARY;
-  installTauriShim(() => library);
+  installTauriShim(() => library, state.commands?.());
   useAppStore.setState({ ...useAppStore.getInitialState(), ...state.store?.() }, true);
   return render(<GalleryFrame state={state} />);
 }

@@ -7,13 +7,14 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, State};
 use yapstack_library::agents::AgentsSettings;
 use yapstack_library::View;
 
 use super::error::CommandError;
-use crate::agents::activity::{self, AgentActivity};
+use crate::agents::activity::AgentActivity;
 use crate::agents::handshake::{self, HandshakeVerdict};
+use crate::agents::monitor::{AgentConnections, AgentMonitorState};
 use crate::agents::setup::{server_path, AgentClient, AgentSnippet};
 
 /// Serializes the app's read-change-write of `agents.json`.
@@ -206,9 +207,11 @@ pub fn set_agent_view(
 /// Recent requests from connected apps, without queries or content.
 #[tauri::command]
 #[specta::specta]
-pub async fn get_agent_activity(app: AppHandle) -> Result<AgentActivity, CommandError> {
-    let dir = app_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || activity::read(&dir, chrono::Utc::now()))
+pub async fn get_agent_activity(
+    monitor: State<'_, AgentMonitorState>,
+) -> Result<AgentActivity, CommandError> {
+    let monitor = monitor.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || monitor.activity(chrono::Utc::now()))
         .await
         .map_err(|e| CommandError::Internal {
             message: e.to_string(),
@@ -218,8 +221,24 @@ pub async fn get_agent_activity(app: AppHandle) -> Result<AgentActivity, Command
 
 #[tauri::command]
 #[specta::specta]
-pub fn clear_agent_activity(app: AppHandle) -> Result<(), CommandError> {
-    activity::clear(&app_dir(&app)?).map_err(io_error)
+pub async fn clear_agent_activity(
+    monitor: State<'_, AgentMonitorState>,
+) -> Result<(), CommandError> {
+    let monitor = monitor.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || monitor.clear())
+        .await
+        .map_err(|e| CommandError::Internal {
+            message: e.to_string(),
+        })?
+        .map_err(io_error)
+}
+
+/// The master switch and the apps connected now. `agent-connections` carries
+/// later changes.
+#[tauri::command]
+#[specta::specta]
+pub fn get_agent_connections(monitor: State<'_, AgentMonitorState>) -> AgentConnections {
+    monitor.current()
 }
 
 #[cfg(test)]
