@@ -13,9 +13,14 @@ use yapstack_library::agents::{client_key, ACTIVITY_FILE};
 
 use super::handshake::STATUS_TOOL;
 
-/// The log keeps at most this many lines, none older than [`KEEP_DAYS`].
+/// The app shows at most this many lines, none older than [`KEEP_DAYS`].
 const KEEP_LINES: usize = 2_000;
 const KEEP_DAYS: i64 = 30;
+/// How far past those limits the file may grow before it is rewritten. A
+/// server appending during a rewrite can lose that line, so a full log isn't
+/// rewritten for every request.
+const SLACK_LINES: usize = 200;
+const SLACK_DAYS: i64 = 1;
 /// Requests Settings → Agents lists.
 const RECENT: usize = 50;
 
@@ -160,10 +165,9 @@ impl ActivityLog {
         }
     }
 
-    /// Reads the whole log and trims it to the last [`KEEP_LINES`] lines from
-    /// the last [`KEEP_DAYS`] days. A server appending during the rewrite can
-    /// lose that one line; trimming only happens when there is something to
-    /// drop.
+    /// Reads the last [`KEEP_LINES`] lines from the last [`KEEP_DAYS`] days.
+    /// Rewrites the log without the rest on the first read after launch, then
+    /// only once it is past the limits by the slack.
     pub fn read(&mut self, now: DateTime<Utc>) -> std::io::Result<AgentActivity> {
         let text = match std::fs::read_to_string(&self.path) {
             Ok(text) => text,
@@ -175,18 +179,23 @@ impl ActivityLog {
         };
         let new = self.seen.and_then(|seen| text.as_bytes().get(seen..));
         self.notice(new.unwrap_or_default());
+        let first = self.seen.is_none();
         self.seen = Some(text.len());
 
         let cutoff = now - Duration::days(KEEP_DAYS);
+        let total = text.lines().count();
         let mut kept: Vec<(&str, Line)> = text
             .lines()
             .filter_map(|raw| Some((raw, parse(raw)?)))
-            .filter(|(_, line)| line.at >= cutoff)
             .collect();
+        let long_expired = cutoff - Duration::days(SLACK_DAYS);
+        let overdue =
+            total > KEEP_LINES + SLACK_LINES || kept.iter().any(|(_, l)| l.at < long_expired);
+        kept.retain(|(_, line)| line.at >= cutoff);
         if kept.len() > KEEP_LINES {
             kept.drain(..kept.len() - KEEP_LINES);
         }
-        if kept.len() != text.lines().count() {
+        if overdue || (first && kept.len() != total) {
             let trimmed: String = kept.iter().map(|(raw, _)| format!("{raw}\n")).collect();
             let tmp = self.path.with_extension("jsonl.tmp");
             std::fs::write(&tmp, &trimmed)?;
@@ -291,6 +300,66 @@ mod tests {
         let kept = std::fs::read_to_string(dir.path().join(ACTIVITY_FILE)).unwrap();
         assert_eq!(kept.lines().count(), KEEP_LINES);
         assert!(!kept.contains("\"old\""));
+    }
+
+    #[test]
+    fn a_full_log_is_rewritten_only_once_past_the_slack() {
+        let dir = tempfile::tempdir().unwrap();
+        let recent = line("2026-12-04T09:00:00Z", "cursor", SEARCH) + "\n";
+        append(&dir, &recent.repeat(KEEP_LINES));
+        let mut log = log(&dir);
+        log.read(now()).unwrap();
+        let lines = || {
+            let text = std::fs::read_to_string(dir.path().join(ACTIVITY_FILE)).unwrap();
+            text.lines().count()
+        };
+
+        for added in 1..=SLACK_LINES {
+            append(&dir, &recent);
+            log.read(now()).unwrap();
+            assert_eq!(lines(), KEEP_LINES + added);
+        }
+        append(&dir, &recent);
+        log.read(now()).unwrap();
+        assert_eq!(lines(), KEEP_LINES);
+        assert_eq!(log.poll(now()).unwrap().len(), SLACK_LINES + 1);
+    }
+
+    #[test]
+    fn lines_past_the_cap_are_not_shown_while_they_wait_for_a_rewrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = log(&dir);
+        log.read(now()).unwrap();
+        append(
+            &dir,
+            &(line("2026-12-04T08:00:00Z", "codex", SEARCH) + "\n"),
+        );
+        let cursor = line("2026-12-04T09:00:00Z", "cursor", SEARCH) + "\n";
+        append(&dir, &cursor.repeat(KEEP_LINES));
+        assert_eq!(log.read(now()).unwrap().clients_this_week, ["cursor"]);
+    }
+
+    #[test]
+    fn expired_lines_are_hidden_at_once_and_removed_a_day_later_or_at_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        append(
+            &dir,
+            &(line("2026-11-04T18:00:00Z", "codex", SEARCH) + "\n"),
+        );
+        let on_disk = || std::fs::read_to_string(dir.path().join(ACTIVITY_FILE)).unwrap();
+        let mut running = log(&dir);
+        assert_eq!(running.read(now()).unwrap().recent.len(), 1);
+
+        let expired = now() + Duration::hours(12);
+        assert!(running.read(expired).unwrap().recent.is_empty());
+        assert!(!on_disk().is_empty(), "within the slack");
+        let kept = on_disk();
+        log(&dir).read(expired).unwrap();
+        assert!(on_disk().is_empty(), "removed at launch");
+
+        std::fs::write(dir.path().join(ACTIVITY_FILE), kept).unwrap();
+        running.read(expired + Duration::days(1)).unwrap();
+        assert!(on_disk().is_empty(), "removed past the slack");
     }
 
     #[test]
@@ -400,6 +469,13 @@ mod tests {
         append(&dir, &(line(at, "cursor", SEARCH) + "\n"));
         assert_eq!(polled(&mut log), ["cursor"]);
 
+        append(&dir, &(line(at, "codex", SEARCH) + "\n"));
+        log.read(now()).unwrap();
+        log.clear().unwrap();
+        assert!(polled(&mut log).is_empty(), "read, then cleared");
+
+        append(&dir, &(line(at, "cursor", SEARCH) + "\n"));
+        polled(&mut log);
         std::fs::write(dir.path().join(ACTIVITY_FILE), "").unwrap();
         assert!(polled(&mut log).is_empty());
         append(&dir, &(line(at, "windsurf", SEARCH) + "\n"));

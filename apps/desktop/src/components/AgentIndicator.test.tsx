@@ -11,12 +11,14 @@ import {
   tauriSqlMock,
   tauriCommandsMock,
 } from "@/test/tauri-mocks";
+import { PRESENCE_FIXTURES } from "@/test/presence-fixtures";
 import { listen } from "@tauri-apps/api/event";
 import { EVENTS } from "@/lib/events";
 import { commands, type AgentConnections, type AgentRequest } from "@/lib/tauri";
 import { useAppStore } from "@/stores/appStore";
 import { AgentIndicator } from "./AgentIndicator";
 import { SettingsPanel } from "./SettingsPanel";
+import { TitleBar } from "./TitleBar";
 import { TooltipProvider } from "./ui/tooltip";
 
 vi.mock("@tauri-apps/api/core", () => tauriCoreMock());
@@ -85,6 +87,15 @@ describe("AgentIndicator", () => {
 
     send(EVENTS.AGENT_CONNECTIONS, state({ seq: 3, connected: [] }));
     expect(icon()).toBeNull();
+  });
+
+  it("sits in the title bar, left of the status", async () => {
+    vi.mocked(commands.getShellPresence).mockResolvedValue(PRESENCE_FIXTURES.Ready);
+    await show(state(), <TitleBar />);
+    const status = screen.getByRole("button", { name: "Ready" });
+    expect(
+      screen.getByRole("button", { name: NAME }).compareDocumentPosition(status),
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   });
 
   it("shows nothing while access is off, even as refused requests arrive", async () => {

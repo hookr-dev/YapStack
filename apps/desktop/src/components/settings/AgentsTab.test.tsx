@@ -216,4 +216,23 @@ describe("AgentsTab", () => {
       screen.getByText("No queries or content are recorded."),
     ).toBeInTheDocument();
   });
+
+  it("ignores an older activity reply that lands after a newer one", async () => {
+    let onRequests: (event: { payload: unknown }) => void = () => {};
+    vi.mocked(listen).mockImplementation(async (event, handler) => {
+      if (event === EVENTS.AGENT_REQUESTS) onRequests = handler as typeof onRequests;
+      return () => {};
+    });
+    let replyLate: (value: ReturnType<typeof logged>) => void = () => {};
+    vi.mocked(commands.getAgentActivity)
+      .mockReturnValueOnce(new Promise((resolve) => (replyLate = resolve)))
+      .mockResolvedValueOnce(logged([search]));
+    render(<AgentsTab />);
+    await screen.findByText("Recent activity");
+    act(() => onRequests({ payload: [search] }));
+    await screen.findByText("searched the library · 4 results");
+
+    await act(async () => replyLate(logged([])));
+    expect(screen.getByText("searched the library · 4 results")).toBeInTheDocument();
+  });
 });
