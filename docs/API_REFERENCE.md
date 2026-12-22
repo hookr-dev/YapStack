@@ -718,6 +718,13 @@ The active display (see Overlay Panel Commands) as the ambient surface would dra
 
 `ShellPresence` is `{ seq, state, title, detail, kept, action }`, where `state` is `idle`, `rewind_on`, `capture` or `needs_you` (precedence `needs_you` > `capture` > `rewind_on` > `idle`) and `title`/`detail` are the words every surface shows. `kept` says whether any audio is being saved and is read from capture truth alone, never from a claim. `action` is set only for `needs_you`: `{ kind, label }` with `kind` `retry_speech` or `open_audio_settings`; the status card runs it. Rust derives it from capture truth: the audio manager status plus the session and dictation runtime slots. The main window holds the speech-engine phase (`speech_loading`, `speech_failed`) as a leased claim, renewed every 1.5 s and dropped 5 s after the last renewal; a claim with a generation no newer than the last one accepted is ignored, and an empty set releases the lease. Live capture always outranks a claim. Every change is emitted as the `shell-presence` event with a `seq` that increases by one; windows listen first, then call the getter, and keep the highest `seq`.
 
+### Agent Connections (`commands/agents.rs`)
+| Command | Args | Returns |
+|---------|------|---------|
+| `get_agent_connections` | — | `AgentConnections` |
+
+`AgentConnections` is `{ seq, enabled, connected }`, where each entry of `connected` is `{ client, sessions, lastReadAt }`, one per AI app. The event `agent-connections` carries it on every change; keep the highest `seq`. The event `agent-requests` carries `AgentRequest[]`, the requests logged since the last one, oldest first.
+
 ### Tray Panel Commands (`commands/tray_panel.rs`)
 | Command | Args | Returns |
 |---------|------|---------|

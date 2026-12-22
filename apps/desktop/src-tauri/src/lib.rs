@@ -385,6 +385,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::agents::set_agent_view,
             commands::agents::get_agent_activity,
             commands::agents::clear_agent_activity,
+            commands::agents::get_agent_connections,
         ]);
     #[cfg(feature = "sync")]
     let builder =
@@ -501,6 +502,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::agents::set_agent_view,
             commands::agents::get_agent_activity,
             commands::agents::clear_agent_activity,
+            commands::agents::get_agent_connections,
         ]);
 
     builder
@@ -795,6 +797,9 @@ pub fn run() {
             // "state not managed". (The frontend additionally gates on
             // `backend_ready`, set at the end of setup.)
             app.manage(Arc::new(db_path.clone()) as DbPath);
+            app.manage(Arc::new(agents::monitor::AgentMonitor::new(
+                db_path.parent().unwrap_or(&app_data_dir),
+            )) as agents::monitor::AgentMonitorState);
 
             // R6 item 4(c): resolve the credential-store home (SESSION_STORE_DIR) and warm
             // the credential cache FIRST — before `recover_interrupted_cutover` and
@@ -1053,6 +1058,14 @@ pub fn run() {
                     .inner()
                     .clone(),
                 app.state::<commands::live_transcription::LiveSessionPresent>()
+                    .inner()
+                    .clone(),
+                app.state::<ShutdownSignal>().subscribe(),
+            );
+
+            agents::monitor::spawn(
+                app.handle().clone(),
+                app.state::<agents::monitor::AgentMonitorState>()
                     .inner()
                     .clone(),
                 app.state::<ShutdownSignal>().subscribe(),

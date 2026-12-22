@@ -95,3 +95,6 @@ The renderer listens for `transcription-engine-dropped`, but nothing in Rust emi
 | `models/<variant>` and the CoreML compile cache | Rust | Rust | Until the model is deleted |
 | Logs and `yapstack-panic.log` | Rust (renderer forwards through `log`) | Renderer `LogsPanel` | Rolling daily |
 | Rewind buffer | Rust | Rust | Memory only |
+| `agents.json` | Rust | `yapstack-mcp`, Rust | Permanent |
+| `agents-activity.jsonl` | `yapstack-mcp` appends; Rust trims and clears | Rust | 30 days or 2,000 lines |
+| `agents-connected/*.lock` | `yapstack-mcp` | Rust, which also deletes ended ones | While the AI app is connected |

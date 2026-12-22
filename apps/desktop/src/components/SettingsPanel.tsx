@@ -33,7 +33,7 @@ import { AboutTab } from "@/components/settings/AboutTab";
 import { OpenAdvancedFolds } from "@/components/settings/open-advanced-folds";
 import { RevealItemList } from "@/components/settings/reveal-item-list";
 import { SettingsSearch } from "@/components/settings/SettingsSearch";
-import type { SettingEntry } from "@/components/settings/settings-index";
+import { SETTINGS_INDEX, type SettingEntry } from "@/components/settings/settings-index";
 
 export type SettingsPageId =
   | "general"
@@ -86,7 +86,8 @@ const pageLabel = (entry: SettingEntry) => PAGE_LABEL[entry.page];
 
 /// How long a revealed row keeps its highlight before it fades.
 const REVEAL_HOLD_MS = 1600;
-const FOCUSABLE = 'button, input, textarea, [role="switch"], [role="combobox"], [role="slider"]';
+/// A button that destroys something opts out, so a stray Enter can't press it.
+const FOCUSABLE = 'button:not([data-skip-reveal-focus]), input, textarea, [role="switch"], [role="combobox"], [role="slider"]';
 
 /// The page each deep link lands on.
 const REQUEST_PAGE: Record<NonNullable<SettingsRequest>, SettingsPageId> = {
@@ -96,6 +97,12 @@ const REQUEST_PAGE: Record<NonNullable<SettingsRequest>, SettingsPageId> = {
   "sync-setup": "sync",
   audio: "recording",
   diagnostics: "advanced",
+  "agent-activity": "agents",
+};
+
+/// Requests that also scroll to a row of their page.
+const REQUEST_ENTRY: Partial<Record<NonNullable<SettingsRequest>, SettingEntry>> = {
+  "agent-activity": SETTINGS_INDEX.find((entry) => entry.id === "agent-activity"),
 };
 
 /// Requests the target page consumes once it has mounted (SyncTab opens its
@@ -132,7 +139,9 @@ export function SettingsPanel() {
       ? `[data-setting-id="${reveal.item.list}"] [data-item-field="${reveal.item.field}"]`
       : `[data-setting-id="${reveal.id}"]`;
     const land = (row: HTMLElement) => {
-      row.scrollIntoView({ block: "center" });
+      // Centring a row taller than the page would hide its heading.
+      const fits = row.offsetHeight <= root.clientHeight;
+      row.scrollIntoView({ block: fits ? "center" : "start" });
       row.querySelector<HTMLElement>(FOCUSABLE)?.focus({ preventScroll: true });
       row.setAttribute("data-setting-revealed", "");
       setTimeout(() => row.removeAttribute("data-setting-revealed"), REVEAL_HOLD_MS);
@@ -165,6 +174,7 @@ export function SettingsPanel() {
   useEffect(() => {
     if (!settingsRequest) return;
     setPage(REQUEST_PAGE[settingsRequest]);
+    setReveal(REQUEST_ENTRY[settingsRequest] ?? null);
     if (!PAGE_CONSUMES.has(settingsRequest)) setSettingsRequest(null);
   }, [settingsRequest, setSettingsRequest]);
 

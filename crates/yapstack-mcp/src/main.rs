@@ -3,11 +3,14 @@
 //! library (ADR 0009). Each AI app launches its own copy with `--client <id>`.
 //! It reads `agents.json` on every request, opens the database read-only per
 //! call, logs each request without content, and makes no network connection.
+//! While its client is connected it holds an entry the app shows.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use rmcp::ServiceExt;
+use yapstack_library::agents::TEST_CLIENT_NAME;
+use yapstack_library::connections::{self, Connection};
 
 mod activity;
 mod instructions;
@@ -24,7 +27,8 @@ struct Args {
 }
 
 /// `--app-dir <path>` is for tests: it replaces the app's config directory,
-/// which holds the database, `agents.json` and the activity log.
+/// which holds the database, `agents.json`, the activity log and the entries
+/// of connected apps.
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut client = yapstack_library::agents::OTHER_CLIENT.to_owned();
     let mut app_dir = None;
@@ -42,6 +46,14 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     Ok(Args { client, app_dir })
 }
 
+/// Marks the client as connected. A failure only means the app doesn't show
+/// it, so requests go on.
+fn register(app_dir: &Path, client: &str) -> Option<Connection> {
+    connections::register(app_dir, client)
+        .inspect_err(|e| eprintln!("yapstack-mcp: can't show this app as connected: {e}"))
+        .ok()
+}
+
 fn main() -> ExitCode {
     let args = match parse_args(std::env::args().skip(1)) {
         Ok(args) => args,
@@ -55,10 +67,19 @@ fn main() -> ExitCode {
         .build()
         .expect("tokio runtime");
     let result = runtime.block_on(async {
-        let service = server::Server::new(args.client, args.app_dir)
+        let service = server::Server::new(args.client.clone(), args.app_dir.clone())
             .serve((tokio::io::stdin(), tokio::io::stdout()))
             .await
             .map_err(|e| e.to_string())?;
+        // `serve` returns once the client has initialized. The handle keeps the
+        // connection until this block ends, and its own thread keeps a slow
+        // disk away from requests.
+        let is_test = service
+            .peer()
+            .peer_info()
+            .is_some_and(|info| info.client_info.name == TEST_CLIENT_NAME);
+        let _connection =
+            (!is_test).then(|| std::thread::spawn(move || register(&args.app_dir, &args.client)));
         service.waiting().await.map_err(|e| e.to_string())
     });
     match result {
