@@ -1,7 +1,7 @@
 name: iOS
 
 # The iPhone app in apps/ios: its Swift packages' tests on the Mac host, and the
-# app with its extensions built and tested on the iOS Simulator.
+# app with its extensions built with Xcode 27 and tested on the iOS Simulator.
 #
 # Pull requests run on any base branch, so a stacked PR picks this up once its
 # branch contains the file. The workflow is path-filtered and advisory: none of
@@ -126,10 +126,10 @@ jobs:
             ~/Library/org.swift.swiftpm
           key: swiftpm-host-${{ steps.xcode.outputs.version }}-${{ steps.xcode.outputs.packages }}
 
-  simulator:
-    name: App (iOS Simulator)
+  build:
+    name: App build (Xcode 27)
     runs-on: xcode-27
-    timeout-minutes: 60
+    timeout-minutes: 45
     env:
       XCODEGEN_VERSION: 2.48.0
       XCODEGEN_SHA256: 620c9f0dc10849f94728ab5df52d225ebab8187439dd6fee1925e59e80dff892
@@ -184,13 +184,10 @@ jobs:
           xcodegen --version
           xcodegen generate
 
-      - name: Pick a simulator
-        # A numbered iPhone (Pro first) on the pinned iOS runtime. The runtime
-        # is pinned like Xcode: on the xcode-27 image the iOS 27.2 runtime
-        # fails to boot ("Malformed bundle"), hangs for up to 20 minutes and
-        # then drops out of xcodebuild's destinations. The FFI only ships an
-        # arm64 simulator slice, so build for one device rather than the
-        # generic destination (which adds x86_64).
+      - name: Pick a simulator to build for
+        # A numbered iPhone (Pro first). It is never booted here. The FFI only
+        # ships an arm64 simulator slice, so build for one device rather than
+        # the generic destination (which adds x86_64).
         id: sim
         env:
           SIM_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-0
@@ -205,7 +202,6 @@ jobs:
             exit 1
           fi
           xcrun simctl list devices available | grep "$udid"
-          echo "udid=$udid" >> "$GITHUB_OUTPUT"
           echo "destination=platform=iOS Simulator,id=$udid" >> "$GITHUB_OUTPUT"
 
       - name: Resolve Swift packages
@@ -241,70 +237,107 @@ jobs:
             -skipPackagePluginValidation -skipMacroValidation \
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER=
 
-      - name: Boot the simulator
-        # After the build: from image 20261216.0451 a booted simulator keeps
-        # the runner overloaded, and resolving packages beside it has hung for
-        # the job's whole timeout (actions/runner-images#15553). Before the tests,
-        # so a cold boot (about four minutes here) can't outlast the test
-        # runner's connection timeout. The wait polls rather than using simctl
-        # bootstatus, which has both given up early and hung for the job's
-        # whole timeout on this image; a boot that stalls for five minutes is
-        # restarted once.
-        env:
-          UDID: ${{ steps.sim.outputs.udid }}
+      - name: Pack the products
+        # With Xcode 27's Swift Testing: the test bundles need it, and the
+        # Xcode 26 that runs them has an older one. The products folder comes
+        # first in the test run's framework and library paths.
         run: |
-          xcrun simctl boot "$UDID"
-          booted() { xcrun simctl list devices | grep "$UDID" | grep -q '(Booted)'; }
+          products="$RUNNER_TEMP/DerivedData/Build/Products"
+          platform="$DEVELOPER_DIR/Platforms/iPhoneSimulator.platform/Developer"
+          cp -R "$platform"/Library/Frameworks/Testing.framework \
+            "$platform"/Library/Frameworks/_Testing_*.framework \
+            "$platform"/usr/lib/lib_TestingInterop.dylib \
+            "$products/Debug-iphonesimulator/"
+          # A tar keeps the symlinks and permissions the artifact would drop.
+          tar -czf "$RUNNER_TEMP/products.tgz" -C "$products" .
+
+      - name: Upload the products
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-products
+          path: ${{ runner.temp }}/products.tgz
+          compression-level: 0
+          retention-days: 1
+
+  simulator:
+    # Runs what the job above built, on another image: from 20261216.0451 a
+    # booted simulator keeps the xcode-27 runner overloaded, and the tests hang
+    # or never start (actions/runner-images#15553). macos-26 has no Xcode 27 or
+    # iOS 27 runtime, so code that needs iOS 27 isn't covered here; run the
+    # scheme's tests locally on iOS 27 for that. Once the image is fixed this
+    # can go back to one job.
+    name: App (iOS Simulator)
+    needs: build
+    runs-on: macos-26
+    timeout-minutes: 40
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      SIM_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-26-5
+    steps:
+      # Some tests read files from the repository.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+
+      - name: Download the products
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ios-products
+          path: ${{ runner.temp }}/download
+
+      - name: Unpack the products
+        run: |
+          mkdir "$RUNNER_TEMP/Products"
+          tar -xzf "$RUNNER_TEMP/download/products.tgz" -C "$RUNNER_TEMP/Products"
+
+      - name: Boot a simulator
+        # Before the tests, so a cold boot can't outlast the test runner's
+        # connection timeout. The wait polls rather than using simctl
+        # bootstatus, which has both given up early and hung; a boot that
+        # stalls for five minutes is restarted once.
+        id: sim
+        run: |
+          udid="$(xcrun simctl list devices available --json | jq -r --arg runtime "$SIM_RUNTIME" '
+            .devices[$runtime] // [] | map(select(.name | test("^iPhone [0-9]+")))
+            | sort_by(if (.name | test(" Pro$")) then 0 else 1 end) | first | .udid // empty')"
+          if [ -z "$udid" ]; then
+            echo "::error::No iPhone simulator on $SIM_RUNTIME on this image."
+            xcrun simctl list runtimes
+            xcrun simctl list devices available
+            exit 1
+          fi
+          xcrun simctl boot "$udid"
+          booted() { xcrun simctl list devices | grep "$udid" | grep -q '(Booted)'; }
           for attempt in 1 2; do
             for _ in $(seq 1 60); do
               if booted; then
+                xcrun simctl list devices | grep "$udid"
+                echo "destination=platform=iOS Simulator,id=$udid" >> "$GITHUB_OUTPUT"
                 exit 0
               fi
               sleep 5
             done
             if [ "$attempt" -eq 1 ]; then
-              echo "::warning::Simulator $UDID still not booted after five minutes; restarting it."
-              xcrun simctl shutdown "$UDID" || true
-              xcrun simctl boot "$UDID"
+              echo "::warning::Simulator $udid still not booted after five minutes; restarting it."
+              xcrun simctl shutdown "$udid" || true
+              xcrun simctl boot "$udid"
             fi
           done
-          echo "::error::Simulator $UDID did not boot."
+          echo "::error::Simulator $udid did not boot."
           xcrun simctl list devices
           exit 1
 
       - name: Run the scheme's tests
-        # The scheme's unit tests: the app's own (YapStackTests, where present)
-        # and the packages', including the iOS-only ones. UI tests are skipped:
-        # they drive the app's interface and are left to local runs. They take
-        # one to five minutes; on the overloaded image above they have taken 14
-        # minutes just to start, or hung. Leave room for a slow start, but stop
-        # a hang before the job's timeout, which would skip the results upload.
-        timeout-minutes: 30
-        working-directory: apps/ios
+        # The scheme's unit tests: the app's own and the packages', including
+        # the iOS-only ones. UI tests are skipped: they drive the app's
+        # interface and are left to local runs. The tests take two to five
+        # minutes; stop a hang before the job's timeout, which would skip the
+        # results upload.
+        timeout-minutes: 20
         run: |
-          skip=()
-          if [ -d YapStackUITests ]; then
-            skip+=(-skip-testing:YapStackUITests)
-          fi
           xcodebuild test-without-building \
-            -project YapStack.xcodeproj -scheme YapStack -configuration Debug \
+            -xctestrun "$(find "$RUNNER_TEMP/Products" -maxdepth 1 -name '*.xctestrun')" \
             -destination "${{ steps.sim.outputs.destination }}" \
-            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
-            -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
             -resultBundlePath "$RUNNER_TEMP/YapStack.xcresult" \
-            "${skip[@]}" \
-            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER=
-
-      - name: Shut down the simulator
-        # On the overloaded image above, the cache save hung beside a running
-        # simulator after passing tests, until the job's timeout. Only cleanup,
-        # so it can't fail the job; the test step's own result still does.
-        if: always() && steps.sim.outputs.udid != ''
-        continue-on-error: true
-        timeout-minutes: 5
-        env:
-          UDID: ${{ steps.sim.outputs.udid }}
-        run: xcrun simctl shutdown "$UDID"
+            -skip-testing:YapStackUITests
 
       - name: Upload the test results
         if: failure()
