@@ -27,8 +27,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        how: [path, xcode]
-        try: [1, 2, 3]
+        how: [path]
+        try: [1, 2, 3, 4]
     runs-on: macos-26
     name: ${{ matrix.how }} ${{ matrix.try }}
     timeout-minutes: 30
@@ -38,6 +38,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
       - name: Download
         run: |
           gh run download 51275861594 -n products -D "$RUNNER_TEMP/dl"
