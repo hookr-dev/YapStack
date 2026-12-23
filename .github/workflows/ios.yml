@@ -257,7 +257,8 @@ jobs:
           name: ios-products
           path: ${{ runner.temp }}/products.tgz
           compression-level: 0
-          retention-days: 1
+          # As long as the results, so failed jobs can be re-run on their own.
+          retention-days: 7
 
   simulator:
     # Runs what the job above built, on another image: from 20261216.0451 a
