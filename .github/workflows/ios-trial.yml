@@ -1,0 +1,196 @@
+name: iOS runner trial
+on:
+  push:
+    branches: [ci/ios-try-runners]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  SEGMENT_DOWNLOAD_TIMEOUT_MINS: 5
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 40
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      XCODEGEN_VERSION: 2.48.0
+      XCODEGEN_SHA256: 620c9f0dc10849f94728ab5df52d225ebab8187439dd6fee1925e59e80dff892
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+
+      - name: Install Rust with the iOS targets
+        # rust-toolchain.toml pins the channel; the FFI builds for the device
+        # and the Apple-silicon simulator.
+        run: |
+          channel="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$channel" --profile minimal \
+            --target aarch64-apple-ios,aarch64-apple-ios-sim
+          rustc --version
+
+      - name: Xcode fingerprint for cache key
+        # See the Rust (macos-latest) job in ci-checks.yml.
+        id: xcode
+        run: |
+          xcodebuild -version
+          echo "version=$(xcodebuild -version | head -1 | tr ' ' '-')-$(xcrun clang --print-resource-dir | shasum -a 256 | cut -c1-8)" >> "$GITHUB_OUTPUT"
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ci-ios
+          key: ${{ steps.xcode.outputs.version }}
+
+      - name: Build the Rust FFI
+        # The XCFrameworks and generated Swift bindings are gitignored. Each
+        # package that wraps the FFI gets its build: polish for YapPolish, full
+        # for YapLibrary. A branch with neither package skips this.
+        run: |
+          if [ -f apps/ios/Packages/YapPolish/Package.swift ]; then
+            scripts/build-ios-ffi.sh polish
+          fi
+          if [ -f apps/ios/Packages/YapLibrary/Package.swift ]; then
+            scripts/build-ios-ffi.sh full
+          fi
+
+      - name: Install XcodeGen
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/$XCODEGEN_VERSION/xcodegen.zip"
+          echo "$XCODEGEN_SHA256  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen"
+          echo "$RUNNER_TEMP/xcodegen/xcodegen/bin" >> "$GITHUB_PATH"
+
+      - name: Generate the Xcode project
+        working-directory: apps/ios
+        run: |
+          xcodegen --version
+          xcodegen generate
+
+      - name: Pick a simulator
+        # A numbered iPhone (Pro first) on the pinned iOS runtime. The runtime
+        # is pinned like Xcode: on the xcode-27 image the iOS 27.2 runtime
+        # fails to boot ("Malformed bundle"), hangs for up to 20 minutes and
+        # then drops out of xcodebuild's destinations. The FFI only ships an
+        # arm64 simulator slice, so build for one device rather than the
+        # generic destination (which adds x86_64).
+        id: sim
+        env:
+          SIM_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-0
+        run: |
+          udid="$(xcrun simctl list devices available --json | jq -r --arg runtime "$SIM_RUNTIME" '
+            .devices[$runtime] // [] | map(select(.name | test("^iPhone [0-9]+")))
+            | sort_by(if (.name | test(" Pro$")) then 0 else 1 end) | first | .udid // empty')"
+          if [ -z "$udid" ]; then
+            echo "::error::No iPhone simulator on $SIM_RUNTIME on this image."
+            xcrun simctl list runtimes
+            xcrun simctl list devices available
+            exit 1
+          fi
+          xcrun simctl list devices available | grep "$udid"
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+          echo "destination=platform=iOS Simulator,id=$udid" >> "$GITHUB_OUTPUT"
+
+      - name: Resolve Swift packages
+        # Not cached: the checkouts and binary artifacts come to about 1.4 GB,
+        # slower to restore than to fetch, and the cache crowded main's Rust
+        # caches out of the repository's quota. Retry dropped binary-target
+        # downloads instead of failing the build.
+        working-directory: apps/ios
+        run: |
+          for _ in 1 2 3; do
+            xcodebuild -resolvePackageDependencies \
+              -project YapStack.xcodeproj -scheme YapStack \
+              -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
+              -skipPackagePluginValidation -skipMacroValidation && exit 0
+            sleep 15
+          done
+          exit 1
+
+      - name: Build the app, its extensions and tests
+        # The YapStack scheme builds the app with every extension the branch
+        # has (keyboard, widgets) and the test bundles. No certificate or
+        # team: products are signed ad hoc ("Sign to Run Locally"), which the
+        # simulator accepts and which keeps the entitlements, so tests that use
+        # the app group's keychain work. CODE_SIGNING_ALLOWED=NO drops the
+        # entitlements and those tests fail with errSecMissingEntitlement.
+        working-directory: apps/ios
+        run: |
+          xcodebuild build-for-testing \
+            -project YapStack.xcodeproj -scheme YapStack -configuration Debug \
+            -destination "${{ steps.sim.outputs.destination }}" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
+            -skipPackagePluginValidation -skipMacroValidation \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER=
+
+      - name: Pack the products
+        run: |
+          cd "$RUNNER_TEMP/DerivedData/Build/Products"
+          ls; du -sh .
+          tar -czf "$RUNNER_TEMP/products.tgz" .
+          ls -lh "$RUNNER_TEMP/products.tgz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: products
+          path: ${{ runner.temp }}/products.tgz
+          retention-days: 1
+          compression-level: 0
+  test:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { try: 1, variant: mac26, os: macos-26, xcode: "26.6", runtime: iOS-26-5 }
+          - { try: 2, variant: mac26, os: macos-26, xcode: "26.6", runtime: iOS-26-5 }
+          - { try: 3, variant: quiet27, os: xcode-27, xcode: "27.2", runtime: iOS-27-0 }
+          - { try: 4, variant: quiet27, os: xcode-27, xcode: "27.2", runtime: iOS-27-0 }
+          - { try: 5, variant: plain27, os: xcode-27, xcode: "27.2", runtime: iOS-27-0 }
+    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.variant }} ${{ matrix.try }}
+    timeout-minutes: 40
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode }}.app/Contents/Developer
+      VARIANT: ${{ matrix.variant }}
+    steps:
+      - name: Download the products
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download ${{ github.run_id }} -R ${{ github.repository }} -n products -D "$RUNNER_TEMP/dl"
+          mkdir "$RUNNER_TEMP/Products"
+          tar -xzf "$RUNNER_TEMP/dl/products.tgz" -C "$RUNNER_TEMP/Products"
+          ls "$RUNNER_TEMP/Products"
+      - name: Quiet the host
+        if: matrix.variant == 'quiet27'
+        run: sudo mdutil -a -i off
+      - name: Boot
+        run: |
+          xcodebuild -version
+          udid="$(xcrun simctl list devices available --json | jq -r --arg r "com.apple.CoreSimulator.SimRuntime.${{ matrix.runtime }}" '.devices[$r] | map(select(.name | test("^iPhone [0-9]+")))
+            | sort_by(if (.name | test(" Pro$")) then 0 else 1 end) | first | .udid')"
+          echo "udid=$udid"; echo "UDID=$udid" >> "$GITHUB_ENV"
+          (while true; do echo "$(date -u +%T) $(sysctl -n vm.loadavg)"; sleep 30; done) > "$RUNNER_TEMP/load.txt" 2>&1 &
+          date; time xcrun simctl boot "$udid"
+          if [ "$VARIANT" = quiet27 ]; then
+            for d in siriactionsd siriinferenced assistantd assistant_service suggestd knowledgeconstructiond photoanalysisd mediaanalysisd healthd healthappd geoanalyticsd searchd spotlightknowledged intelligenceplatformd intelligencecontextd proactived triald newsd weatherd passd itunesstored appstored; do
+              xcrun simctl spawn "$udid" launchctl disable "user/501/com.apple.$d" || true
+              xcrun simctl spawn "$udid" launchctl disable "system/com.apple.$d" || true
+              xcrun simctl spawn "$udid" launchctl bootout "user/501/com.apple.$d" 2>/dev/null || true
+              xcrun simctl spawn "$udid" launchctl bootout "system/com.apple.$d" 2>/dev/null || true
+            done
+          fi
+          for _ in $(seq 1 60); do xcrun simctl list devices | grep "$udid" | grep -q '(Booted)' && break; sleep 5; done
+          xcrun simctl list devices | grep "$udid"; date
+      - name: Test
+        timeout-minutes: 25
+        run: |
+          run="$(ls "$RUNNER_TEMP"/Products/*.xctestrun | head -1)"
+          xcodebuild test-without-building -xctestrun "$run" -destination "platform=iOS Simulator,id=$UDID" \
+            -skip-testing:YapStackUITests -resultBundlePath "$RUNNER_TEMP/r.xcresult"
+      - name: Load
+        if: always()
+        run: |
+          cat "$RUNNER_TEMP/load.txt"
+          ps -Aro pid,pcpu,state,comm | head -25
+          xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/r.xcresult" | head -60 || true
