@@ -950,7 +950,7 @@ idle → recording → transcribing → processing → done → idle
 1. **recording**: Key pressed → validate (dictation enabled, engine ready, not in active recording) → start a live transcription against a synthetic per-dictation session id (reuses the live VAD / chunk / streaming-WAV pipeline) → show bubble, start timing
 2. **transcribing**: Key released → `stopLiveTranscription()` finalizes the part → wait up to 1.5 s for the loop's `session-part-ready` event → collect the live segments accumulated during recording into the dictation transcript
    - **No words**: the `Stopped` status's `speech_outcome` decides. `no_speech`: show "Didn't catch that" and delete the audio. `heard`: show "Didn't catch that" and keep the audio, since the engine can return no text for real words. `incomplete`, or no status within 5 s: show "Dictation failed" and keep the audio, adding "audio kept" once the file is saved.
-   - **Quick tap**: the backend refuses a stop until the start is through, so `handleStop` waits for the start before it stops.
+   - **Quick tap**: the backend refuses a stop until the start is through, so `handleStop` waits for the start before it stops, for up to 5 s.
 3. **processing**: If `slot.aiEnabled && slot.prompt` → call AI API with transcription + system prompt
 4. **done**: Route output based on `slot.outputAction`:
    - `"paste"`: `clipboard_paste(text, true)` — copies to clipboard + auto-pastes via osascript
@@ -960,7 +960,7 @@ idle → recording → transcribing → processing → done → idle
 
 ### Cancellation
 
-Pressing **Escape** while a Dictation is in any non-idle phase (`recording`, `transcribing`, `processing`, or post-failure `done`) fully aborts the Dictation. Implemented entirely in the frontend — no backend changes.
+Pressing **Escape** while a Dictation is in any non-idle phase (`recording`, `transcribing`, `processing`, or post-failure `done`) fully aborts the Dictation. Once the output action begins (`delivering`), Escape only hides the pill: the words go out, and the history entry and its audio are saved. Implemented entirely in the frontend — no backend changes.
 
 - **Hotkey scope**: `useDictation` registers Escape as a Global hotkey via `@tauri-apps/plugin-global-shortcut` only while a Dictation is non-idle, and unregisters it in `setIdle`. While idle, Escape behaves as the OS / focused app would normally handle it. This is what makes cancel work while the user is focused in another app (the realistic dictation case for `paste` and `clipboard` Output actions).
 - **Cancel reducer** (`handleCancel`): takes ownership by setting `phase = "cancelling"` synchronously, then runs a single linear teardown: abort the AI `AbortController`, resolve the stop-deferred so any waiting `handleStop` unblocks, emit the `cancelled` Bubble state, call `commands.stopLiveTranscription()`, wait up to 1.5 s for the part to finalize (`session-part-ready`), delete it via `commands.deleteAudioFiles` (tried once more after 2 s if the file is still there, then logged), hold the Bubble for 450 ms, hide, idle.

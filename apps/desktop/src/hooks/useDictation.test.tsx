@@ -838,6 +838,47 @@ describe("a dictation that ends with no words", () => {
     expect(toast.warning).not.toHaveBeenCalled();
   });
 
+  /** Recognition stops on the last chunk: the error comes before the file. */
+  async function stopWithErrorFirst(partAfterMs?: number) {
+    renderHook(() => useDictation());
+    window.dispatchEvent(
+      new CustomEvent("yapstack:dictation-start", { detail: { slotId: "slot-clean" } }),
+    );
+    await waitFor(() => expect(bubbleStates()).toContain("recording"));
+    const { session_id } = vi.mocked(commands.startLiveTranscription).mock.calls[0][0];
+    window.dispatchEvent(new CustomEvent("yapstack:dictation-stop"));
+    await waitFor(() => expect(commands.stopLiveTranscription).toHaveBeenCalled());
+    backendEmit(EVENTS.LIVE_TRANSCRIPTION_STATUS, {
+      source_kind: "dictation",
+      session_id,
+      phase: "Error",
+      speech_outcome: null,
+    });
+    if (partAfterMs === undefined) return;
+    await new Promise((r) => setTimeout(r, partAfterMs));
+    backendEmit(EVENTS.SESSION_PART_READY, { session_id, file_path: PATH, duration_seconds: 2 });
+  }
+  const errors = () =>
+    vi
+      .mocked(emit)
+      .mock.calls.map(([, payload]) => payload as { state?: string; audioKept?: boolean })
+      .filter((payload) => payload?.state === "error");
+
+  it("waits for the file before saying the audio was kept, and says it once", async () => {
+    await stopWithErrorFirst(150);
+    await waitFor(() => expect(errors()).toHaveLength(1));
+    expect(errors()[0].audioKept).toBe(true);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(errors()).toHaveLength(1);
+    expect(deletions()).toEqual([]);
+  });
+
+  it("doesn't say the audio was kept when no file comes", async () => {
+    await stopWithErrorFirst();
+    await waitFor(() => expect(errors()).toHaveLength(1), { timeout: 3000 });
+    expect(errors()[0].audioKept).toBe(false);
+  });
+
   it("warns that a part is missing when the rest was delivered", async () => {
     await stopWith(
       { phase: "Stopped", speech_outcome: "incomplete" },
@@ -937,6 +978,82 @@ describe("a tap released before the dictation has started", () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(bubbleStates()).toEqual(["transcribing"]);
     expect(commands.stopLiveTranscription).not.toHaveBeenCalled();
+  });
+});
+
+describe("a start that doesn't answer", () => {
+  afterEach(() => {
+    vi.mocked(commands.startLiveTranscription).mockReset().mockResolvedValue({
+      status: "ok",
+      data: { effective_start_epoch_ms: 0 },
+    } as never);
+  });
+  const press = () =>
+    window.dispatchEvent(
+      new CustomEvent("yapstack:dictation-start", { detail: { slotId: "slot-clean" } }),
+    );
+
+  it("says it failed after a while when the key was released", async () => {
+    vi.mocked(commands.startLiveTranscription).mockReturnValue(new Promise(() => {}));
+    renderHook(() => useDictation());
+    press();
+    await waitFor(() => expect(commands.startLiveTranscription).toHaveBeenCalled());
+    window.dispatchEvent(new CustomEvent("yapstack:dictation-stop"));
+    await waitFor(() => expect(bubbleStates()).toContain("error"), { timeout: 7000 });
+    expect(pillShows()).toBe(1);
+  }, 10_000);
+
+  it("stops the run it was cancelled from, even when the next one has begun", async () => {
+    const answers: ((result: unknown) => void)[] = [];
+    vi.mocked(commands.startLiveTranscription).mockImplementation(
+      () => new Promise((resolve) => void answers.push(resolve as never)),
+    );
+    renderHook(() => useDictation());
+    press();
+    await waitFor(() => expect(answers).toHaveLength(1));
+    window.dispatchEvent(new CustomEvent("yapstack:dictation-stop"));
+    window.dispatchEvent(new CustomEvent("yapstack:dictation-cancel"));
+    await waitFor(() => expect(commands.hideOverlayPanel).toHaveBeenCalled(), { timeout: 4000 });
+    await new Promise((r) => setTimeout(r, 20));
+    press();
+    await waitFor(() => expect(answers).toHaveLength(2));
+    vi.mocked(commands.stopLiveTranscription).mockClear();
+
+    answers[0]({ status: "ok", data: { effective_start_epoch_ms: 0 } });
+    await waitFor(() => expect(commands.stopLiveTranscription).toHaveBeenCalledTimes(1));
+    expect(bubbleStates()).not.toContain("recording");
+
+    answers[1]({ status: "ok", data: { effective_start_epoch_ms: 0 } });
+    await waitFor(() => expect(bubbleStates()).toContain("recording"));
+  }, 10_000);
+});
+
+describe("Escape once the words are on their way out", () => {
+  it("keeps the audio and the history entry", async () => {
+    let finishPaste!: (result: unknown) => void;
+    vi.mocked(commands.clipboardPaste).mockImplementationOnce(
+      () => new Promise((resolve) => (finishPaste = resolve as never)),
+    );
+    setSlot("paste", "off");
+    renderHook(() => useDictation());
+    await speakAndStop("slot-clean");
+    const { session_id } = vi.mocked(commands.startLiveTranscription).mock.calls[0][0];
+    backendEmit(EVENTS.SESSION_PART_READY, {
+      session_id,
+      file_path: "/audio/d.0.wav",
+      duration_seconds: 2,
+    });
+    await waitFor(() => expect(commands.clipboardPaste).toHaveBeenCalled());
+    window.dispatchEvent(new CustomEvent("yapstack:dictation-cancel"));
+    finishPaste({ status: "ok", data: null });
+    await waitFor(() =>
+      expect(insertDictationHistoryMock).toHaveBeenCalledWith(
+        expect.objectContaining({ id: session_id, wav_file_path: "/audio/d.0.wav" }),
+      ),
+    );
+    await new Promise((r) => setTimeout(r, 600));
+    expect(commands.deleteAudioFiles).not.toHaveBeenCalled();
+    expect(bubbleStates()).not.toContain("cancelled");
   });
 });
 
