@@ -1,9 +1,6 @@
 //! Finding and hiding microphone lines that repeat the system audio, one session
 //! at a time (ADR 0016). `yapstack_library::copied_lines` finds them; this
 //! marks them. Text and audio are never changed.
-//!
-//! The three functions take a session and nothing from the UI, so a repair of the
-//! whole library can call them for each session.
 
 use rusqlite::Connection;
 use serde::Serialize;
@@ -17,6 +14,9 @@ use crate::db_service::{DbService, DbServiceState};
 /// Starts `segments.auto_hidden_by` for a line hidden as a duplicate; the id of
 /// the run follows.
 const REASON: &str = "duplicate:";
+
+/// SQL for a line the user has neither edited nor shown, and the app hasn't hidden.
+const UNTOUCHED: &str = "(edited_at IS NULL AND keep_visible IS NOT 1 AND auto_hidden_by IS NULL)";
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -57,11 +57,12 @@ fn hide(db: &DbService, session_id: &str, ids: &[String]) -> rusqlite::Result<u3
         })
     })??;
     let done = db.execute(
-        "UPDATE segments SET auto_hidden_by = $1 \
-         WHERE id IN (SELECT value FROM json_each($2)) AND session_id = $3 \
-         AND source = 'Mic' AND deleted_at IS NULL AND hidden = 0 AND edited_at IS NULL \
-         AND keep_visible IS NOT 1 AND auto_hidden_by IS NULL \
-         AND EXISTS (SELECT 1 FROM sessions WHERE id = $3 AND status = 'completed')",
+        &format!(
+            "UPDATE segments SET auto_hidden_by = $1 \
+             WHERE id IN (SELECT value FROM json_each($2)) AND session_id = $3 \
+             AND source = 'Mic' AND deleted_at IS NULL AND hidden = 0 AND {UNTOUCHED} \
+             AND EXISTS (SELECT 1 FROM sessions WHERE id = $3 AND status = 'completed')"
+        ),
         &[
             json!(run),
             json!(json!(copies).to_string()),
@@ -142,6 +143,7 @@ pub async fn show_duplicate_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yapstack_schema::VISIBLE_SEGMENT;
 
     const SAID: [&str; 6] = [
         "we should move the launch to the second week of May",
@@ -205,8 +207,7 @@ mod tests {
         db.read(|conn| {
             conn.prepare(&format!(
                 "SELECT id FROM segments WHERE session_id = 'call' AND source = 'Mic' \
-                 AND {} ORDER BY id",
-                yapstack_schema::VISIBLE_SEGMENT
+                 AND {VISIBLE_SEGMENT} ORDER BY id"
             ))
             .unwrap()
             .query_map([], |r| r.get(0))
@@ -276,6 +277,19 @@ mod tests {
         assert_eq!(hide(&db, "call", &ids).unwrap(), 1);
         assert!(!visible_mic(&db).contains(&"m1".to_string()));
         assert_eq!(visible_mic(&db).len(), 6);
+    }
+
+    /// "Okay" counts as a copy only between two others, here already hidden.
+    #[test]
+    fn hidden_copies_still_vouch_for_the_short_line_between_them() {
+        let (_dir, db) = library();
+        add(&db, "call", "call-ok", "System", 2.6, "okay");
+        add(&db, "call", "ok", "Mic", 2.7, "okay");
+        hide(&db, "call", &["m0".into(), "m1".into()]).unwrap();
+        assert_eq!(
+            find(&db, "call").unwrap().copies,
+            ["ok", "m2", "m3", "m4", "m5"]
+        );
     }
 
     #[test]
@@ -352,41 +366,5 @@ mod tests {
         hide(&db, "call", &["m1".into(), "m2".into()]).unwrap();
         show(&db, "call", &[first]).unwrap();
         assert_eq!(visible_mic(&db), ["call-own", "m0", "m3", "m4", "m5"]);
-    }
-
-    /// Search and the agent server read through `yapstack_library`; the total is
-    /// how many lines were recorded, hidden or not.
-    #[test]
-    fn hidden_copies_leave_search_and_counts_follow() {
-        use yapstack_library::{search, HitKind, SearchQuery, View};
-        let (_dir, db) = library();
-        exec(
-            &db,
-            "UPDATE segments SET deleted_at = datetime('now') WHERE source = 'System'",
-        );
-        let hits = |db: &DbService| {
-            let query = SearchQuery {
-                query: "pricing".into(),
-                kinds: vec![HitKind::Transcript],
-                ..SearchQuery::default()
-            };
-            db.read(|conn| search(conn, &View::default(), &query).unwrap().items.len())
-                .unwrap()
-        };
-        assert_eq!(hits(&db), 1);
-        exec(
-            &db,
-            "UPDATE segments SET auto_hidden_by = 'duplicate:x' WHERE id = 'm2'",
-        );
-        assert_eq!(hits(&db), 0);
-        let total = db
-            .select(
-                "SELECT total_segments AS n FROM sessions WHERE id = 'call'",
-                &[],
-            )
-            .unwrap();
-        assert_eq!(total[0]["n"], json!(13));
-        undo(&db);
-        assert_eq!(hits(&db), 1);
     }
 }

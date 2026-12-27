@@ -3047,7 +3047,8 @@ mod tests {
         .collect()
     }
 
-    /// A fresh install gets `speaker_id` with the type the renderer used to add, and search indexes a segment written with it.
+    /// A fresh install gets `speaker_id` with the type the renderer used to add, and
+    /// search indexes a segment written with it.
     #[test]
     fn v31_fresh_install_has_speaker_id_and_search_works() {
         let conn = Connection::open_in_memory().unwrap();

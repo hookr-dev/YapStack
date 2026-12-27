@@ -149,6 +149,7 @@ describe("StatsPage", () => {
   });
 
   it("gives short recordings in minutes, and leaves an unknown length blank", async () => {
+    getCallStats.mockResolvedValue({ ...CALLS, calls: [] });
     getPersonalStats.mockResolvedValue(
       personalStats(
         {},

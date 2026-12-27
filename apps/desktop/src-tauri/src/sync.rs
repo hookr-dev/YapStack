@@ -10161,9 +10161,10 @@ mod tests {
         let (_dir, path, svc) = migration_chain_fixture(true);
         perform_cutover(&path, &svc).expect("cutover");
         // Reconstruct the OLD-BUILD state: `segments` CRRified without `speaker_id`, with a
-        // matching trigger (13 columns then, 15 with the two added since). We get there by rolling `speaker_id` back THROUGH
-        // the dance (so the machinery stays self-consistent, exactly as it was on that
-        // build) rather than hand-writing a trigger.
+        // matching trigger (13 columns then, 15 with the two added since). We get there by
+        // rolling `speaker_id` back THROUGH the dance (so the machinery stays
+        // self-consistent, exactly as it was on that build) rather than hand-writing a
+        // trigger.
         {
             let db = CrsqlDb::open(&path).unwrap();
             schema::crsql_alter(

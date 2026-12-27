@@ -21,7 +21,7 @@ The app can find the copies and hide them. Hiding must be reversible: undo has t
 | `keep_visible` (v36) | the user | 1: they showed the line, so the app never hides it |
 | `auto_hidden_by` (v35) | the app | `<reason>:<run id>` while a repair hides the line, else `NULL` |
 
-A line is visible when `deleted_at IS NULL AND hidden = 0 AND (auto_hidden_by IS NULL OR keep_visible IS 1)`. `yapstack_schema::VISIBLE_SEGMENT` is the one SQL spelling, `isSegmentHidden` the one in TypeScript, and v37's triggers index by the same rule.
+A line is visible when `deleted_at IS NULL AND hidden = 0 AND (auto_hidden_by IS NULL OR keep_visible IS 1)`. `yapstack_schema::VISIBLE_SEGMENT` is the SQL that queries share, v37's triggers index by the same rule, and `isSegmentHidden` is its only spelling in TypeScript. All three are tested against `crates/yapstack-schema/vectors/visible_segments.json`. The session list's line count is a different rule: it also counts the lines the user hid, which the transcript shows dimmed.
 
 - The user hides a line: `hidden = 1`. Shows it: `hidden = 0, keep_visible = 1`.
 - A repair marks only lines that are visible and that the user hasn't edited or shown. An undo clears the marks of the runs it names, and nothing else.

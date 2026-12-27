@@ -1,14 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import type { CopyReview } from "@/components/transcript/copyReview";
 import { findDuplicateLines, type DbSegment } from "@/lib/db";
 import { isSegmentHidden } from "@/lib/segment-visibility";
 import type { DuplicateLines } from "@/lib/types";
-
-const NONE: ReadonlySet<string> = new Set();
-
-interface Review {
-  kept: ReadonlySet<string>;
-  currentId: string | null;
-}
 
 export interface CopiedLines {
   /// The user's copies of lines the speakers played, in time order.
@@ -19,10 +13,9 @@ export interface CopiedLines {
   failed: boolean;
   retry: () => void;
   /// Null when the copies aren't being reviewed.
-  review: Review | null;
+  review: CopyReview | null;
   startReview: () => void;
   endReview: () => void;
-  toggleKept: (segmentId: string) => void;
   /// Moves to the next copy, or the previous one, going round at the ends.
   step: (by: 1 | -1) => void;
 }
@@ -34,7 +27,9 @@ export function useCopiedLines(
   segments: DbSegment[],
 ): CopiedLines {
   const [found, setFound] = useState<{ sessionId: string; lines: DuplicateLines | "failed" } | null>(null);
-  const [reviewed, setReviewed] = useState<(Review & { sessionId: string }) | null>(null);
+  const [reviewed, setReviewed] = useState<
+    (Pick<CopyReview, "kept" | "currentId"> & { sessionId: string }) | null
+  >(null);
   const [attempt, setAttempt] = useState(0);
 
   // Again whenever the lines change: an edit, a hide or a synced change can add
@@ -70,10 +65,9 @@ export function useCopiedLines(
     );
     return lines.copies.filter((id) => open.has(id));
   }, [lines, segments]);
-  const review = reviewed?.sessionId === sessionId && copies.length > 0 ? reviewed : null;
 
   const startReview = useCallback(() => {
-    if (sessionId) setReviewed({ sessionId, kept: NONE, currentId: copies[0] ?? null });
+    if (sessionId) setReviewed({ sessionId, kept: new Set(), currentId: copies[0] });
   }, [sessionId, copies]);
   const endReview = useCallback(() => setReviewed(null), []);
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
@@ -85,11 +79,19 @@ export function useCopiedLines(
       return { ...r, kept };
     });
   }, []);
+  const copyIds = useMemo(() => new Set(copies), [copies]);
+  const review = useMemo<CopyReview | null>(
+    () =>
+      reviewed?.sessionId === sessionId && copyIds.size > 0
+        ? { ...reviewed, copies: copyIds, toggleKept }
+        : null,
+    [reviewed, sessionId, copyIds, toggleKept],
+  );
   const step = useCallback(
     (by: 1 | -1) =>
       setReviewed((r) => {
         if (!r) return r;
-        const at = copies.indexOf(r.currentId ?? "");
+        const at = copies.indexOf(r.currentId);
         const next = at === -1 ? 0 : (at + by + copies.length) % copies.length;
         return { ...r, currentId: copies[next] };
       }),
@@ -105,7 +107,6 @@ export function useCopiedLines(
     review,
     startReview,
     endReview,
-    toggleKept,
     step,
   };
 }

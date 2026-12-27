@@ -266,6 +266,10 @@ fn weight(pieces: &[TimedPiece], settings: &Settings) -> f64 {
         .sum()
 }
 
+fn texts(pieces: &[TimedPiece]) -> Vec<&str> {
+    pieces.iter().map(|p| p.piece.text.as_str()).collect()
+}
+
 fn median(mut values: Vec<f64>) -> Option<f64> {
     values.sort_by(f64::total_cmp);
     let (low, high) = (values.len().checked_sub(1)? / 2, values.len() / 2);
@@ -363,17 +367,8 @@ fn compare_gap(
         if (words[i].at - spoken[j].at).abs() > max_offset {
             return None;
         }
-        let text = |pieces: &[TimedPiece]| -> Vec<String> {
-            pieces.iter().map(|p| p.piece.text.clone()).collect()
-        };
-        let (a, b) = (
-            text(&words[i..n.min(i + MAX_JOINED)]),
-            text(&spoken[j..m.min(j + MAX_JOINED)]),
-        );
-        let (a, b): (Vec<&str>, Vec<&str>) = (
-            a.iter().map(String::as_str).collect(),
-            b.iter().map(String::as_str).collect(),
-        );
+        let a = texts(&words[i..n.min(i + MAX_JOINED)]);
+        let b = texts(&spoken[j..m.min(j + MAX_JOINED)]);
         // One word against as many as it takes, the longest first.
         let ones = (1..=b.len()).rev().map(|to| (1, to));
         let many = (2..=a.len()).rev().map(|to| (to, 1));

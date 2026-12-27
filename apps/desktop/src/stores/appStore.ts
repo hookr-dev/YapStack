@@ -91,7 +91,6 @@ import {
   updateSegmentText as dbUpdateSegmentText,
   softDeleteSegment as dbSoftDeleteSegment,
   softDeleteSegments as dbSoftDeleteSegments,
-  toggleSegmentHidden as dbToggleSegmentHidden,
   setSegmentsHidden as dbSetSegmentsHidden,
   hideDuplicateLines as dbHideDuplicateLines,
   showDuplicateLines as dbShowDuplicateLines,
@@ -892,7 +891,6 @@ interface AppState {
   // Segment editing actions
   editSegmentText: (segmentId: string, newText: string) => Promise<void>;
   deleteSegment: (segmentId: string) => Promise<void>;
-  toggleSegmentHidden: (segmentId: string) => Promise<void>;
   showHiddenSegments: boolean;
   setShowHiddenSegments: (show: boolean) => void;
   refreshViewSessionSegments: () => Promise<void>;
@@ -3166,21 +3164,9 @@ function createAppStore() {
         try {
           await dbSoftDeleteSegment(segmentId);
           await get().refreshViewSessionSegments();
+          await get().loadSessions();
         } catch (e) {
           reportDbFailure("deleteSegment", "Couldn't delete segment", e);
-        }
-      },
-
-      toggleSegmentHidden: async (segmentId: string) => {
-        try {
-          await dbToggleSegmentHidden(segmentId);
-          await get().refreshViewSessionSegments();
-        } catch (e) {
-          reportDbFailure(
-            "toggleSegmentHidden",
-            "Couldn't change segment visibility",
-            e,
-          );
         }
       },
 
@@ -3275,6 +3261,7 @@ function createAppStore() {
         try {
           await dbSetSegmentsHidden(ids, hidden);
           await get().refreshViewSessionSegments();
+          await get().loadSessions();
         } catch (e) {
           reportDbFailure(
             "setSegmentsHidden",
@@ -3299,7 +3286,6 @@ function createAppStore() {
 
       dismissCopiedLines: (sessionId) => {
         const { settings } = get();
-        if (settings.dismissedCopiedLines.includes(sessionId)) return;
         set({
           settings: {
             ...settings,
