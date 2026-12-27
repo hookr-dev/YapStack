@@ -725,6 +725,12 @@ The active display (see Overlay Panel Commands) as the ambient surface would dra
 
 `AgentConnections` is `{ seq, enabled, connected }`, where each entry of `connected` is `{ client, sessions, lastReadAt }`, one per AI app. The event `agent-connections` carries it on every change; keep the highest `seq`. The event `agent-requests` carries `AgentRequest[]`, the requests logged since the last one, oldest first.
 
+### Personal Stats Commands (`commands/stats.rs`)
+
+| Command | Parameters | Returns | Description |
+|---------|-----------|---------|-------------|
+| `get_personal_stats` | (none) | `Result<PersonalStats, String>` | Read-only. Dictations, words, active days, pace and recordings for this week and the last four, by local day. See [ARCHITECTURE.md](ARCHITECTURE.md#personal-stats). |
+
 ### Tray Panel Commands (`commands/tray_panel.rs`)
 | Command | Args | Returns |
 |---------|------|---------|

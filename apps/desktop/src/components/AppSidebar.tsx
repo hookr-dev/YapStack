@@ -15,6 +15,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import {
+  ChartNoAxesColumn,
   Plus,
   Settings,
   Pin,
@@ -137,6 +138,16 @@ export function AppSidebar() {
         >
           <Pin className="h-3.5 w-3.5 shrink-0" />
           Pinned
+        </button>
+        <button
+          className={sidebarRowClass(listFilter.type === "stats")}
+          onClick={() => {
+            setListFilter({ type: "stats" });
+            navigateTo("note-list");
+          }}
+        >
+          <ChartNoAxesColumn className="h-3.5 w-3.5 shrink-0" />
+          Stats
         </button>
         </div>
       </div>

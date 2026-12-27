@@ -170,3 +170,30 @@ describe("SearchCommand results", () => {
     expect(screen.queryByText("Monday sync")).toBeNull();
   });
 });
+
+describe("SearchCommand's Stats entry", () => {
+  const stats = () => screen.queryByRole("option", { name: "Stats" });
+
+  it("is under Pinned before anything is typed, and opens Stats", async () => {
+    render(<SearchCommand open onOpenChange={onOpenChange} />);
+    const names = screen.getAllByRole("option").map((o) => o.textContent);
+    expect(names.indexOf("Stats")).toBe(names.findIndex((n) => n?.startsWith("Pinned")) + 1);
+    await userEvent.click(stats()!);
+    expect(useAppStore.getState()).toMatchObject({
+      currentView: "note-list",
+      listFilter: { type: "stats" },
+    });
+  });
+
+  it.each(["stats", "Statistics"])("leads the results for %s", async (query) => {
+    await type(query);
+    await screen.findByText("Monday sync");
+    expect(screen.getAllByRole("option")[0]).toBe(stats());
+  });
+
+  it.each(["sta", "standup"])("stays out of the results for %s", async (query) => {
+    await type(query);
+    await screen.findByText("Monday sync");
+    expect(stats()).toBeNull();
+  });
+});

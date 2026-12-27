@@ -14,6 +14,7 @@ pub mod polish;
 pub mod presence;
 pub mod search;
 pub mod silero_vad;
+pub mod stats;
 pub mod system_volume;
 pub mod transcription;
 pub mod transcription_scheduler;
