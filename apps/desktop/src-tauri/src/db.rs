@@ -643,7 +643,9 @@ fn read_audio_metadata(path: &Path, format: &'static str) -> Option<(f32, u32)> 
                 // whatever follows it.
                 let audio_start = reader.into_inner().stream_position().ok()?;
                 let frame_bytes = u64::from(spec.channels) * u64::from(spec.bits_per_sample / 8);
-                frames = file_len.saturating_sub(audio_start).checked_div(frame_bytes)?;
+                frames = file_len
+                    .saturating_sub(audio_start)
+                    .checked_div(frame_bytes)?;
             }
             Some((frames as f32 / sample_rate as f32, sample_rate))
         }
