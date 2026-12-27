@@ -120,7 +120,7 @@ const SEGMENT_ACTIONS: ReadonlyArray<{
   {
     name: "hideDuplicateLines",
     toastPrefix: "Couldn't hide the copied lines",
-    run: () => useAppStore.getState().hideDuplicateLines("s1", ["seg-1"]),
+    run: () => useAppStore.getState().hideDuplicateLines("s1", ["seg-1"], []),
   },
   {
     name: "showDuplicateLines",

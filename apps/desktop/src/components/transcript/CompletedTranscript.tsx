@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useState, type ComponentProps, type ReactNode } from "react";
+import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import { ChatView } from "@/components/ChatView";
 import { Button } from "@/components/ui/button";
-import { findDuplicateLines, type DbSegment } from "@/lib/db";
-import type { DuplicateLines } from "@/lib/types";
+import { CopyReviewContext, type CopyReview } from "@/components/transcript/copyReview";
+import type { CopiedLines } from "@/components/transcript/useCopiedLines";
+import type { DbSegment } from "@/lib/db";
+import { isHiddenByApp, withoutHiddenByApp } from "@/lib/segment-visibility";
 import { useAppStore } from "@/stores/appStore";
 
 /// How far from a copy its original can start or end, in seconds.
@@ -11,7 +14,7 @@ const ORIGINAL_NEARBY_SECONDS = 1;
 const lines = (n: number) => (n === 1 ? "1 line" : `${n} lines`);
 
 /// One quiet line above the transcript.
-function Bar({ text, note, children }: { text: string; note?: string; children: ReactNode }) {
+function Bar({ text, children }: { text: string; children: ReactNode }) {
   return (
     <div
       role="group"
@@ -20,7 +23,6 @@ function Bar({ text, note, children }: { text: string; note?: string; children: 
     >
       <p role="status" className="min-w-40 flex-1">
         {text}
-        {note && <> {note}</>}
       </p>
       <div className="flex shrink-0 items-center gap-1">{children}</div>
     </div>
@@ -28,7 +30,7 @@ function Bar({ text, note, children }: { text: string; note?: string; children: 
 }
 
 /// The copies with the lines they repeat, so the two can be compared.
-function withOriginals(segments: DbSegment[], copies: Set<string>): DbSegment[] {
+function withOriginals(segments: DbSegment[], copies: ReadonlySet<string>): DbSegment[] {
   const spans = segments
     .filter((s) => copies.has(s.id))
     .map((s) => [
@@ -43,121 +45,174 @@ function withOriginals(segments: DbSegment[], copies: Set<string>): DbSegment[] 
 }
 
 /// The transcript of a finished recording. When the microphone also picked up
-/// the speakers, a line above it offers to hide those copies, shows them first,
-/// and afterwards brings them back.
+/// the speakers, a line above it offers to hide those copies, goes through them
+/// first, and afterwards shows them or brings them back.
 export function CompletedTranscript({
   sessionId,
   segments,
+  copied,
   isEditable,
   ...chat
-}: ComponentProps<typeof ChatView> & { sessionId: string }) {
+}: ComponentProps<typeof ChatView> & { sessionId: string; copied: CopiedLines }) {
   const hideDuplicateLines = useAppStore((s) => s.hideDuplicateLines);
   const showDuplicateLines = useAppStore((s) => s.showDuplicateLines);
-  const [found, setFound] = useState<{ sessionId: string; lines: DuplicateLines | "failed" } | null>(null);
-  const [reviewing, setReviewing] = useState<string | null>(null);
+  const dismissCopiedLines = useAppStore((s) => s.dismissCopiedLines);
+  const clearSegmentSelection = useAppStore((s) => s.clearSegmentSelection);
+  const dismissed = useAppStore((s) => s.settings.dismissedCopiedLines.includes(sessionId));
+  const [shownIn, setShownIn] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [attempt, setAttempt] = useState(0);
 
-  // Again whenever the lines change: an edit, a hide or a synced change can add
-  // a copy or take one away.
-  const bothSides =
-    segments.some((s) => s.source === "Mic") && segments.some((s) => s.source === "System");
-  useEffect(() => {
-    if (!bothSides) return;
-    let current = true;
-    findDuplicateLines(sessionId).then(
-      (lines) => current && setFound({ sessionId, lines }),
-      (e) => {
-        console.error("findDuplicateLines failed:", e);
-        if (current) setFound({ sessionId, lines: "failed" });
-      },
-    );
-    return () => {
-      current = false;
-    };
-  }, [sessionId, segments, bothSides, attempt]);
-
-  const result = bothSides && found?.sessionId === sessionId ? found.lines : null;
-  const duplicates = result === "failed" ? null : result;
-  const copies = duplicates?.offered ? duplicates.copies : null;
-  const preview = reviewing === sessionId ? copies : null;
-  const previewSegments = useMemo(
-    () => preview && withOriginals(segments, new Set(preview)),
-    [preview, segments],
+  const { copies, review, toggleKept } = copied;
+  const copyIds = useMemo(() => new Set(copies), [copies]);
+  const marks = useMemo<CopyReview | null>(
+    () => review && { ...review, copies: copyIds, toggleKept },
+    [review, copyIds, toggleKept],
   );
-  const hidden = duplicates?.hidden ?? [];
-  const hiddenLines = hidden.reduce((n, h) => n + h.lines, 0);
+  const reviewing = review !== null;
+  const hidden = segments.filter(isHiddenByApp);
+  const rest = useMemo(() => withoutHiddenByApp(segments), [segments]);
+  // With nothing else left, an empty transcript would look like a lost one.
+  const showHidden = shownIn === sessionId || rest.length === 0;
+  const visible = useMemo(
+    () => (reviewing ? withOriginals(rest, copyIds) : showHidden ? segments : rest),
+    [reviewing, rest, copyIds, showHidden, segments],
+  );
+
+  // Lines leave the list here; none may stay selected out of sight.
+  useEffect(() => {
+    if (reviewing || !showHidden) clearSegmentSelection();
+  }, [reviewing, showHidden, clearSegmentSelection]);
 
   const run = (action: Promise<void>) => {
     setBusy(true);
     void action.finally(() => {
       setBusy(false);
-      setReviewing(null);
+      copied.endReview();
     });
   };
 
+  const kept = copies.filter((id) => review?.kept.has(id));
+  const toHide = copies.filter((id) => !review?.kept.has(id));
+  const at = copies.indexOf(review?.currentId ?? "");
+
   return (
     <>
-      {result === "failed" && (
+      {copied.failed && (
         <Bar text="Couldn't check for copied lines.">
-          <Button size="xs" variant="quiet" onClick={() => setAttempt((n) => n + 1)}>
+          <Button size="xs" variant="quiet" onClick={copied.retry}>
             Try again
           </Button>
         </Bar>
       )}
-      {hiddenLines > 0 && !preview && (
-        <Bar text={`${lines(hiddenLines)} copied from your speakers ${hiddenLines === 1 ? "is" : "are"} hidden.`}>
+      {hidden.length > 0 && !review && (
+        <Bar
+          text={`${lines(hidden.length)} copied from your speakers ${hidden.length === 1 ? "is" : "are"} ${showHidden ? "dimmed" : "hidden"}.`}
+        >
+          {rest.length > 0 && (
+            <Button
+              size="xs"
+              variant="quiet"
+              onClick={() => setShownIn(showHidden ? null : sessionId)}
+            >
+              {showHidden ? "Hide" : "Show"}
+            </Button>
+          )}
           <Button
             size="xs"
             variant="quiet"
             disabled={busy}
-            onClick={() => run(showDuplicateLines(sessionId, hidden.map((h) => h.run)))}
+            onClick={() =>
+              run(
+                showDuplicateLines(sessionId, [
+                  ...new Set(hidden.flatMap((s) => s.auto_hidden_by ?? [])),
+                ]),
+              )
+            }
           >
             Bring back
           </Button>
         </Bar>
       )}
-      {copies && !preview && (
+      {copied.offered && !dismissed && !review && (
         <Bar text={`${lines(copies.length)} from your speakers also appear as yours.`}>
-          <Button size="xs" variant="quiet" onClick={() => setReviewing(sessionId)}>
+          <Button size="xs" variant="quiet" onClick={copied.startReview}>
             Review
           </Button>
-        </Bar>
-      )}
-      {preview && (
-        <Bar
-          text={`Hide your copy of these ${lines(preview.length)}?`}
-          note={
-            duplicates && duplicates.partlyCopied > 0
-              ? `${lines(duplicates.partlyCopied)} only partly copied will stay.`
-              : undefined
-          }
-        >
           <Button
-            size="xs"
+            size="icon-xs"
             variant="quiet"
-            autoFocus
-            disabled={busy}
-            onClick={() => setReviewing(null)}
+            aria-label="Dismiss"
+            onClick={() => dismissCopiedLines(sessionId)}
           >
-            Cancel
-          </Button>
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={busy}
-            onClick={() => run(hideDuplicateLines(sessionId, preview))}
-          >
-            Hide {lines(preview.length)}
+            <X />
           </Button>
         </Bar>
       )}
-      <ChatView
-        {...chat}
-        sessionId={sessionId}
-        segments={previewSegments ?? segments}
-        isEditable={isEditable && !preview}
-      />
+      {review && (
+        <div
+          role="group"
+          aria-label="Copied lines"
+          className="shrink-0 space-y-1 border-b px-4 py-1.5 text-xs text-muted-foreground"
+        >
+          <p>
+            Hide your copy of these lines?
+            {copied.partlyCopied > 0 &&
+              ` ${lines(copied.partlyCopied)} only partly copied will stay.`}
+          </p>
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+            <div className="-ml-1.5 flex items-center">
+              <Button
+                size="icon-xs"
+                variant="quiet"
+                aria-label="Previous copied line"
+                disabled={copies.length < 2}
+                onClick={() => copied.step(-1)}
+              >
+                <ChevronLeft />
+              </Button>
+              <p role="status" className="px-1 tabular-nums">
+                {at + 1} of {copies.length}
+                <span className="sr-only">
+                  : {segments.find((s) => s.id === review.currentId)?.text}
+                </span>
+              </p>
+              <Button
+                size="icon-xs"
+                variant="quiet"
+                aria-label="Next copied line"
+                autoFocus
+                disabled={copies.length < 2}
+                onClick={() => copied.step(1)}
+              >
+                <ChevronRight />
+              </Button>
+            </div>
+            <div className="flex items-center gap-1">
+              <Button size="xs" variant="quiet" disabled={busy} onClick={copied.endReview}>
+                Cancel
+              </Button>
+              <Button
+                size="xs"
+                variant="outline"
+                className="text-foreground"
+                disabled={busy}
+                onClick={() => run(hideDuplicateLines(sessionId, toHide, kept))}
+              >
+                {toHide.length > 0 ? `Hide ${lines(toHide.length)}` : "Keep them all"}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+      <CopyReviewContext.Provider value={marks}>
+        <ChatView
+          {...chat}
+          sessionId={sessionId}
+          segments={visible}
+          isEditable={isEditable && !review}
+          focusSegmentId={review?.currentId}
+        />
+      </CopyReviewContext.Provider>
     </>
   );
 }

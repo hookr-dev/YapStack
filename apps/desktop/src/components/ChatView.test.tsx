@@ -458,6 +458,26 @@ describe("ChatView virtualized transcript", () => {
     expectFullyVisible("seg-100");
   });
 
+  it("goes to a line it is pointed at, however far, and not back on its own", async () => {
+    const lines = range(0, 300);
+    const r = await mount(lines);
+    // The list shrinks in the same step, as when a review opens.
+    const fewer = lines.filter((_, i) => i % 3 !== 0);
+    r.rerender(view(fewer, { focusSegmentId: "seg-20" }));
+    await layout.settle();
+    expectFullyVisible("seg-20");
+    await layout.scrollTo(5000);
+    r.rerender(view([...fewer], { focusSegmentId: "seg-20" }));
+    await layout.settle();
+    expect(layout.viewport().scrollTop).toBe(5000);
+  });
+
+  it("follows playback past a line that was left out", async () => {
+    const lines = range(0, 300).filter((s) => s.id !== "seg-20");
+    await startPlayback(lines, 20 * 5);
+    expectFullyVisible("seg-19");
+  });
+
   async function startPlayback(segments: DbSegment[], time: number) {
     const r = await mount(segments, { currentPlaybackTime: 0, onTimestampClick });
     act(() => useAppStore.setState({ isPlaying: true }));

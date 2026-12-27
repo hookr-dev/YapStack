@@ -155,6 +155,32 @@ describe("SessionHeader — Copy / Export transcript", () => {
   });
 });
 
+describe("SessionHeader — copied lines", () => {
+  it("counts the lines the transcript shows", () => {
+    const copy = { ...seg("c", "Mic"), auto_hidden_by: "duplicate:x" };
+    render(
+      <SessionHeader
+        session={makeSession({ total_segments: 9 })}
+        segments={[seg("a", "System"), seg("b", "Mic", 1), copy]}
+      />,
+    );
+    expect(screen.getByText(/2 segments/)).toBeInTheDocument();
+  });
+
+  it("opens their review from the menu, only when there are some", async () => {
+    const review = vi.fn();
+    const { rerender } = render(<SessionHeader session={makeSession()} />);
+    const menu = () => userEvent.click(screen.getByRole("button", { name: "Session actions" }));
+    await menu();
+    expect(screen.queryByText("Review copied lines")).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    rerender(<SessionHeader session={makeSession()} onReviewCopiedLines={review} />);
+    await menu();
+    await userEvent.click(await screen.findByText("Review copied lines"));
+    expect(review).toHaveBeenCalledOnce();
+  });
+});
+
 // A3: the title input is an edit surface over ONE last-writer-wins cell, so a
 // sync-down must not reset it under the user's fingers — and a save that
 // supersedes a remote rename must say so instead of overwriting it silently.

@@ -37,7 +37,7 @@ Until then it shows the copies, as it does today. A line hidden there is `hidden
 `yapstack-duplicates` takes two lists of timed lines and says which microphone lines are copies. It knows nothing of the database or the app, so a check during recording can use the same rules. Its thresholds are one struct, `Settings`. Only near-complete copies are ever hidden; a partly copied line holds words of the user's own, and stays.
 
 ### 4. The user decides, one session at a time
-Nothing is hidden without being shown first. A session that is recording is left alone. The commands work on a session, so a pass over the whole library is a loop over them if we want one.
+Nothing is hidden without being shown first, and a line the user keeps in that review gets `keep_visible = 1`. A session that is recording is left alone. The commands work on a session, so a pass over the whole library is a loop over them if we want one.
 
 ## Consequences
 

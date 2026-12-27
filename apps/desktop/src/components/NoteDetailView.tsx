@@ -35,6 +35,8 @@ import { SessionHeader } from "@/components/SessionHeader";
 import { SystemAudioOffNotice } from "@/components/SystemAudioOffNotice";
 import { ChatView } from "@/components/ChatView";
 import { CompletedTranscript } from "@/components/transcript/CompletedTranscript";
+import { useCopiedLines } from "@/components/transcript/useCopiedLines";
+import { withoutHiddenByApp } from "@/lib/segment-visibility";
 import { NoteEditor } from "@/components/NoteEditor";
 import { FloatingChatBar } from "@/components/FloatingChatBar";
 import { AIContextProvider } from "@/components/AIContextProvider";
@@ -532,6 +534,18 @@ export function NoteDetailView() {
 
   const segments = isActiveSession ? activeSessionSegments : viewSessionSegments;
 
+  // Read-only and live views leave out what the app hid; a finished recording
+  // says so and can show it (`CompletedTranscript`).
+  const shownSegments = useMemo(() => withoutHiddenByApp(segments), [segments]);
+  const copied = useCopiedLines(
+    !isActiveSession &&
+      session?.status === "completed" &&
+      session.session_type !== "manual"
+      ? session.id
+      : null,
+    segments,
+  );
+
   // AI Context setup
   const sources = useMemo(
     () => selectedSessionId
@@ -901,7 +915,7 @@ export function NoteDetailView() {
             <div className="flex flex-col h-full min-h-0">
               <ChatView
                 sessionId={selectedSessionId ?? undefined}
-                segments={segments}
+                segments={shownSegments}
                 backfillActive={backfillActive && isActiveSession}
                 backfillBoundarySeconds={
                   isActiveSession ? backfillBoundarySeconds : null
@@ -926,7 +940,13 @@ export function NoteDetailView() {
   if (isTranscription && isEditable) {
     return (
       <div className="flex flex-1 flex-col min-h-0 view-enter">
-        <SessionHeader session={session} segments={segments} />
+        <SessionHeader
+          session={session}
+          segments={segments}
+          onReviewCopiedLines={
+            copied.copies.length > 0 && !copied.review ? copied.startReview : undefined
+          }
+        />
         {hasAudio && presenceUnresolved ? (
           // The presence probe for this track has not answered. Reserve the row rather
           // than rendering the player (which would be yanked away a tick later if the
@@ -969,6 +989,7 @@ export function NoteDetailView() {
               <CompletedTranscript
                 sessionId={session.id}
                 segments={segments}
+                copied={copied}
                 isEditable={isEditable}
                 currentPlaybackTime={audioPlayable ? playbackTime : undefined}
                 onTimestampClick={audioPlayable ? handleSeek : undefined}
@@ -1032,7 +1053,7 @@ export function NoteDetailView() {
         {segments.length > 0 ? (
           <ChatView
             sessionId={selectedSessionId ?? undefined}
-            segments={segments}
+            segments={shownSegments}
           />
         ) : (
           <div className="flex flex-1 items-center justify-center">
@@ -1107,7 +1128,7 @@ export function NoteDetailView() {
         {segments.length > 0 ? (
           <ChatView
             sessionId={selectedSessionId ?? undefined}
-            segments={segments}
+            segments={shownSegments}
           />
         ) : (
           <div className="flex flex-1 items-center justify-center">
@@ -1142,7 +1163,7 @@ export function NoteDetailView() {
   return (
     <div className="flex flex-1 flex-col min-h-0 pb-16 view-enter">
       <SessionHeader session={session} segments={segments} />
-      <ChatView sessionId={selectedSessionId ?? undefined} segments={segments} />
+      <ChatView sessionId={selectedSessionId ?? undefined} segments={shownSegments} />
     </div>
   );
 }

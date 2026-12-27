@@ -22,7 +22,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { ArrowLeft, Check, Copy, Download, FolderMinus, FolderOpen, FolderPlus, Loader2, Mic, MoreHorizontal, Square, Trash2 } from "lucide-react";
+import { ArrowLeft, Check, Copy, Download, EyeOff, FolderMinus, FolderOpen, FolderPlus, Loader2, Mic, MoreHorizontal, Square, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import type { DbSession, DbSegment } from "@/lib/db";
 import {
@@ -31,7 +31,7 @@ import {
   getSession,
 } from "@/lib/db";
 import { segmentsToAttributedMarkdown, segmentsForSpeaker } from "@/lib/export";
-import { isSegmentHidden } from "@/lib/segment-visibility";
+import { isSegmentHidden, withoutHiddenByApp } from "@/lib/segment-visibility";
 import { speakersFromNames } from "@/lib/speakers";
 import { exportTranscriptToFile } from "@/lib/transcript-export";
 import { trackTranscriptExported } from "@/lib/analytics";
@@ -149,9 +149,12 @@ function FolderMenuNode({
 export function SessionHeader({
   session,
   segments = [],
+  onReviewCopiedLines,
 }: {
   session: DbSession;
   segments?: DbSegment[];
+  /// Given when the session has copied lines to review.
+  onReviewCopiedLines?: () => void;
 }) {
   const deleteSession = useAppStore((s) => s.deleteSession);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
@@ -177,6 +180,8 @@ export function SessionHeader({
 
   // Hidden segments are excluded from copy/export.
   const exportable = segments.filter((s) => !isSegmentHidden(s));
+  // The lines the transcript shows. `total_segments` also has deleted ones.
+  const lineCount = withoutHiddenByApp(segments).filter((s) => s.text.trim() !== "").length;
   const speakers = speakersFromNames(speakerNames);
   const micCount = exportable.filter((s) => s.source === "Mic").length;
   const systemCount = exportable.filter((s) => s.source === "System").length;
@@ -200,7 +205,7 @@ export function SessionHeader({
   const hasAudioFile = !isRecording && viewSessionParts.length > 0;
   const hasTranscript = exportable.length > 0;
   const hasManageActions = canResume || folderTree.length > 0;
-  const hasContentActions = hasAudioFile || hasTranscript;
+  const hasContentActions = hasAudioFile || hasTranscript || !!onReviewCopiedLines;
 
   const copyTranscript = async (
     text: string,
@@ -391,9 +396,9 @@ export function SessionHeader({
                 {formatDuration(session.duration_seconds)}
               </span>
             )}
-            {session.total_segments > 0 && (
+            {lineCount > 0 && (
               <span className="text-xs text-muted-foreground">
-                &middot; {session.total_segments} segments
+                &middot; {lineCount} {lineCount === 1 ? "segment" : "segments"}
               </span>
             )}
           </>
@@ -458,6 +463,12 @@ export function SessionHeader({
             >
               <FolderOpen />
               Show audio file
+            </DropdownMenuItem>
+          )}
+          {onReviewCopiedLines && (
+            <DropdownMenuItem onClick={onReviewCopiedLines}>
+              <EyeOff />
+              Review copied lines
             </DropdownMenuItem>
           )}
           {hasTranscript && (

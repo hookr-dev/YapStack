@@ -617,7 +617,7 @@ async searchLibrary(search: LibrarySearch) : Promise<Result<LibraryResults, stri
 }
 },
 /**
- * The session's lines that came in through the speakers, and those hidden for it.
+ * The session's microphone lines that came in through the speakers.
  */
 async findDuplicateLines(sessionId: string) : Promise<Result<DuplicateLines, string>> {
     try {
@@ -1524,7 +1524,7 @@ offered: boolean;
 /**
  * How many more lines are partly copied. They are never hidden.
  */
-partlyCopied: number; hidden: HiddenRun[] }
+partlyCopied: number }
 /**
  * Engine capabilities + supported languages for Settings.
  */
@@ -1566,10 +1566,6 @@ export type HandshakeVerdict =
  */
 { verdict: "noAnswer" }
 export type HealthStatus = { status: string; version: string }
-/**
- * The lines one run hid that are still hidden because of it.
- */
-export type HiddenRun = { run: string; lines: number }
 /**
  * How the check will be made, for the screen.
  */

@@ -427,6 +427,8 @@ export interface Settings {
   /// speaker id; `normalizeSpeakerNames` reads both. Labels resolve through
   /// `resolveSpeakerLabel`.
   speakerNames: Record<string, Record<string, string>>;
+  /// Sessions whose offer to hide copied lines was dismissed on this device.
+  dismissedCopiedLines: string[];
   language: string;
   mixConfig: MixConfigDto;
   bufferMaxSeconds: number;
@@ -903,8 +905,10 @@ interface AppState {
   setSegmentAnchor: (id: string | null) => void;
   deleteSegments: (ids: string[]) => Promise<void>;
   setSegmentsHidden: (ids: string[], hidden: boolean) => Promise<void>;
-  /** Hide the user's copies of lines the speakers played. */
-  hideDuplicateLines: (sessionId: string, ids: string[]) => Promise<void>;
+  /** Hide the user's copies of lines the speakers played, and leave `keep` for good. */
+  hideDuplicateLines: (sessionId: string, ids: string[], keep: string[]) => Promise<void>;
+  /** Don't bring up this session's copied lines again. */
+  dismissCopiedLines: (sessionId: string) => void;
   /** Undo those runs, leaving the user's own hides alone. */
   showDuplicateLines: (sessionId: string, runs: string[]) => Promise<void>;
 
@@ -1084,6 +1088,7 @@ const defaultSettings: Settings = {
   coreMlSwitchFailure: null,
   diarizationEnabled: false,
   speakerNames: {},
+  dismissedCopiedLines: [],
   language: "en",
   mixConfig: { mic_gain: 1.0, system_gain: 1.0, normalize: false },
   bufferMaxSeconds: 300,
@@ -3228,13 +3233,26 @@ function createAppStore() {
         }
       },
 
-      hideDuplicateLines: async (sessionId, ids) => {
+      hideDuplicateLines: async (sessionId, ids, keep) => {
         try {
-          await dbHideDuplicateLines(sessionId, ids);
+          // Kept lines first: if that fails, nothing has been hidden.
+          await dbSetSegmentsHidden(keep, false);
+          if (ids.length > 0) await dbHideDuplicateLines(sessionId, ids);
           await get().refreshViewSessionSegments();
         } catch (e) {
           reportDbFailure("hideDuplicateLines", "Couldn't hide the copied lines", e);
         }
+      },
+
+      dismissCopiedLines: (sessionId) => {
+        const { settings } = get();
+        if (settings.dismissedCopiedLines.includes(sessionId)) return;
+        set({
+          settings: {
+            ...settings,
+            dismissedCopiedLines: [...settings.dismissedCopiedLines, sessionId],
+          },
+        });
       },
 
       showDuplicateLines: async (sessionId, runs) => {

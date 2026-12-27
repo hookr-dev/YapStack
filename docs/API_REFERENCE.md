@@ -732,7 +732,7 @@ The active display (see Overlay Panel Commands) as the ambient surface would dra
 | `hide_duplicate_lines` | `sessionId: String, ids: Vec<String>` | `u32`, how many were hidden |
 | `show_duplicate_lines` | `sessionId: String, runs: Vec<String>` | `()` |
 
-`DuplicateLines` is `{ copies, offered, partlyCopied, hidden }`: the ids of microphone lines that repeat the system audio, whether there are enough to offer hiding them, how many more are only partly copied (never hidden), and the runs whose lines are still hidden as `{ run, lines }`. A session that isn't `completed` has none. `hide_duplicate_lines` leaves out any id that is no longer a copy or that the user has edited, hidden or shown.
+`DuplicateLines` is `{ copies, offered, partlyCopied }`: the ids of microphone lines that repeat the system audio, whether there are enough to offer hiding them, and how many more are only partly copied (never hidden). The runs to bring back are the rows' own `auto_hidden_by`. A session that isn't `completed` has none. `hide_duplicate_lines` leaves out any id that is no longer a copy or that the user has edited, hidden or shown.
 
 ### Tray Panel Commands (`commands/tray_panel.rs`)
 | Command | Args | Returns |

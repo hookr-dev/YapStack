@@ -10,10 +10,21 @@ vi.mock("@/lib/db", async (original) => ({
   findDuplicateLines: find,
 }));
 vi.mock("@/components/ChatView", () => ({
-  ChatView: ({ segments, isEditable }: { segments: DbSegment[]; isEditable: boolean }) => (
-    <ul data-testid="lines" data-editable={isEditable}>
+  ChatView: ({
+    segments,
+    isEditable,
+    focusSegmentId,
+  }: {
+    segments: DbSegment[];
+    isEditable: boolean;
+    focusSegmentId?: string | null;
+  }) => (
+    <ul data-testid="lines" data-editable={isEditable} data-focus={focusSegmentId ?? ""}>
       {segments.map((s) => (
-        <li key={s.id}>{s.id}</li>
+        <li key={s.id}>
+          {s.id}
+          <CopyMark segmentId={s.id} text={s.text} />
+        </li>
       ))}
     </ul>
   ),
@@ -21,6 +32,19 @@ vi.mock("@/components/ChatView", () => ({
 
 import { useAppStore } from "@/stores/appStore";
 import { CompletedTranscript } from "./CompletedTranscript";
+import { CopyMark } from "./CopyMark";
+import { useCopiedLines } from "./useCopiedLines";
+
+/** The session page's wiring: its menu opens the same review. */
+function Page({ sessionId = "s1", segments = SEGMENTS }: { sessionId?: string; segments?: DbSegment[] }) {
+  const copied = useCopiedLines(sessionId, segments);
+  return (
+    <>
+      {copied.copies.length > 0 && <button onClick={copied.startReview}>Menu</button>}
+      <CompletedTranscript sessionId={sessionId} segments={segments} copied={copied} isEditable />
+    </>
+  );
+}
 
 function seg(id: string, source: DbSegment["source"], at: number): DbSegment {
   return {
@@ -49,31 +73,37 @@ const SEGMENTS = [
   seg("them-3", "System", 60),
 ];
 
-const NONE: DuplicateLines = { copies: [], offered: false, partlyCopied: 0, hidden: [] };
+const NONE: DuplicateLines = { copies: [], offered: false, partlyCopied: 0 };
 const OFFER: DuplicateLines = { ...NONE, copies: ["copy-1", "copy-2"], offered: true };
-const HIDDEN: DuplicateLines = { ...NONE, hidden: [{ run: "duplicate:x", lines: 2 }] };
+const autoHidden = (...ids: string[]) =>
+  SEGMENTS.map((s) => (ids.includes(s.id) ? { ...s, auto_hidden_by: "duplicate:x" } : s));
 
 const hide = vi.fn();
 const show = vi.fn();
 
 async function open(result: DuplicateLines, segments = SEGMENTS, sessionId = "s1") {
   find.mockResolvedValue(result);
-  const view = render(
-    <CompletedTranscript sessionId={sessionId} segments={segments} isEditable />,
-  );
+  const view = render(<Page sessionId={sessionId} segments={segments} />);
   await act(async () => {});
   return view;
 }
 
 const bar = () => screen.queryByRole("group", { name: "Copied lines" });
-const shown = () => screen.getAllByRole("listitem").map((li) => li.textContent);
+const shown = () => screen.getAllByRole("listitem").map((li) => li.firstChild?.textContent);
+const line = (id: string) => screen.getByText(id, { selector: "li" });
+const focused = () => screen.getByTestId("lines").getAttribute("data-focus");
 const click = (name: string) => userEvent.click(screen.getByRole("button", { name }));
 
 beforeEach(() => {
   vi.clearAllMocks();
   hide.mockResolvedValue(undefined);
   show.mockResolvedValue(undefined);
-  useAppStore.setState({ hideDuplicateLines: hide, showDuplicateLines: show });
+  useAppStore.setState((state) => ({
+    hideDuplicateLines: hide,
+    showDuplicateLines: show,
+    selectedSegmentIds: new Set<string>(),
+    settings: { ...state.settings, dismissedCopiedLines: [] },
+  }));
 });
 afterEach(cleanup);
 
@@ -99,7 +129,7 @@ describe("CompletedTranscript", () => {
 
     await click("Review");
     expect(bar()).toHaveTextContent(
-      "Hide your copy of these 2 lines? 3 lines only partly copied will stay.",
+      "Hide your copy of these lines? 3 lines only partly copied will stay.",
     );
     expect(shown()).toEqual(["them-1", "copy-1", "them-2", "copy-2"]);
     expect(screen.getByTestId("lines")).toHaveAttribute("data-editable", "false");
@@ -111,37 +141,123 @@ describe("CompletedTranscript", () => {
 
     await click("Review");
     await click("Hide 2 lines");
-    expect(hide).toHaveBeenCalledWith("s1", ["copy-1", "copy-2"]);
+    expect(hide).toHaveBeenCalledWith("s1", ["copy-1", "copy-2"], []);
   });
 
-  it("counts what is hidden and brings it back", async () => {
-    await open(HIDDEN);
+  it("marks each copy and none of the lines beside it", async () => {
+    await open(OFFER);
+    expect(screen.queryByText("Will be hidden")).toBeNull();
+    await click("Review");
+    expect(line("copy-1")).toHaveTextContent("Will be hidden");
+    expect(line("copy-2")).toHaveTextContent("Will be hidden");
+    expect(line("them-1")).not.toHaveTextContent("Will");
+  });
+
+  it("steps through the copies and round at the ends", async () => {
+    await open(OFFER);
+    await click("Review");
+    const status = () => screen.getByRole("status");
+    expect(focused()).toBe("copy-1");
+    expect(status()).toHaveTextContent("1 of 2: copy-1");
+    await click("Next copied line");
+    expect(focused()).toBe("copy-2");
+    expect(status()).toHaveTextContent("2 of 2: copy-2");
+    await click("Next copied line");
+    expect(focused()).toBe("copy-1");
+    await click("Previous copied line");
+    expect(focused()).toBe("copy-2");
+  });
+
+  it("leaves a line the user keeps", async () => {
+    await open(OFFER);
+    await click("Review");
+    await click("Keep: copy-1");
+    expect(line("copy-1")).toHaveTextContent("Will stay");
+    await click("Hide 1 line");
+    expect(hide).toHaveBeenCalledWith("s1", ["copy-2"], ["copy-1"]);
+  });
+
+  it("can keep every line, and change its mind", async () => {
+    await open(OFFER);
+    await click("Review");
+    await click("Keep: copy-1");
+    await click("Keep: copy-2");
+    expect(screen.getByRole("button", { name: "Keep them all" })).toBeEnabled();
+    await click("Hide: copy-2");
+    expect(screen.getByRole("button", { name: "Hide 1 line" })).toBeEnabled();
+  });
+
+  it("remembers a dismissed offer for that session, and the menu still opens the review", async () => {
+    await open(OFFER);
+    await click("Dismiss");
+    expect(bar()).toBeNull();
+    expect(useAppStore.getState().settings.dismissedCopiedLines).toEqual(["s1"]);
+    cleanup();
+    await open(OFFER);
+    expect(bar()).toBeNull();
+    await click("Menu");
+    expect(screen.getByRole("button", { name: "Hide 2 lines" })).toBeEnabled();
+    cleanup();
+    await open(OFFER, SEGMENTS, "s2");
+    expect(bar()).not.toBeNull();
+  });
+
+  it("leaves out what the app hid until asked, and brings it back", async () => {
+    await open(NONE, autoHidden("copy-1", "copy-2"));
     expect(bar()).toHaveTextContent("2 lines copied from your speakers are hidden.");
+    expect(shown()).toEqual(["them-1", "own", "them-2", "them-3"]);
+    await click("Show");
+    expect(bar()).toHaveTextContent("are dimmed");
+    expect(shown()).toHaveLength(6);
+    await click("Hide");
+    expect(shown()).toHaveLength(4);
     await click("Bring back");
     expect(show).toHaveBeenCalledWith("s1", ["duplicate:x"]);
   });
 
   it("speaks of one line as one", async () => {
-    await open({ ...NONE, hidden: [{ run: "duplicate:x", lines: 1 }] });
+    await open(NONE, autoHidden("copy-1"));
     expect(bar()).toHaveTextContent("1 line copied from your speakers is hidden.");
+  });
+
+  it("leaves a line the user hid in place", async () => {
+    await open(
+      NONE,
+      autoHidden("copy-1", "copy-2").map((s) =>
+        s.id === "own" || s.id === "copy-1" ? { ...s, hidden: 1 } : s,
+      ),
+    );
+    expect(shown()).toEqual(["them-1", "copy-1", "own", "them-2", "them-3"]);
+    expect(bar()).toHaveTextContent("1 line copied");
+  });
+
+  it("keeps no line selected once it leaves the transcript", async () => {
+    await open(NONE, autoHidden("copy-1"));
+    await click("Show");
+    act(() => useAppStore.setState({ selectedSegmentIds: new Set(["copy-1"]) }));
+    await click("Hide");
+    expect(useAppStore.getState().selectedSegmentIds.size).toBe(0);
   });
 
   it("looks again when the lines change", async () => {
     const { rerender } = await open(OFFER);
-    find.mockResolvedValue(HIDDEN);
-    rerender(<CompletedTranscript sessionId="s1" segments={[...SEGMENTS]} isEditable />);
-    await act(async () => {});
+    find.mockResolvedValue(NONE);
+    rerender(<Page segments={autoHidden("copy-1", "copy-2")} />);
+    // Even before the new answer, the old one can't offer what is now hidden.
     expect(bar()).toHaveTextContent("are hidden");
+    expect(screen.queryByRole("button", { name: "Review" })).toBeNull();
+    await act(async () => {});
+    expect(find).toHaveBeenCalledTimes(2);
   });
 
   it("never shows one session's answer on another", async () => {
     let answer: (lines: DuplicateLines) => void = () => {};
     find.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
     const { rerender } = render(
-      <CompletedTranscript sessionId="s1" segments={SEGMENTS} isEditable />,
+      <Page sessionId="s1" />,
     );
     find.mockResolvedValue(NONE);
-    rerender(<CompletedTranscript sessionId="s2" segments={SEGMENTS} isEditable />);
+    rerender(<Page sessionId="s2" />);
     await act(async () => answer(OFFER));
     expect(bar()).toBeNull();
   });
@@ -149,7 +265,7 @@ describe("CompletedTranscript", () => {
   it("reports a failed check and tries again", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     find.mockRejectedValueOnce("database is locked");
-    render(<CompletedTranscript sessionId="s1" segments={SEGMENTS} isEditable />);
+    render(<Page sessionId="s1" />);
     await act(async () => {});
     expect(bar()).toHaveTextContent("Couldn't check for copied lines.");
     find.mockResolvedValue(NONE);

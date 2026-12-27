@@ -49,7 +49,7 @@ function state(
   id: string,
   label: string,
   found: DuplicateLines | Error,
-  { hidden = false, review = false } = {},
+  { hidden = false, press = [] as string[] } = {},
 ): GalleryState {
   return {
     id,
@@ -70,29 +70,41 @@ function state(
     render: () => (
       <div className="flex h-screen bg-background text-foreground">
         <NoteDetailView />
-        {review && <EmitOnMount everyMs={100} run={pressReview} />}
+        {press.length > 0 && <EmitOnMount everyMs={20} run={() => pressEach(press)} />}
       </div>
     ),
   };
 }
 
-/** The preview is only reachable by pressing the button. */
-function pressReview() {
+/** Some states are only reachable by pressing buttons. Each is pressed once. */
+function pressEach(names: string[]) {
   for (const button of document.querySelectorAll("button")) {
-    if (button.textContent === "Review") button.click();
+    const name = button.getAttribute("aria-label") ?? button.textContent ?? "";
+    if (names.includes(name) && !button.dataset.pressed) {
+      button.dataset.pressed = "true";
+      button.click();
+    }
   }
 }
 
-const offer: DuplicateLines = { copies, offered: true, partlyCopied: 1, hidden: [] };
+const offer: DuplicateLines = { copies, offered: true, partlyCopied: 1 };
 
 export const COPIED_LINE_STATES: GalleryState[] = [
   state("copied-lines-offer", "Offer", offer),
-  state("copied-lines-review", "Preview before hiding", offer, { review: true }),
+  state("copied-lines-review", "Preview before hiding", offer, {
+    press: ["Review", "Next copied line", `Keep: ${SAID[6][1]}`],
+  }),
   state(
     "copied-lines-hidden",
     "Hidden",
-    { copies: [], offered: false, partlyCopied: 1, hidden: [{ run: "duplicate:1", lines: copies.length }] },
+    { copies: [], offered: false, partlyCopied: 1 },
     { hidden: true },
+  ),
+  state(
+    "copied-lines-shown",
+    "Hidden lines shown",
+    { copies: [], offered: false, partlyCopied: 1 },
+    { hidden: true, press: ["Show"] },
   ),
   state("copied-lines-failed", "Couldn't check", new Error("disk I/O error")),
 ];

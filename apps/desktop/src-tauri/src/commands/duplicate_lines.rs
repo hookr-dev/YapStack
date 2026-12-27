@@ -27,15 +27,6 @@ pub struct DuplicateLines {
     pub offered: bool,
     /// How many more lines are partly copied. They are never hidden.
     pub partly_copied: u32,
-    pub hidden: Vec<HiddenRun>,
-}
-
-/// The lines one run hid that are still hidden because of it.
-#[derive(Clone, Debug, PartialEq, Serialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct HiddenRun {
-    pub run: String,
-    pub lines: u32,
 }
 
 struct MicLine {
@@ -88,22 +79,7 @@ fn read(conn: &Connection, session_id: &str) -> rusqlite::Result<DuplicateLines>
         })?
         .collect::<rusqlite::Result<_>>()?;
 
-    let mut found = DuplicateLines {
-        hidden: conn
-            .prepare_cached(
-                "SELECT auto_hidden_by, count(*) FROM segments WHERE session_id = ?1 \
-                 AND deleted_at IS NULL AND hidden = 0 AND keep_visible IS NOT 1 \
-                 AND substr(auto_hidden_by, 1, length(?2)) = ?2 GROUP BY 1 ORDER BY 1",
-            )?
-            .query_map([session_id, REASON], |r| {
-                Ok(HiddenRun {
-                    run: r.get(0)?,
-                    lines: r.get(1)?,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?,
-        ..DuplicateLines::default()
-    };
+    let mut found = DuplicateLines::default();
     if system.is_empty() || mic.is_empty() {
         return Ok(found);
     }
@@ -201,7 +177,7 @@ async fn run<T: Send + 'static>(
         .inspect_err(|e| tracing::warn!("{what} duplicate lines failed: {e}"))
 }
 
-/// The session's lines that came in through the speakers, and those hidden for it.
+/// The session's microphone lines that came in through the speakers.
 #[tauri::command]
 #[specta::specta]
 pub async fn find_duplicate_lines(
@@ -322,14 +298,20 @@ mod tests {
         .unwrap()
     }
 
+    /// The runs with lines still hidden, which the session page reads off its rows.
+    fn runs(db: &DbService) -> Vec<String> {
+        let sql = "SELECT DISTINCT auto_hidden_by FROM segments WHERE auto_hidden_by IS NOT NULL";
+        db.read(|conn| {
+            let mut stmt = conn.prepare(sql)?;
+            let runs = stmt.query_map([], |r| r.get(0))?;
+            runs.collect::<rusqlite::Result<_>>()
+        })
+        .unwrap()
+        .unwrap()
+    }
+
     fn undo(db: &DbService) {
-        let runs: Vec<String> = find(db, "call")
-            .unwrap()
-            .hidden
-            .into_iter()
-            .map(|h| h.run)
-            .collect();
-        show(db, "call", &runs).unwrap();
+        show(db, "call", &runs(db)).unwrap();
     }
 
     fn row(db: &DbService, id: &str) -> serde_json::Value {
@@ -344,7 +326,7 @@ mod tests {
         let before = row(&db, "m0");
         let found = find(&db, "call").unwrap();
         assert_eq!(found.copies, ["m0", "m1", "m2", "m3", "m4", "m5"]);
-        assert!(found.offered && found.hidden.is_empty());
+        assert!(found.offered);
 
         assert_eq!(hide(&db, "call", &found.copies).unwrap(), 6);
         assert_eq!(visible_mic(&db), ["call-own"]);
@@ -353,8 +335,7 @@ mod tests {
         let db = DbService::open(&dir.path().join("yapstack.db")).unwrap();
         let found = find(&db, "call").unwrap();
         assert!(!found.offered && found.copies.is_empty());
-        assert_eq!(found.hidden.len(), 1);
-        assert_eq!(found.hidden[0].lines, 6);
+        assert_eq!(runs(&db).len(), 1);
 
         undo(&db);
         assert_eq!(visible_mic(&db).len(), 7);
@@ -387,7 +368,6 @@ mod tests {
         assert_eq!(hide(&db, "call", &copies).unwrap(), 5);
         // Hidden by the user after the repair as well.
         exec(&db, "UPDATE segments SET hidden = 1 WHERE id = 'm1'");
-        assert_eq!(find(&db, "call").unwrap().hidden[0].lines, 4);
         undo(&db);
         assert_eq!(visible_mic(&db), ["call-own", "m2", "m3", "m4", "m5"]);
     }
@@ -449,7 +429,7 @@ mod tests {
     fn a_second_run_is_undone_on_its_own() {
         let (_dir, db) = library();
         hide(&db, "call", &["m0".into()]).unwrap();
-        let first = find(&db, "call").unwrap().hidden[0].run.clone();
+        let first = runs(&db).remove(0);
         hide(&db, "call", &["m1".into(), "m2".into()]).unwrap();
         show(&db, "call", &[first]).unwrap();
         assert_eq!(visible_mic(&db), ["call-own", "m0", "m3", "m4", "m5"]);
