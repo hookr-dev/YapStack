@@ -1122,3 +1122,39 @@ describe("NoteDetailView audio row — fetch-state presentation", () => {
     expect(container.querySelector(".animate-command-loading")).not.toBeNull();
   });
 });
+
+describe("lines the app hid, where nothing above the transcript mentions them", () => {
+  const hidden = (createdAt: string) => ({
+    ...makeSegment("copy", "a copied line", createdAt),
+    auto_hidden_by: "duplicate:1",
+  });
+
+  it.each([
+    ["live on another device", () => openRemote({}, [hidden(dbTs(-3))])],
+    [
+      "interrupted",
+      () => openRemote({ created_at: dbTs(-9000) }, [hidden(dbTs(-9000))]),
+    ],
+    [
+      "recording here again",
+      () => {
+        openRemote({ recording_device_id: "ME" });
+        useAppStore.setState({
+          activeSessionId: "s-remote",
+          sessions: [makeSession({ recording_device_id: "ME" })],
+          activeSessionSegments: [hidden(dbTs(-3))],
+        });
+      },
+    ],
+  ])("shows them dimmed: %s", async (_name, open) => {
+    open();
+    render(
+      <TooltipProvider>
+        <NoteDetailView />
+      </TooltipProvider>,
+    );
+    expect(await screen.findByText("a copied line")).toBeInTheDocument();
+    expect(screen.getByLabelText("Hidden from AI and exports")).toBeInTheDocument();
+    act(() => useAppStore.setState({ activeSessionId: null, sessions: [] }));
+  });
+});

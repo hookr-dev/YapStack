@@ -25,7 +25,20 @@ pub(crate) fn alike(a: &[&str], b: &[&str]) -> bool {
         && a_len.min(b_len) > 3
         && !digits(&a_text)
         && !digits(&b_text)
+        && !yes_or_no(a[0])
+        && !yes_or_no(b[0])
         && distance(&a_text, &b_text) * 3 < a_len.max(b_len)
+}
+
+/// Whether a word says yes or no. Getting one wrong turns a sentence round, so
+/// they are never taken for a recogniser's mistake.
+pub(crate) fn yes_or_no(word: &str) -> bool {
+    const WORDS: [&str; 25] = [
+        "yes", "yeah", "yea", "yah", "yep", "yup", "aye", "no", "nah", "nay", "nope", "not",
+        "never", "none", "nobody", "nothing", "nowhere", "neither", "nor", "cannot", "without",
+        "dont", "cant", "wont", "didnt",
+    ];
+    WORDS.contains(&word) || word.ends_with("n't")
 }
 
 /// The words without spaces, contractions and spoken forms in full.
@@ -184,6 +197,9 @@ mod tests {
             ("can", "can't"),
             ("should", "shouldn't"),
             ("agree", "disagree"),
+            ("never", "ever"),
+            ("none", "done"),
+            ("don't", "donut"),
             ("workshop no", "workshops"),
             ("15", "sixteen"),
             ("2025", "2026"),

@@ -20,7 +20,7 @@ use std::ops::Range;
 mod alike;
 mod words;
 
-use alike::{alike, MAX_JOINED};
+use alike::{alike, yes_or_no, MAX_JOINED};
 use words::{pieces, Piece};
 
 /// A transcribed line. Times are seconds from the start of the session.
@@ -70,7 +70,8 @@ pub struct Settings {
     pub partial_share: f64,
     /// Most words a copy may have that are likely the user talking over it: with
     /// nothing said on the system audio in their place, or something else at the
-    /// start or end of the line or for more than `max_misheard` words in a row.
+    /// start or end of the line, for more than `max_misheard` words in a row, or
+    /// where either track has a yes or a no.
     pub max_own_words: usize,
     /// Most words in a row, inside a line, that the recogniser may have got
     /// wrong. More are the user's own.
@@ -398,9 +399,16 @@ fn compare_gap(
     }
 
     let mut judge = |left: Range<usize>, instead: Range<usize>| {
+        if left.is_empty() {
+            return;
+        }
         let at_edge = gap.start + left.start == 0 || gap.start + left.end == heard.len();
         let own = left.len() > instead.len()
             || at_edge
+            || words[left.clone()]
+                .iter()
+                .chain(&spoken[instead])
+                .any(|p| yes_or_no(&p.piece.text))
             || weight(&words[left.clone()], settings) > settings.max_misheard;
         if own {
             found.own += left.len();

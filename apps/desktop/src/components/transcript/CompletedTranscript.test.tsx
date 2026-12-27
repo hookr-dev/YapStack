@@ -177,6 +177,20 @@ describe("CompletedTranscript", () => {
     expect(hide).toHaveBeenCalledWith("s1", ["copy-2"], ["copy-1"]);
   });
 
+  it("stays open with the user's choices when hiding fails", async () => {
+    hide.mockRejectedValueOnce("disk I/O error");
+    await open(OFFER);
+    await click("Review");
+    await click("Keep: copy-1");
+    await click("Hide 1 line");
+    expect(screen.getByRole("alert")).toHaveTextContent("Couldn't hide the lines: disk I/O error");
+    expect(line("copy-1")).toHaveTextContent("Will stay");
+    await click("Hide 1 line");
+    expect(hide).toHaveBeenLastCalledWith("s1", ["copy-2"], ["copy-1"]);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText("Will stay")).toBeNull();
+  });
+
   it("can keep every line, and change its mind", async () => {
     await open(OFFER);
     await click("Review");

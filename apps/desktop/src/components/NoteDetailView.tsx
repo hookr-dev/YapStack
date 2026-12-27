@@ -36,7 +36,6 @@ import { SystemAudioOffNotice } from "@/components/SystemAudioOffNotice";
 import { ChatView } from "@/components/ChatView";
 import { CompletedTranscript } from "@/components/transcript/CompletedTranscript";
 import { useCopiedLines } from "@/components/transcript/useCopiedLines";
-import { withoutHiddenByApp } from "@/lib/segment-visibility";
 import { NoteEditor } from "@/components/NoteEditor";
 import { FloatingChatBar } from "@/components/FloatingChatBar";
 import { AIContextProvider } from "@/components/AIContextProvider";
@@ -534,9 +533,6 @@ export function NoteDetailView() {
 
   const segments = isActiveSession ? activeSessionSegments : viewSessionSegments;
 
-  // Read-only and live views leave out what the app hid; a finished recording
-  // says so and can show it (`CompletedTranscript`).
-  const shownSegments = useMemo(() => withoutHiddenByApp(segments), [segments]);
   const copied = useCopiedLines(
     !isActiveSession &&
       session?.status === "completed" &&
@@ -915,7 +911,7 @@ export function NoteDetailView() {
             <div className="flex flex-col h-full min-h-0">
               <ChatView
                 sessionId={selectedSessionId ?? undefined}
-                segments={shownSegments}
+                segments={segments}
                 backfillActive={backfillActive && isActiveSession}
                 backfillBoundarySeconds={
                   isActiveSession ? backfillBoundarySeconds : null
@@ -1053,7 +1049,7 @@ export function NoteDetailView() {
         {segments.length > 0 ? (
           <ChatView
             sessionId={selectedSessionId ?? undefined}
-            segments={shownSegments}
+            segments={segments}
           />
         ) : (
           <div className="flex flex-1 items-center justify-center">
@@ -1128,7 +1124,7 @@ export function NoteDetailView() {
         {segments.length > 0 ? (
           <ChatView
             sessionId={selectedSessionId ?? undefined}
-            segments={shownSegments}
+            segments={segments}
           />
         ) : (
           <div className="flex flex-1 items-center justify-center">
@@ -1163,7 +1159,7 @@ export function NoteDetailView() {
   return (
     <div className="flex flex-1 flex-col min-h-0 pb-16 view-enter">
       <SessionHeader session={session} segments={segments} />
-      <ChatView sessionId={selectedSessionId ?? undefined} segments={shownSegments} />
+      <ChatView sessionId={selectedSessionId ?? undefined} segments={segments} />
     </div>
   );
 }

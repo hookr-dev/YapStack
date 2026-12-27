@@ -118,11 +118,6 @@ const SEGMENT_ACTIONS: ReadonlyArray<{
     run: () => useAppStore.getState().setSegmentsHidden(["seg-1"], true),
   },
   {
-    name: "hideDuplicateLines",
-    toastPrefix: "Couldn't hide the copied lines",
-    run: () => useAppStore.getState().hideDuplicateLines("s1", ["seg-1"], []),
-  },
-  {
     name: "showDuplicateLines",
     toastPrefix: "Couldn't bring the lines back",
     run: () => useAppStore.getState().showDuplicateLines("s1", ["duplicate:x"]),
@@ -161,6 +156,14 @@ describe("segment DB failures are surfaced, not swallowed", () => {
       );
     },
   );
+
+  it("leaves a failed hide of copied lines to the review that asked for it", async () => {
+    await expect(
+      useAppStore.getState().hideDuplicateLines("s1", ["seg-1"], []),
+    ).rejects.toBe(DB_ERROR);
+    expect(logMock.error).toHaveBeenCalledWith(`hideDuplicateLines failed: ${DB_ERROR}`, "db");
+    expect(toastMock.error).not.toHaveBeenCalled();
+  });
 
   it("clears the in-flight edit marker even when the write fails", async () => {
     await useAppStore.getState().editSegmentText("seg-1", "new text");

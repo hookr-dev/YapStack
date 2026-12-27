@@ -905,7 +905,8 @@ interface AppState {
   setSegmentAnchor: (id: string | null) => void;
   deleteSegments: (ids: string[]) => Promise<void>;
   setSegmentsHidden: (ids: string[], hidden: boolean) => Promise<void>;
-  /** Hide the user's copies of lines the speakers played, and leave `keep` for good. */
+  /** Hide the user's copies of lines the speakers played, and leave `keep` for good.
+   *  Rejects on failure: the review shows the error and stays open. */
   hideDuplicateLines: (sessionId: string, ids: string[], keep: string[]) => Promise<void>;
   /** Don't bring up this session's copied lines again. */
   dismissCopiedLines: (sessionId: string) => void;
@@ -3240,7 +3241,8 @@ function createAppStore() {
           if (ids.length > 0) await dbHideDuplicateLines(sessionId, ids);
           await get().refreshViewSessionSegments();
         } catch (e) {
-          reportDbFailure("hideDuplicateLines", "Couldn't hide the copied lines", e);
+          logDbFailure("hideDuplicateLines", e);
+          throw e;
         }
       },
 

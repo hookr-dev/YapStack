@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { CopyReviewContext, type CopyReview } from "@/components/transcript/copyReview";
 import type { CopiedLines } from "@/components/transcript/useCopiedLines";
 import type { DbSegment } from "@/lib/db";
+import { commandErrorMessage } from "@/lib/command-error";
 import { isHiddenByApp, withoutHiddenByApp } from "@/lib/segment-visibility";
 import { useAppStore } from "@/stores/appStore";
 
@@ -61,6 +62,7 @@ export function CompletedTranscript({
   const dismissed = useAppStore((s) => s.settings.dismissedCopiedLines.includes(sessionId));
   const [shownIn, setShownIn] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [hideError, setHideError] = useState<string | null>(null);
 
   const { copies, review, toggleKept } = copied;
   const copyIds = useMemo(() => new Set(copies), [copies]);
@@ -82,13 +84,25 @@ export function CompletedTranscript({
   useEffect(() => {
     if (reviewing || !showHidden) clearSegmentSelection();
   }, [reviewing, showHidden, clearSegmentSelection]);
+  useEffect(() => setHideError(null), [reviewing, sessionId]);
 
-  const run = (action: Promise<void>) => {
+  const hide = async () => {
     setBusy(true);
-    void action.finally(() => {
-      setBusy(false);
+    setHideError(null);
+    try {
+      await hideDuplicateLines(sessionId, toHide, kept);
       copied.endReview();
-    });
+    } catch (e) {
+      setHideError(commandErrorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const bringBack = async () => {
+    setBusy(true);
+    const runs = new Set(hidden.flatMap((s) => s.auto_hidden_by ?? []));
+    await showDuplicateLines(sessionId, [...runs]);
+    setBusy(false);
   };
 
   const kept = copies.filter((id) => review?.kept.has(id));
@@ -121,13 +135,7 @@ export function CompletedTranscript({
             size="xs"
             variant="quiet"
             disabled={busy}
-            onClick={() =>
-              run(
-                showDuplicateLines(sessionId, [
-                  ...new Set(hidden.flatMap((s) => s.auto_hidden_by ?? [])),
-                ]),
-              )
-            }
+            onClick={() => void bringBack()}
           >
             Bring back
           </Button>
@@ -196,12 +204,17 @@ export function CompletedTranscript({
                 variant="outline"
                 className="text-foreground"
                 disabled={busy}
-                onClick={() => run(hideDuplicateLines(sessionId, toHide, kept))}
+                onClick={() => void hide()}
               >
                 {toHide.length > 0 ? `Hide ${lines(toHide.length)}` : "Keep them all"}
               </Button>
             </div>
           </div>
+          {hideError !== null && (
+            <p role="alert" className="text-foreground">
+              Couldn't hide the lines: {hideError}
+            </p>
+          )}
         </div>
       )}
       <CopyReviewContext.Provider value={marks}>

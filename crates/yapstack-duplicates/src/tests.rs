@@ -401,3 +401,54 @@ fn a_line_clearly_before_its_match_stays_in_any_session() {
     let found = call([0.1, 0.07, -0.7, 0.1, 0.2, 0.07]);
     assert_eq!(found, [Copy, Copy, NotCopy, Copy, Copy, Copy]);
 }
+
+/// The system audio may have said the opposite of the user at the same moment.
+#[test]
+fn a_yes_or_no_is_never_misheard() {
+    for (mic, system) in [
+        (
+            "I think we should do that before the release goes out",
+            "I think we should not that before the release goes out",
+        ),
+        (
+            "I think we should not that before the release goes out",
+            "I think we should do that before the release goes out",
+        ),
+        (
+            "well we always yeah ship it after the canary has passed",
+            "well we always just ship it after the canary has passed",
+        ),
+        (
+            "well we always nope ship it after the canary has passed",
+            "well we always just ship it after the canary has passed",
+        ),
+        (
+            "we can ship the new build before the canary has passed",
+            "we can't ship the new build before the canary has passed",
+        ),
+        (
+            "we have never shipped a build before the canary has passed",
+            "we have ever shipped a build before the canary has passed",
+        ),
+        (
+            "I think they don't want a new plan for the next quarter",
+            "I think they donut want a new plan for the next quarter",
+        ),
+        (
+            "the plan is none before the end of this quarter I think",
+            "the plan is done before the end of this quarter I think",
+        ),
+    ] {
+        let found = against(mic, system);
+        assert!(found.share >= 0.85, "{mic}: {found:?}");
+        assert_eq!(found.verdict, Partial, "{mic}");
+    }
+    assert_eq!(
+        against(
+            "I think they don't want a new plan for next quarter",
+            "I think they do not want a new plan for next quarter"
+        )
+        .verdict,
+        Copy
+    );
+}
