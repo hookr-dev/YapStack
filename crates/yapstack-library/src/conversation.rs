@@ -9,15 +9,16 @@
 //! how often the user spoke goes by words.
 
 use chrono::{DateTime, Duration, NaiveDate, TimeZone};
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, Row};
 
 use crate::copied_lines::{find, lines, Line, Skew};
-use crate::stats::{first_day, recordings_since, word_count};
+use crate::stats::{first_day, recordings_since, word_count, FINISHED_RECORDINGS};
 use crate::time::{at, db_time, parse_db};
 use crate::Result;
 
 /// A shorter call, or one with less speech, says little: in the first ten minutes
-/// a share is typically ten points from where it ends up.
+/// a share is typically ten points from where it ends up. The app's copy names
+/// both, and the usual share's days and calls.
 const MIN_SECONDS: f64 = 600.0;
 const MIN_SPEECH_SECONDS: f64 = 300.0;
 /// Desktop lines are never this long. An iPhone recording is one line.
@@ -137,6 +138,14 @@ struct Recorded {
 }
 
 impl Recorded {
+    /// From a row of [`FINISHED_RECORDINGS`].
+    fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Recorded {
+            seconds: row.get(3)?,
+            source: row.get(4)?,
+        })
+    }
+
     /// The recording's length, or where its last line ends.
     fn length(&self, lines: &[Line]) -> f64 {
         self.seconds.unwrap_or_else(|| {
@@ -277,23 +286,16 @@ fn longest(you: &[Run], others: &[Run]) -> Option<Stretch> {
     best
 }
 
-/// A finished recording's stats. Null durations are the parts' when they have one.
+/// A finished recording's stats, or why it has none.
 pub fn conversation(
     conn: &Connection,
     session_id: &str,
 ) -> Result<std::result::Result<Talk, Without>> {
     let recorded = conn
         .query_row(
-            "SELECT COALESCE(NULLIF(s.duration_seconds, 0), (SELECT SUM(p.duration_seconds) \
-             FROM session_audio_parts p WHERE p.session_id = s.id)), s.source FROM sessions s \
-             WHERE s.id = ?1 AND s.session_type = 'transcription' AND s.status = 'completed'",
+            &format!("{FINISHED_RECORDINGS} AND s.id = ?1"),
             [session_id],
-            |r| {
-                Ok(Recorded {
-                    seconds: r.get(0)?,
-                    source: r.get(1)?,
-                })
-            },
+            Recorded::read,
         )
         .optional()?;
     let Some(recorded) = recorded else {
@@ -330,7 +332,7 @@ pub struct Call {
 /// and no others: those of the last four weeks, and older ones until there are
 /// enough for the usual range.
 pub fn calls<Tz: TimeZone>(conn: &Connection, now: &DateTime<Tz>) -> Result<Calls> {
-    recent(conn, now, first_day(now.date_naive()), None)
+    recent(conn, now, Some(first_day(now.date_naive())), None)
 }
 
 /// The user's usual share in their other calls, to set one call against.
@@ -339,14 +341,14 @@ pub fn usual_in_others<Tz: TimeZone>(
     now: &DateTime<Tz>,
     session_id: &str,
 ) -> Result<Usual> {
-    let list_none = now.date_naive() + Duration::days(1);
-    Ok(recent(conn, now, list_none, Some(session_id))?.usual)
+    Ok(recent(conn, now, None, Some(session_id))?.usual)
 }
 
+/// The usual share, and the calls from `listed_from` on: none without a date.
 fn recent<Tz: TimeZone>(
     conn: &Connection,
     now: &DateTime<Tz>,
-    listed_from: NaiveDate,
+    listed_from: Option<NaiveDate>,
     except: Option<&str>,
 ) -> Result<Calls> {
     let tz = now.timezone();
@@ -356,10 +358,7 @@ fn recent<Tz: TimeZone>(
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, String>(2)?,
-            Recorded {
-                seconds: r.get(3)?,
-                source: r.get(4)?,
-            },
+            Recorded::read(r)?,
         ))
     })?;
 
@@ -375,7 +374,7 @@ fn recent<Tz: TimeZone>(
         else {
             continue;
         };
-        let listed = date >= listed_from;
+        let listed = listed_from.is_some_and(|from| date >= from);
         if !listed && shares.len() >= USUAL_CALLS {
             break;
         }

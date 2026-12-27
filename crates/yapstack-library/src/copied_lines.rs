@@ -23,29 +23,33 @@ pub(crate) struct Line {
     pub visible: bool,
 }
 
-/// The session's lines in time order.
-pub(crate) fn lines(conn: &Connection, session_id: &str) -> rusqlite::Result<Vec<Line>> {
-    conn.prepare_cached(&format!(
+fn lines_sql() -> String {
+    format!(
         "SELECT id, source, COALESCE(original_text, text), audio_offset_seconds, \
          chunk_duration_seconds, edited_at IS NOT NULL, keep_visible IS 1, \
          auto_hidden_by IS NOT NULL, {VISIBLE_SEGMENT} \
          FROM segments WHERE session_id = ?1 AND deleted_at IS NULL AND hidden = 0 \
          ORDER BY audio_offset_seconds, id"
-    ))?
-    .query_map([session_id], |r| {
-        Ok(Line {
-            id: r.get(0)?,
-            mic: r.get_ref(1)?.as_str()? == "Mic",
-            text: r.get(2)?,
-            start: r.get(3)?,
-            seconds: r.get(4)?,
-            edited: r.get(5)?,
-            kept: r.get(6)?,
-            marked: r.get(7)?,
-            visible: r.get(8)?,
-        })
-    })?
-    .collect()
+    )
+}
+
+/// The session's lines in time order.
+pub(crate) fn lines(conn: &Connection, session_id: &str) -> rusqlite::Result<Vec<Line>> {
+    conn.prepare_cached(&lines_sql())?
+        .query_map([session_id], |r| {
+            Ok(Line {
+                id: r.get(0)?,
+                mic: r.get_ref(1)?.as_str()? == "Mic",
+                text: r.get(2)?,
+                start: r.get(3)?,
+                seconds: r.get(4)?,
+                edited: r.get(5)?,
+                kept: r.get(6)?,
+                marked: r.get(7)?,
+                visible: r.get(8)?,
+            })
+        })?
+        .collect()
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -156,4 +160,18 @@ fn skews(shown: &[LineMatch], settings: &Settings) -> bool {
     let words: f64 = copied().map(|m| m.words * m.share).sum();
     let all: f64 = shown.iter().map(|m| m.words).sum();
     copied().count() >= settings.offer_copies && words >= settings.offer_share * all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixture::Fixture;
+    use crate::sql::{assert_no_full_scan, Sql};
+
+    #[test]
+    fn reading_a_session_uses_the_index() {
+        let fx = Fixture::new();
+        let plan = Sql::new(&lines_sql()).with("s".to_owned()).plan(fx.conn());
+        assert_no_full_scan(&plan);
+    }
 }

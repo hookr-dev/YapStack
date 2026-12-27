@@ -171,10 +171,7 @@ pub fn stats<Tz: TimeZone>(conn: &Connection, now: &DateTime<Tz>) -> Result<Stat
             "SELECT EXISTS (SELECT 1 FROM dictation_history \
              WHERE trim(input_text, char(9, 10, 13, 32)) <> '')",
         )?,
-        has_recordings: exists(
-            "SELECT EXISTS (SELECT 1 FROM sessions \
-             WHERE session_type = 'transcription' AND status = 'completed')",
-        )?,
+        has_recordings: exists(&format!("SELECT EXISTS ({FINISHED_RECORDINGS})"))?,
         this_week: period(monday, &days, &recordings),
         four_weeks: period(first, &days, &recordings),
         pace: pace(conn)?,
@@ -203,19 +200,22 @@ fn dictations_since(since: &str) -> Sql {
     sql
 }
 
+/// Id, title, start, length in seconds and source of every finished recording.
+/// Ends in a `WHERE` that takes more conditions.
+///
 /// A session's duration already adds up its parts when it was resumed. The
 /// parts stand in where none was saved, as when another device marked a
 /// stranded session complete.
+pub(crate) const FINISHED_RECORDINGS: &str =
+    "SELECT s.id, s.title, s.created_at, COALESCE(NULLIF(s.duration_seconds, 0), \
+     (SELECT SUM(p.duration_seconds) FROM session_audio_parts p WHERE p.session_id = s.id)), \
+     s.source FROM sessions s \
+     WHERE s.session_type = 'transcription' AND s.status = 'completed'";
+
 pub(crate) fn recordings_since(since: &str) -> Sql {
-    let mut sql = Sql::new(
-        "SELECT s.id, s.title, s.created_at, COALESCE(NULLIF(s.duration_seconds, 0), \
-         (SELECT SUM(p.duration_seconds) FROM session_audio_parts p WHERE p.session_id = s.id)), \
-         s.source FROM sessions s",
-    );
-    sql.bind(" WHERE s.created_at >= ?", since.to_owned()).push(
-        " AND s.session_type = 'transcription' AND s.status = 'completed' \
-         ORDER BY s.created_at DESC, s.id DESC",
-    );
+    let mut sql = Sql::new(FINISHED_RECORDINGS);
+    sql.bind(" AND s.created_at >= ?", since.to_owned())
+        .push(" ORDER BY s.created_at DESC, s.id DESC");
     sql
 }
 

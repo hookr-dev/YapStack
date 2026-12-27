@@ -1,6 +1,6 @@
 use super::*;
+use crate::copied_lines::copied_lines;
 use crate::fixture::Fixture;
-use crate::sql::assert_no_full_scan;
 use chrono::Utc;
 use rusqlite::params;
 
@@ -238,21 +238,29 @@ fn call(fx: &Fixture, id: &str, day: &str) {
     speak(fx, id, "Mic", 600.0, 200.0);
 }
 
+/// Six of the others' lines in [`call`], heard again through the speakers.
+fn hear_copies(fx: &Fixture) {
+    for n in 0..6 {
+        let at = n * 10;
+        line(fx, "call", "Mic", at as f64 + 0.2, 10.0, &say(at, 8));
+    }
+}
+
+/// The others' `n`th line in [`call`], half heard again among the user's own words.
+fn hear_half(fx: &Fixture, n: usize) {
+    let at = n * 10;
+    let heard = say(at, 8);
+    let half: Vec<&str> = heard.split(' ').take(4).collect();
+    let text = format!("{} {}", half.join(" "), say(500 + n, 4));
+    line(fx, "call", "Mic", at as f64 + 0.2, 10.0, &text);
+}
+
 #[test]
 fn copied_lines_leave_no_share_until_they_are_dealt_with() {
     let fx = Fixture::new();
     call(&fx, "call", "2026-12-01");
-    // Six lines the speakers played, heard again a little later.
-    for n in 0..6 {
-        let at = f64::from(n) * 10.0;
-        let text = say(at as usize, 8);
-        line(&fx, "call", "Mic", at + 0.2, 10.0, &text);
-    }
-    assert!(
-        crate::copied_lines::copied_lines(fx.conn(), "call")
-            .unwrap()
-            .offered
-    );
+    hear_copies(&fx);
+    assert!(copied_lines(fx.conn(), "call").unwrap().offered);
     assert_eq!(read(&fx, "call"), Err(Without::CopiedLines));
 
     // Hidden, they don't count.
@@ -268,17 +276,11 @@ fn copied_lines_leave_no_share_until_they_are_dealt_with() {
 fn partly_copied_lines_leave_no_share_when_they_are_many() {
     let fx = Fixture::new();
     call(&fx, "call", "2026-12-01");
-    let half = |n: usize| {
-        let at = n as f64 * 10.0;
-        let copied: Vec<String> = say(n * 10, 8).split(' ').map(String::from).collect();
-        let text = format!("{} {}", copied[..4].join(" "), say(500 + n, 4));
-        line(&fx, "call", "Mic", at + 0.2, 10.0, &text);
-    };
     // 4 lines aren't enough of them.
-    (0..4).for_each(half);
+    (0..4).for_each(|n| hear_half(&fx, n));
     assert!(read(&fx, "call").is_ok());
-    (4..8).for_each(half);
-    let found = crate::copied_lines::copied_lines(fx.conn(), "call").unwrap();
+    (4..8).for_each(|n| hear_half(&fx, n));
+    let found = copied_lines(fx.conn(), "call").unwrap();
     assert_eq!((found.offered, found.partly_copied), (false, 8));
     assert_eq!(read(&fx, "call"), Err(Without::CopiesWithoutShare));
     // Nothing to do about it, so the list doesn't name it.
@@ -289,15 +291,9 @@ fn partly_copied_lines_leave_no_share_when_they_are_many() {
 fn hiding_the_copies_is_only_offered_as_the_way_when_it_is_enough() {
     let fx = Fixture::new();
     call(&fx, "call", "2026-12-01");
-    let heard = |n: usize, words: &str| {
-        line(&fx, "call", "Mic", n as f64 * 10.0 + 0.2, 10.0, words);
-    };
-    (0..6).for_each(|n| heard(n, &say(n * 10, 8)));
+    hear_copies(&fx);
     assert_eq!(read(&fx, "call"), Err(Without::CopiedLines));
-    for n in 10..18 {
-        let copied: Vec<String> = say(n * 10, 8).split(' ').map(String::from).collect();
-        heard(n, &format!("{} {}", copied[..4].join(" "), say(500 + n, 4)));
-    }
+    (10..18).for_each(|n| hear_half(&fx, n));
     assert_eq!(read(&fx, "call"), Err(Without::CopiesWithoutShare));
 }
 
@@ -306,10 +302,7 @@ fn hiding_isnt_offered_as_the_way_when_nothing_of_the_users_is_left() {
     let fx = Fixture::new();
     fx.recorded("call", "call", "2026-12-01 09:00:00", 1200.0);
     speak(&fx, "call", "System", 0.0, 400.0);
-    for n in 0..6 {
-        let at = f64::from(n) * 10.0;
-        line(&fx, "call", "Mic", at + 0.2, 10.0, &say(at as usize, 8));
-    }
+    hear_copies(&fx);
     assert_eq!(read(&fx, "call"), Err(Without::CopiesWithoutShare));
     assert!(calls(fx.conn(), &now()).unwrap().calls.is_empty());
     fx.exec("UPDATE segments SET auto_hidden_by = 'duplicate:1' WHERE source = 'Mic'");
@@ -394,10 +387,7 @@ fn calls_lists_four_weeks_and_the_usual_goes_further_back() {
 fn a_call_with_copied_lines_is_listed_without_a_share() {
     let fx = Fixture::new();
     call(&fx, "call", "2026-12-01");
-    for n in 0..6 {
-        let at = f64::from(n) * 10.0;
-        line(&fx, "call", "Mic", at + 0.2, 10.0, &say(at as usize, 8));
-    }
+    hear_copies(&fx);
     let found = calls(fx.conn(), &now()).unwrap();
     assert_eq!((found.calls.len(), found.calls[0].share), (1, None));
     assert_eq!(
@@ -416,92 +406,4 @@ fn the_usual_covers_the_newest_twenty() {
         call(&fx, &format!("c{n:02}"), &format!("2026-10-{:02}", n + 1));
     }
     assert_eq!(calls(fx.conn(), &now()).unwrap().usual.calls, 20);
-}
-
-/// `cargo test --release -p yapstack-library -- --ignored --nocapture calls_timing`
-#[test]
-#[ignore]
-fn calls_timing() {
-    let mut seed = 1u64;
-    let mut random = |below: u64| {
-        seed = seed
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        (seed >> 33) % below
-    };
-    // 1,000 sessions of 250 lines, over a year and then all in four weeks.
-    for minutes_apart in [525, 38] {
-        let fx = Fixture::new();
-        let tx = fx.conn().unchecked_transaction().unwrap();
-        for s in 0..1_000 {
-            let id = format!("s{s:04}");
-            tx.execute(
-                "INSERT INTO sessions (id, title, created_at, status, session_type, \
-                 duration_seconds) VALUES (?1, 'Call', datetime('now', ?2), 'completed', \
-                 'transcription', 1500)",
-                params![id, format!("-{} minutes", s * minutes_apart)],
-            )
-            .unwrap();
-            for l in 0..250 {
-                // Everyday words repeat across both sides, as they do in a call.
-                let text: Vec<String> = (0..15).map(|_| format!("w{}", random(400))).collect();
-                tx.execute(
-                    "INSERT INTO segments (id, session_id, source, text, audio_offset_seconds, \
-                     chunk_duration_seconds) VALUES (?1, ?2, ?3, ?4, ?5, 5.5)",
-                    params![
-                        format!("{id}-{l}"),
-                        id,
-                        if random(4) == 0 { "Mic" } else { "System" },
-                        text.join(" "),
-                        l as f64 * 6.0
-                    ],
-                )
-                .unwrap();
-            }
-        }
-        tx.commit().unwrap();
-        let time = |what: &str, f: &dyn Fn()| {
-            let mut took: Vec<_> = (0..11)
-                .map(|_| {
-                    let start = std::time::Instant::now();
-                    f();
-                    start.elapsed()
-                })
-                .collect();
-            let first = took[0];
-            took.sort();
-            println!(
-                "{what}: first {first:?}, median {:?}, slowest {:?}",
-                took[5], took[10]
-            );
-        };
-        let found = calls(fx.conn(), &Utc::now()).unwrap();
-        println!(
-            "{} calls listed, usual of {}",
-            found.calls.len(),
-            found.usual.calls
-        );
-        time("calls", &|| drop(calls(fx.conn(), &Utc::now()).unwrap()));
-        time("usual in others", &|| {
-            usual_in_others(fx.conn(), &Utc::now(), "s0003").unwrap();
-        });
-        time("one session", &|| {
-            drop(conversation(fx.conn(), "s0003").unwrap())
-        });
-        time("its lines alone", &|| {
-            drop(lines(fx.conn(), "s0003").unwrap())
-        });
-    }
-}
-
-#[test]
-fn reading_a_session_uses_the_index() {
-    let fx = Fixture::new();
-    let plan = crate::sql::Sql::new(
-        "SELECT id FROM segments WHERE session_id = ? AND deleted_at IS NULL AND hidden = 0 \
-         ORDER BY audio_offset_seconds, id",
-    )
-    .with("s".to_owned())
-    .plan(fx.conn());
-    assert_no_full_scan(&plan);
 }
