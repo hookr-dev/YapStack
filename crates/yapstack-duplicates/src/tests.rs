@@ -104,7 +104,8 @@ fn a_short_line_far_from_the_copies_around_it_stays() {
         line(30.0, 0.6, "Okay."),
         line(60.0, 4.0, LONG),
     ];
-    assert_eq!(verdicts(&system, &system), [Copy, NotCopy, Copy]);
+    let mic = system.map(|l| line(l.start + 0.1, l.duration, l.text));
+    assert_eq!(verdicts(&mic, &system), [Copy, NotCopy, Copy]);
 }
 
 #[test]
@@ -391,8 +392,8 @@ fn the_users_voice_coming_back_is_not_a_copy() {
     assert_eq!(call([-0.2, -0.8, -0.4, 0.1, -0.6, -0.3]), [NotCopy; 6]);
 }
 
-/// It can come back within a few hundredths of a second, with word times
-/// further out than that.
+/// It can come back within a few hundredths of a second, and line starts are a
+/// little out as well.
 #[test]
 fn a_voice_that_comes_back_almost_at_once_is_not_a_copy() {
     for delay in [0.01, 0.02, 0.035] {
@@ -401,11 +402,32 @@ fn a_voice_that_comes_back_almost_at_once_is_not_a_copy() {
     assert_eq!(call([-0.02, 0.09, -0.12, 0.04, -0.03, -0.06]), [NotCopy; 6]);
 }
 
-/// Speakers close to the microphone add next to nothing.
+/// The returned lines are shorter here, so words guessed from the length of a line
+/// seem to come after the call's. Where the lines start shows otherwise.
 #[test]
-fn a_copy_heard_almost_at_once_is_found() {
-    assert_eq!(call([0.01; 6]), [Copy; 6]);
-    assert_eq!(call([0.02, -0.09, 0.12, -0.04, 0.03, 0.06]), [Copy; 6]);
+fn a_returned_voice_is_judged_by_where_lines_start() {
+    let at = |i: usize| i as f64 * 6.0 + 2.0;
+    let mic: Vec<Line> = (0..6).map(|i| line(at(i), 4.0, CALL[i])).collect();
+    let system: Vec<Line> = (0..6).map(|i| line(at(i) - 0.02, 3.8, CALL[i])).collect();
+    assert_eq!(verdicts(&mic, &system), [NotCopy; 6]);
+}
+
+/// Copies this early look the same as a returned voice, so they are left visible.
+#[test]
+fn copies_heard_almost_at_once_are_left_visible() {
+    assert_eq!(call([0.01; 6]), [NotCopy; 6]);
+    assert_eq!(call([0.02, -0.09, 0.12, -0.04, 0.03, 0.02]), [NotCopy; 6]);
+    assert_eq!(call([0.05; 6]), [Copy; 6]);
+}
+
+/// Every microphone line begins partway through one of the system's.
+#[test]
+fn a_session_without_line_starts_to_compare_has_no_copies() {
+    let at = |i: usize| i as f64 * 6.0 + 2.0;
+    let mic: Vec<Line> = (0..6).map(|i| line(at(i) + 0.5, 3.6, CALL[i])).collect();
+    let whole: Vec<String> = CALL.iter().map(|text| format!("well {text}")).collect();
+    let system: Vec<Line> = (0..6).map(|i| line(at(i), 4.0, &whole[i])).collect();
+    assert_eq!(verdicts(&mic, &system), [NotCopy; 6]);
 }
 
 /// Recognisers place the same speech a little differently, so single lines of a

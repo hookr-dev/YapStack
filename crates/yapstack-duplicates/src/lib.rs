@@ -12,8 +12,9 @@
 //! time, not the words, is what tells the two apart.
 //!
 //! The opposite happens too: a call can send the user's voice back, and then the
-//! microphone has the original. Recognisers place words too loosely to tell that
-//! from one line, so it is judged by the typical delay of the whole session.
+//! microphone has the original. Times are too loose to tell that from one line, so
+//! the typical delay of the whole session decides. It is taken from where lines
+//! start, because the times of the words inside them are estimates.
 
 use std::ops::Range;
 
@@ -76,11 +77,13 @@ pub struct Settings {
     /// Most words in a row, inside a line, that the recogniser may have got
     /// wrong. More are the user's own.
     pub max_misheard: f64,
-    /// Least typical delay, in seconds, of the microphone's clear matches behind
-    /// the system audio. Below it the session has no copies: speakers can only
-    /// be heard after they play, so the call may have sent the user's voice back.
+    /// Least typical delay, in seconds, of the session's copies behind the system
+    /// audio, going by the starts of lines that begin with the same word. Below it,
+    /// or with no such lines, the session has no copies: the call may have sent the
+    /// user's voice back.
     pub min_session_delay: f64,
-    /// The same for one line, in a session that has copies.
+    /// Least typical delay, in seconds, of one line's words, in a session that has
+    /// copies.
     pub min_line_delay: f64,
     /// Furthest, in seconds, a short line may be from the copies around it.
     pub run_gap: f64,
@@ -105,7 +108,7 @@ impl Default for Settings {
             partial_share: 0.3,
             max_own_words: 0,
             max_misheard: 1.0,
-            min_session_delay: 0.0,
+            min_session_delay: 0.03,
             min_line_delay: -0.5,
             run_gap: 10.0,
             max_line_seconds: 60.0,
@@ -130,6 +133,8 @@ impl Settings {
 struct TimedPiece {
     piece: Piece,
     at: f64,
+    /// When the line starts, on its first piece.
+    line_start: Option<f64>,
 }
 
 /// The line's pieces, each at the time it would be said if they were even.
@@ -142,6 +147,7 @@ fn timed(line: &Line) -> Vec<TimedPiece> {
         .map(|(i, piece)| TimedPiece {
             piece,
             at: line.start + (i as f64 + 0.5) * step,
+            line_start: (i == 0).then_some(line.start),
         })
         .collect()
 }
@@ -161,6 +167,7 @@ pub fn match_lines(mic: &[Line], system: &[Line], settings: &Settings) -> Vec<Li
     let mut results = Vec::with_capacity(mic.len());
     let mut whole_short = vec![false; mic.len()];
     let mut delays = Vec::with_capacity(mic.len());
+    let mut start_delays = Vec::new();
     for (line, whole) in mic.iter().zip(&mut whole_short) {
         let heard = timed(line);
         let words = weight(&heard, settings);
@@ -183,6 +190,9 @@ pub fn match_lines(mic: &[Line], system: &[Line], settings: &Settings) -> Vec<Li
         } else {
             Verdict::Partial
         };
+        if verdict == Verdict::Copy {
+            start_delays.extend(found.start_delay);
+        }
         results.push(LineMatch {
             verdict,
             share,
@@ -192,9 +202,8 @@ pub fn match_lines(mic: &[Line], system: &[Line], settings: &Settings) -> Vec<Li
     }
 
     let copy = |m: &LineMatch| m.verdict == Verdict::Copy;
-    let clear = results.iter().zip(&delays).filter(|(m, _)| copy(m));
-    let session_delay = median(clear.map(|(_, delay)| *delay).collect());
-    if session_delay.is_some_and(|delay| delay < settings.min_session_delay) {
+    let behind = median(start_delays).is_some_and(|delay| delay >= settings.min_session_delay);
+    if results.iter().any(copy) && !behind {
         for result in &mut results {
             result.verdict = Verdict::NotCopy;
         }
@@ -285,6 +294,9 @@ struct Alignment {
     own: usize,
     /// How long after the system audio the matched words typically are.
     delay: f64,
+    /// How long after a line of the system audio this one starts, if their first
+    /// words match.
+    start_delay: Option<f64>,
 }
 
 /// The longest common subsequence of `heard` and `spoken`, pairing only words
@@ -328,6 +340,9 @@ fn align(
         let here = best[i * width + j];
         if pairs(i, j) && here == best[(i + 1) * width + j + 1] + 1 {
             delays.push(heard[i].at - spoken[j].at);
+            if let (Some(mic), Some(system)) = (heard[i].line_start, spoken[j].line_start) {
+                found.start_delay = Some(mic - system);
+            }
             gaps.push((gap_i..i, gap_j..j));
             (i, j) = (i + 1, j + 1);
             (gap_i, gap_j) = (i, j);
