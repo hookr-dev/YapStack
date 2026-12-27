@@ -8672,6 +8672,7 @@ dependencies = [
  "cpal",
  "hound",
  "mp3lame-encoder",
+ "realfft",
  "serde",
  "serde_json",
  "tempfile",

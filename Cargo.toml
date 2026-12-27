@@ -57,6 +57,7 @@ sha2 = "0.11"
 futures-util = "0.3"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 rubato = "0.16"
+realfft = "3.5"
 mp3lame-encoder = "0.2"
 # --- sync backend (yapstack-server / -entitlements) ---
 axum = "0.8"

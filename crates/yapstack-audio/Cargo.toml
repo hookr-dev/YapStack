@@ -14,6 +14,7 @@ tracing = { workspace = true }
 hound = { workspace = true }
 tempfile = { workspace = true }
 mp3lame-encoder = { workspace = true }
+realfft = { workspace = true }
 
 # CoreAudio FFI for default-device-change property listeners. Used by the
 # system::device_watcher module to receive push notifications when the user

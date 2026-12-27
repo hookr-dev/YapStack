@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use serde::Serialize;
 
+use crate::capture_times::{CaptureTimeLog, CaptureTimes};
+
 /// How long a stream may go without audio before the missing time counts as
 /// silence. A healthy loopback stream delivers every 10 ms or so.
 const SILENCE_GAP: Duration = Duration::from_millis(100);
@@ -42,6 +44,7 @@ pub struct AudioRingBuffer {
     silence_fill: OnceLock<SilenceFill>,
     stream_restarts: AtomicUsize,
     stream_start: AtomicUsize,
+    capture_times: CaptureTimeLog,
 }
 
 /// Manual `Debug` impl that prints buffer metadata only — never the sample
@@ -105,6 +108,7 @@ impl AudioRingBuffer {
             silence_fill: OnceLock::new(),
             stream_restarts: AtomicUsize::new(0),
             stream_start: AtomicUsize::new(0),
+            capture_times: CaptureTimeLog::new(capacity, sample_rate, channels),
         }
     }
 
@@ -132,13 +136,14 @@ impl AudioRingBuffer {
 
     // --- Producer API (audio callback thread, zero-alloc, non-blocking) ---
 
-    /// Writes f32 samples into the ring buffer.
+    /// Writes f32 samples into the ring buffer and returns the position of the
+    /// first one.
     ///
     /// This is safe to call from a real-time audio callback: it performs no
     /// allocation, no locking, and no system calls.
-    pub fn write(&self, data: &[f32]) {
+    pub fn write(&self, data: &[f32]) -> usize {
         if data.is_empty() {
-            return;
+            return self.write_pos.load(Ordering::Relaxed);
         }
 
         let original_len = data.len();
@@ -182,7 +187,7 @@ impl AudioRingBuffer {
                 Ordering::AcqRel,
                 Ordering::Acquire,
             ) {
-                Ok(_) => return,
+                Ok(_) => return pos,
                 // A reader claimed these positions as silence. Give them back
                 // and write after them.
                 Err(head) => {
@@ -230,34 +235,40 @@ impl AudioRingBuffer {
         }
     }
 
-    /// Writes i16 samples, converting to f32 via a stack scratch buffer.
+    /// [`Self::write`] for i16 samples, converting to f32 via a stack scratch buffer.
     ///
     /// Uses a 512-sample scratch buffer (2KB on stack) to avoid heap allocation.
-    pub fn write_i16(&self, data: &[i16]) {
+    pub fn write_i16(&self, data: &[i16]) -> usize {
         const SCRATCH_SIZE: usize = 512;
         let mut scratch = [0.0f32; SCRATCH_SIZE];
+        let mut first = None;
 
         for chunk in data.chunks(SCRATCH_SIZE) {
             for (i, &sample) in chunk.iter().enumerate() {
                 scratch[i] = sample as f32 / i16::MAX as f32;
             }
-            self.write(&scratch[..chunk.len()]);
+            let pos = self.write(&scratch[..chunk.len()]);
+            first.get_or_insert(pos);
         }
+        first.unwrap_or_else(|| self.write(&[]))
     }
 
-    /// Writes u16 samples, converting to f32 via a stack scratch buffer.
+    /// [`Self::write`] for u16 samples, converting to f32 via a stack scratch buffer.
     ///
     /// Uses a 512-sample scratch buffer (2KB on stack) to avoid heap allocation.
-    pub fn write_u16(&self, data: &[u16]) {
+    pub fn write_u16(&self, data: &[u16]) -> usize {
         const SCRATCH_SIZE: usize = 512;
         let mut scratch = [0.0f32; SCRATCH_SIZE];
+        let mut first = None;
 
         for chunk in data.chunks(SCRATCH_SIZE) {
             for (i, &sample) in chunk.iter().enumerate() {
                 scratch[i] = (sample as f32 / u16::MAX as f32) * 2.0 - 1.0;
             }
-            self.write(&scratch[..chunk.len()]);
+            let pos = self.write(&scratch[..chunk.len()]);
+            first.get_or_insert(pos);
         }
+        first.unwrap_or_else(|| self.write(&[]))
     }
 
     fn zero(&self, from: usize, to: usize) {
@@ -366,7 +377,21 @@ impl AudioRingBuffer {
         (count, self.stream_start.load(Ordering::Relaxed))
     }
 
+    /// Where the callback records when its audio was captured.
+    pub(crate) fn capture_time_log(&self) -> &CaptureTimeLog {
+        &self.capture_times
+    }
+
     // --- Consumer API (app thread, may allocate) ---
+
+    /// When the audio in this buffer was captured, for
+    /// [`crate::capture_times::matching_stretch`].
+    pub fn capture_times(&self) -> CaptureTimes {
+        self.capture_times.snapshot(|| {
+            let head = self.head();
+            head.saturating_sub(self.capacity)..head
+        })
+    }
 
     /// Returns the last `duration_seconds` of audio in chronological order.
     pub fn snapshot(&self, duration_seconds: f32) -> Vec<f32> {

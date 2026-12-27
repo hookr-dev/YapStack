@@ -145,9 +145,10 @@ impl AudioRingBuffer {
     pub fn info(&self) -> RingBufferInfo;
 
     // Producer API (zero-alloc, non-blocking — safe for audio callbacks)
-    pub fn write(&self, data: &[f32]);
-    pub fn write_i16(&self, data: &[i16]);   // converts via stack scratch buffer
-    pub fn write_u16(&self, data: &[u16]);   // converts via stack scratch buffer
+    // Each returns the position of the first sample written.
+    pub fn write(&self, data: &[f32]) -> usize;
+    pub fn write_i16(&self, data: &[i16]) -> usize;   // converts via stack scratch buffer
+    pub fn write_u16(&self, data: &[u16]) -> usize;   // converts via stack scratch buffer
 
     // Consumer API (allocates Vec<f32>)
     pub fn snapshot(&self, duration_seconds: f32) -> Vec<f32>;
@@ -155,6 +156,9 @@ impl AudioRingBuffer {
     pub fn snapshot_all(&self) -> Vec<f32>;
     pub fn snapshot_since(&self, since_pos: usize) -> Vec<f32>;  // clamped to capacity
     pub fn snapshot_range(&self, from_pos: usize, until_pos: usize) -> AudioRangeSnapshot;  // bounded, reports overrun
+
+    // When the held audio was captured, for matching_stretch()
+    pub fn capture_times(&self) -> CaptureTimes;
 
     // Energy (zero-allocation RMS computation directly on ring buffer)
     pub fn rms_energy_since(&self, since_pos: usize, max_samples: usize) -> Option<f32>;
@@ -178,6 +182,42 @@ pub struct AudioRangeSnapshot {
     pub start_pos: usize,
     pub end_pos: usize,
     pub overrun: bool,
+}
+```
+
+### Capture times (`capture_times.rs`)
+
+```rust
+pub struct CaptureTimes { /* owned copy of one buffer's position → capture time map */ }
+
+pub struct MatchedStretch {
+    pub range: Range<usize>,     // interleaved positions, on whole frames
+    pub uncertainty: Duration,   // timestamp jitter; excludes delays the device doesn't report
+}
+
+pub enum NoMatch {
+    NoTimes,      // not captured (yet), no longer held, or implausible timestamps
+    Interrupted,  // the stretch crosses a gap, restart or clock jump
+}
+
+/// What `to` captured while `from` captured `range`. Pure.
+pub fn matching_stretch(from: &CaptureTimes, range: Range<usize>, to: &CaptureTimes)
+    -> Result<MatchedStretch, NoMatch>;
+```
+
+### Echo estimate (`echo_estimate.rs`)
+
+```rust
+/// Mono samples of the same stretch of time. Offline: allocates and runs FFTs.
+pub fn check_for_echo(mic: &[f32], mic_rate: u32, system: &[f32]) -> EchoCheck;
+
+pub enum EchoCheck { NotEnoughSystemAudio, NoEcho, Echo(Echo) }
+
+pub struct Echo {
+    pub delay_seconds: f32,  // searched from -0.2 to +0.5
+    pub mic_share: f32,      // part of the mic's power that is system audio, 0..1
+    pub leak_gain: f32,      // system audio's power in the mic over its own
+    pub clarity: f32,        // how far the delay stands out from the others
 }
 ```
 
