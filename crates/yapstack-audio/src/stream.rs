@@ -3,8 +3,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cpal::traits::DeviceTrait;
-use cpal::{SampleFormat, StreamConfig, SupportedStreamConfig};
-use tracing::error;
+use cpal::{ErrorKind, SampleFormat, StreamConfig, SupportedStreamConfig};
+use tracing::{error, warn};
 
 use crate::error::AudioError;
 use crate::ring_buffer::AudioRingBuffer;
@@ -53,8 +53,41 @@ fn capture_age(info: &cpal::InputCallbackInfo) -> Option<Duration> {
     let timestamp = info.timestamp();
     timestamp
         .callback
-        .duration_since(&timestamp.capture)
+        .checked_duration_since(timestamp.capture)
         .filter(|age| *age < Duration::from_secs(1))
+}
+
+/// Whether the stream stopped or must be rebuilt. The rest are notices about a
+/// stream that is still delivering audio.
+fn ends_stream(kind: ErrorKind) -> bool {
+    !matches!(
+        kind,
+        ErrorKind::Xrun | ErrorKind::RealtimeDenied | ErrorKind::DeviceChanged
+    )
+}
+
+/// cpal's error callback. Setting `stream_error` restarts the stream, so only
+/// errors that end it do. Overruns are logged on the 1st, 2nd, 4th, 8th... one:
+/// they come in bursts, on the audio thread, while the machine is overloaded.
+fn stream_error_handler(
+    label: &'static str,
+    stream_error: &Arc<AtomicBool>,
+) -> impl FnMut(cpal::Error) + Send + 'static {
+    let stream_error = Arc::clone(stream_error);
+    let mut overruns = 0u64;
+    move |err| {
+        if ends_stream(err.kind()) {
+            error!("{} stream error: {}", label, err);
+            stream_error.store(true, Ordering::Release);
+        } else if err.kind() == ErrorKind::Xrun {
+            overruns += 1;
+            if overruns.is_power_of_two() {
+                warn!("{} stream lost some audio ({} so far)", label, overruns);
+            }
+        } else {
+            warn!("{} stream notice: {}", label, err);
+        }
+    }
 }
 
 /// Builds a cpal input stream for any device + sample format combination,
@@ -62,7 +95,7 @@ fn capture_age(info: &cpal::InputCallbackInfo) -> Option<Duration> {
 pub(crate) fn build_capture_stream(
     device: &cpal::Device,
     supported: &SupportedStreamConfig,
-    stream_config: &StreamConfig,
+    stream_config: StreamConfig,
     buffer: &Arc<AudioRingBuffer>,
     error_label: &'static str,
     stream_error: &Arc<AtomicBool>,
@@ -70,55 +103,80 @@ pub(crate) fn build_capture_stream(
     let stream = match supported.sample_format() {
         SampleFormat::F32 => {
             let buf = Arc::clone(buffer);
-            let err_flag = Arc::clone(stream_error);
             device.build_input_stream(
                 stream_config,
                 move |data: &[f32], info: &cpal::InputCallbackInfo| {
                     buf.begin_delivery(data.len(), capture_age(info));
                     buf.write(data);
                 },
-                move |err| {
-                    error!("{} stream error: {}", error_label, err);
-                    err_flag.store(true, Ordering::Release);
-                },
+                stream_error_handler(error_label, stream_error),
                 None,
-            )?
+            )
         }
         SampleFormat::I16 => {
             let buf = Arc::clone(buffer);
-            let err_flag = Arc::clone(stream_error);
             device.build_input_stream(
                 stream_config,
                 move |data: &[i16], info: &cpal::InputCallbackInfo| {
                     buf.begin_delivery(data.len(), capture_age(info));
                     buf.write_i16(data);
                 },
-                move |err| {
-                    error!("{} stream error: {}", error_label, err);
-                    err_flag.store(true, Ordering::Release);
-                },
+                stream_error_handler(error_label, stream_error),
                 None,
-            )?
+            )
         }
         SampleFormat::U16 => {
             let buf = Arc::clone(buffer);
-            let err_flag = Arc::clone(stream_error);
             device.build_input_stream(
                 stream_config,
                 move |data: &[u16], info: &cpal::InputCallbackInfo| {
                     buf.begin_delivery(data.len(), capture_age(info));
                     buf.write_u16(data);
                 },
-                move |err| {
-                    error!("{} stream error: {}", error_label, err);
-                    err_flag.store(true, Ordering::Release);
-                },
+                stream_error_handler(error_label, stream_error),
                 None,
-            )?
+            )
         }
         format => {
             return Err(AudioError::UnsupportedFormat(format!("{:?}", format)));
         }
     };
-    Ok(stream)
+    stream.map_err(AudioError::stream_build)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flagged_after(kinds: &[ErrorKind]) -> bool {
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut handler = stream_error_handler("test", &flag);
+        for kind in kinds {
+            handler(cpal::Error::new(*kind));
+        }
+        flag.load(Ordering::Acquire)
+    }
+
+    #[test]
+    fn notices_about_a_running_stream_do_not_restart_it() {
+        assert!(!flagged_after(&[
+            ErrorKind::Xrun,
+            ErrorKind::Xrun,
+            ErrorKind::RealtimeDenied,
+            ErrorKind::DeviceChanged,
+        ]));
+    }
+
+    #[test]
+    fn errors_that_end_the_stream_restart_it() {
+        for kind in [
+            ErrorKind::DeviceNotAvailable,
+            ErrorKind::StreamInvalidated,
+            ErrorKind::PermissionDenied,
+            ErrorKind::BackendError,
+            ErrorKind::Other,
+        ] {
+            assert!(flagged_after(&[ErrorKind::Xrun, kind]), "{kind:?}");
+        }
+    }
 }

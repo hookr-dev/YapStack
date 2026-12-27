@@ -121,7 +121,7 @@ Prerequisites:
 **Setup.** Start a `Mixed` or `SystemOnly` Capture so cpal allocates its private loopback aggregate device. Open Settings → Audio.
 
 **Expect.**
-- The Input Device dropdown does **not** show "Cpal loopback record aggregate device" or any entry whose id contains `com.cpal.LoopbackRecordAggregateDevice`.
+- The Input Device dropdown does **not** show an entry whose name starts with "Cpal loopback" or whose id contains `com.cpal.LoopbackRecordAggregateDevice`.
 - The Output Device list (if visible) likewise does not show it.
 - No empty-named entries appear.
 

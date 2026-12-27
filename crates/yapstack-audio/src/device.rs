@@ -9,12 +9,12 @@ type Result<T> = std::result::Result<T, AudioError>;
 
 pub(crate) fn device_name(device: &cpal::Device) -> Option<String> {
     device.description().ok().map(|d| {
-        // On Windows/WASAPI, name() returns the short DeviceDesc (e.g., "Microphone").
-        // The FriendlyName (e.g., "Microphone (Razer BlackShark)") is in extended().
-        // On macOS, extended() is empty so we fall back to name().
+        // On macOS and Windows, extended() is empty and name() is the full name
+        // (on Windows the FriendlyName, e.g. "Microphone (Razer BlackShark)").
+        // Names are saved in settings, so they must not change.
         d.extended()
-            .first()
-            .cloned()
+            .next()
+            .map(str::to_string)
             .unwrap_or_else(|| d.name().to_string())
     })
 }
@@ -23,7 +23,8 @@ fn device_id(device: &cpal::Device) -> Option<String> {
     device.id().ok().map(|id| id.to_string())
 }
 
-/// UID of cpal's internal loopback aggregate device on macOS. cpal
+/// Start of the UID of cpal's internal loopback aggregate device on macOS
+/// (cpal appends `.<pid>.<count>`). cpal
 /// allocates this at runtime when a system-audio loopback Stream is
 /// constructed (`host/coreaudio/macos/loopback.rs`); see its source
 /// doc-comment ("users shouldn't be using it") — it is *not* a device
@@ -46,7 +47,7 @@ pub(crate) fn is_cpal_loopback_aggregate(id: Option<&str>, name: Option<&str>) -
             return true;
         }
     }
-    matches!(name, Some("Cpal loopback record aggregate device"))
+    name.is_some_and(|name| name.starts_with("Cpal loopback "))
 }
 
 pub fn list_input_devices() -> Result<Vec<AudioDeviceInfo>> {
@@ -59,7 +60,7 @@ pub fn list_input_devices() -> Result<Vec<AudioDeviceInfo>> {
     let mut seen: HashMap<String, AudioDeviceInfo> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
 
-    for device in host.input_devices()? {
+    for device in host.input_devices().map_err(AudioError::device_init)? {
         let name = match device_name(&device) {
             Some(n) => n,
             None => continue,
@@ -128,7 +129,7 @@ pub fn list_output_devices() -> Result<Vec<AudioDeviceInfo>> {
     let mut seen: HashMap<String, AudioDeviceInfo> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
 
-    for device in host.output_devices()? {
+    for device in host.output_devices().map_err(AudioError::device_init)? {
         let name = match device_name(&device) {
             Some(n) => n,
             None => continue,
@@ -195,11 +196,11 @@ pub fn default_input_device() -> Result<AudioDeviceInfo> {
         .description()
         .map(|d| {
             d.extended()
-                .first()
-                .cloned()
+                .next()
+                .map(str::to_string)
                 .unwrap_or_else(|| d.name().to_string())
         })
-        .map_err(|e| AudioError::DeviceInit(e.to_string()))?;
+        .map_err(AudioError::device_init)?;
     let id = device_id(&device);
 
     Ok(AudioDeviceInfo {
@@ -219,11 +220,11 @@ pub fn default_output_device() -> Result<AudioDeviceInfo> {
         .description()
         .map(|d| {
             d.extended()
-                .first()
-                .cloned()
+                .next()
+                .map(str::to_string)
                 .unwrap_or_else(|| d.name().to_string())
         })
-        .map_err(|e| AudioError::DeviceInit(e.to_string()))?;
+        .map_err(AudioError::device_init)?;
     let id = device_id(&device);
 
     Ok(AudioDeviceInfo {
@@ -247,7 +248,8 @@ pub(crate) fn resolve_input_device(id: Option<&str>, name: Option<&str>) -> Resu
         }
         // ID didn't parse/match — try it as a device name (handles frontend d.id ?? d.name pattern)
         if let Some(device) = host
-            .input_devices()?
+            .input_devices()
+            .map_err(AudioError::device_init)?
             .find(|d| device_name(d).as_deref() == Some(target_id))
         {
             return Ok(device);
@@ -257,7 +259,8 @@ pub(crate) fn resolve_input_device(id: Option<&str>, name: Option<&str>) -> Resu
     // Try name-based lookup
     if let Some(target_name) = name {
         if let Some(device) = host
-            .input_devices()?
+            .input_devices()
+            .map_err(AudioError::device_init)?
             .find(|d| device_name(d).as_deref() == Some(target_name))
         {
             return Ok(device);
@@ -272,7 +275,19 @@ pub(crate) fn resolve_input_device(id: Option<&str>, name: Option<&str>) -> Resu
     }
 
     host.default_input_device()
+        .and_then(|d| pin_default_device(&host, d))
         .ok_or(AudioError::NoDevicesAvailable)
+}
+
+/// The device that is the default right now, instead of cpal's "default"
+/// device. On Windows, cpal 0.18 opens the latter through a virtual endpoint
+/// that can move to another device by itself, which would leave the device ids
+/// we track wrong and compete with the device broker's own switching.
+pub(crate) fn pin_default_device(host: &cpal::Host, default: cpal::Device) -> Option<cpal::Device> {
+    if !cfg!(target_os = "windows") {
+        return Some(default);
+    }
+    host.device_by_id(&default.id().ok()?)
 }
 
 /// Tri-state liveness result. Distinguishes "the UID is genuinely missing
@@ -554,7 +569,11 @@ mod tests {
 
     #[test]
     fn loopback_aggregate_is_recognized_by_id() {
-        // cpal formats the id as "coreaudio:com.cpal.LoopbackRecordAggregateDevice".
+        assert!(is_cpal_loopback_aggregate(
+            Some("coreaudio:com.cpal.LoopbackRecordAggregateDevice.4242.0"),
+            None,
+        ));
+        // The fixed UID before cpal 0.18, which settings may still hold.
         assert!(is_cpal_loopback_aggregate(
             Some("coreaudio:com.cpal.LoopbackRecordAggregateDevice"),
             None,
@@ -572,8 +591,22 @@ mod tests {
         // but still returns the device name.
         assert!(is_cpal_loopback_aggregate(
             None,
-            Some("Cpal loopback record aggregate device"),
+            Some("Cpal loopback aggregate 4242.0"),
         ));
+    }
+
+    #[test]
+    fn saved_device_ids_still_parse_and_print_the_same() {
+        #[cfg(target_os = "macos")]
+        let saved = "coreaudio:AppleUSBAudioEngine:Vendor:Mic:1:2";
+        #[cfg(target_os = "windows")]
+        let saved = "wasapi:{0.0.1.00000000}.{72cf7635-4bbf-45bc-a195-b8d916da4aac}";
+        #[cfg(target_os = "linux")]
+        let saved = "alsa:hw:CARD=PCH,DEV=0";
+
+        let parsed: cpal::DeviceId = saved.parse().expect("a saved id parses");
+        assert_eq!(parsed.id(), saved.split_once(':').unwrap().1);
+        assert_eq!(parsed.to_string(), saved);
     }
 
     #[test]

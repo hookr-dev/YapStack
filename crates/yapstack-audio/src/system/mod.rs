@@ -8,6 +8,7 @@ use cpal::StreamConfig;
 use tracing::info;
 use yapstack_common::types::PermissionStatus;
 
+use crate::device::pin_default_device;
 use crate::error::AudioError;
 use crate::ring_buffer::AudioRingBuffer;
 use crate::stream::{build_capture_stream, SendStream};
@@ -62,8 +63,11 @@ impl SystemAudioCapture {
         let host = cpal::default_host();
         let device = host
             .default_output_device()
+            .and_then(|d| pin_default_device(&host, d))
             .ok_or(AudioError::NoDevicesAvailable)?;
-        let supported = device.default_output_config()?;
+        let supported = device
+            .default_output_config()
+            .map_err(AudioError::device_init)?;
         Ok(DeviceStreamConfig {
             sample_rate: supported.sample_rate(),
             channels: supported.channels(),
@@ -82,6 +86,7 @@ impl SystemAudioCapture {
         let host = cpal::default_host();
         let device = host
             .default_output_device()
+            .and_then(|d| pin_default_device(&host, d))
             .ok_or(AudioError::NoDevicesAvailable)?;
 
         let device_name = device
@@ -90,7 +95,9 @@ impl SystemAudioCapture {
             .unwrap_or_else(|_| "unknown".to_string());
 
         // Use the output device's default output config for loopback capture.
-        let supported = device.default_output_config()?;
+        let supported = device
+            .default_output_config()
+            .map_err(AudioError::device_init)?;
 
         let stream_config = StreamConfig {
             channels: supported.channels(),
@@ -107,13 +114,13 @@ impl SystemAudioCapture {
         let stream = build_capture_stream(
             &device,
             &supported,
-            &stream_config,
+            stream_config,
             &buffer,
             "system audio",
             &self.stream_error,
         )?;
 
-        stream.play()?;
+        stream.play().map_err(AudioError::capture)?;
         // WASAPI loopback delivers nothing while nothing plays.
         #[cfg(target_os = "windows")]
         buffer.start_silence_fill(awake_time);
