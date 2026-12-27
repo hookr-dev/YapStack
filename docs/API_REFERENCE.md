@@ -1373,7 +1373,7 @@ These replace raw strings in `DbSession.status` and `DbSession.session_type` res
 export function useKeyboardShortcuts(): void
 ```
 
-In-app shortcuts via capture-phase `keydown` listener. Mounted in `AppLayout`. Skips when `shortcutCaptureActive.current` is true or when input/textarea/contenteditable is focused. 12 in-app actions: command-palette, toggle-sidebar, open-settings, go-back, filter-all, filter-pinned, new-note, stop-recording, toggle-chat, pin-session, delete-session.
+In-app shortcuts via capture-phase `keydown` listener. Mounted in `AppLayout`. Leaves Escape to an open menu, popover, dialog, select or command palette, so it closes that first. Skips when `shortcutCaptureActive.current` is true or when input/textarea/contenteditable is focused. 12 in-app actions: command-palette, toggle-sidebar, open-settings, go-back, filter-all, filter-pinned, new-note, stop-recording, toggle-chat, pin-session, delete-session.
 
 ### `hooks/useGlobalShortcuts.ts`
 
