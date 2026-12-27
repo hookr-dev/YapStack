@@ -16,6 +16,9 @@ const PERIODS: { value: StatsPeriodKey; label: string }[] = [
   { value: "fourWeeks", label: "Last 4 weeks" },
 ];
 
+/** What `stats.rs` needs before it gives a pace. */
+const PACE_NEEDS = { dictations: 10, words: 200 };
+
 /** Recordings listed before "Show all". */
 const LISTED = 5;
 
@@ -148,7 +151,9 @@ function Dictation({ stats, period }: { stats: PersonalStats; period: StatsPerio
   }
   const { wordsPerMinute, dictations } = stats.pace;
   // Enough was dictated, yet too little of it can be timed.
-  const untimed = stats.fourWeeks.dictations >= 10 && stats.fourWeeks.words >= 200;
+  const untimed =
+    stats.fourWeeks.dictations >= PACE_NEEDS.dictations &&
+    stats.fourWeeks.words >= PACE_NEEDS.words;
   return (
     <SettingsSection title="Dictation">
       <Figures>
@@ -169,7 +174,7 @@ function Dictation({ stats, period }: { stats: PersonalStats; period: StatsPerio
         description={
           wordsPerMinute !== null
             ? `From ${dictations} recent dictations of 3 seconds or more`
-            : `Shown after 10 dictations and 200 words${
+            : `Shown after ${PACE_NEEDS.dictations} dictations and ${PACE_NEEDS.words} words${
                 untimed ? ". iPhone and very short dictations don't count." : ""
               }`
         }

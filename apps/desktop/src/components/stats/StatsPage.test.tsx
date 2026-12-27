@@ -129,6 +129,30 @@ describe("StatsPage", () => {
     expect(filter()).toEqual({ type: "stats", allRecordings: true });
   });
 
+  it("gives short recordings in minutes, and leaves an unknown length blank", async () => {
+    getPersonalStats.mockResolvedValue(
+      personalStats(
+        {},
+        {
+          recordings: [
+            { ...recording(1), seconds: 1500 },
+            { ...recording(2), seconds: 40 },
+            { ...recording(3), title: "", seconds: 0 },
+          ],
+        },
+      ),
+    );
+    render(<StatsPage />, { wrapper: TooltipProvider });
+    const rows = await screen.findAllByRole("listitem");
+    expect(rows.map((r) => r.textContent)).toEqual([
+      "Recording 1Dec 2225 min",
+      "Recording 2Dec 22<1 min",
+      "UntitledDec 22",
+    ]);
+    expect(figure("Minutes")).toBe("26");
+    expect(screen.getByText("No dictations yet")).toBeTruthy();
+  });
+
   it("holds the pace back until there is enough to go on", async () => {
     getPersonalStats.mockResolvedValue(personalStats({ "2026-12-23": [3, 90, 3] }));
     render(<StatsPage />, { wrapper: TooltipProvider });
