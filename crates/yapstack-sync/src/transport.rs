@@ -1644,15 +1644,17 @@ pub(crate) mod timeout_tests {
         assert_eq!(std::fs::read(&dest).unwrap().len(), 12);
     }
 
-    /// A push over a link that keeps moving: 16 MB taken at 1 MiB every 100 ms, 1.6 s in all,
-    /// against a 400 ms read limit and a 1 s upload limit. The body is larger than the send
-    /// buffer, so its pieces keep moving and what the buffer holds at the end drains in under
-    /// the limit. It succeeds, and the same request on the read-limited client fails, which
-    /// is why pushes are sent as uploads. Sent as one block, it would show no movement and fail.
+    /// A push over a link that keeps moving: 48 MB taken at 1 MiB every 100 ms, 4.6 s in all,
+    /// against a 400 ms read limit and a 3 s upload limit. The body is larger than the send
+    /// buffer, so its pieces keep moving, and what the buffer holds at the end drains in about
+    /// 400 ms. The limit is far above that because a busy CI machine drains it more slowly: 1 s
+    /// was not enough. It succeeds, and the same request on the read-limited client fails,
+    /// which is why pushes are sent as uploads. Sent as one block, it would show no movement
+    /// and fail.
     #[tokio::test(flavor = "current_thread")]
     async fn a_large_push_over_a_slow_link_succeeds() {
         let limits = Timeouts {
-            upload_idle: Duration::from_secs(1),
+            upload_idle: Duration::from_secs(3),
             ..QUICK
         };
         let tick = Duration::from_millis(100);
@@ -1663,14 +1665,14 @@ pub(crate) mod timeout_tests {
             changes: vec![yapstack_common::sync::PushChange {
                 client_id: Uuid::nil(),
                 client_seq: 1,
-                ciphertext: "A".repeat(16_000_000),
+                ciphertext: "A".repeat(48_000_000),
                 schema_version: 1,
                 engine_version: 1,
             }],
         };
         let started = Instant::now();
         t.push(req.clone()).await.unwrap();
-        assert!(started.elapsed() > QUICK.read);
+        assert!(started.elapsed() > limits.upload_idle);
 
         let addr = slow_server_answering(tick, 1024 * 1024, 0, answer);
         let old = client_with_limits(QUICK)

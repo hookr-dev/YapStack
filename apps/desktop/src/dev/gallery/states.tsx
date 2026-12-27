@@ -9,12 +9,14 @@ import { EVENTS, emitEvent, type BubbleState, type DictationStateEvent } from "@
 import type { useAppStore } from "@/stores/appStore";
 import { seededLibrary, type Library } from "./library";
 import { EmitOnMount } from "./EmitOnMount";
+import { AGENT_STATES } from "./agent-states";
 import { SIDEBAR_SYNC_STATES, SYNC_STATES } from "./sync-states";
 
 type AppState = ReturnType<typeof useAppStore.getState>;
 
 /** One named UI state. A frame renders it in isolation: `store` is merged into
- *  the app store and `library` backs the database before `render` mounts. */
+ *  the app store, `library` backs the database and `commands` answers other
+ *  commands by name before `render` mounts. */
 export interface GalleryState {
   id: string;
   label: string;
@@ -22,6 +24,7 @@ export interface GalleryState {
   height: number;
   store?: () => Partial<AppState>;
   library?: (now: number) => Library;
+  commands?: () => Record<string, unknown>;
   render: () => ReactNode;
 }
 
@@ -151,6 +154,7 @@ export const GALLERY: GalleryGroup[] = [
       render: () => <TitleBar />,
     })),
   },
+  { title: "Connected AI apps", states: AGENT_STATES },
   {
     title: "Session list",
     states: ([

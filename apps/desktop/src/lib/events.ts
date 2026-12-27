@@ -1,5 +1,7 @@
 import { listen, emit, emitTo } from "@tauri-apps/api/event";
 import type {
+  AgentConnections,
+  AgentRequest,
   AudioDeviceInfoDto,
   CaptureStatusDto,
   BufferStatusDto,
@@ -190,6 +192,10 @@ export const EVENTS = {
 
   // Presence (Rust-derived; see commands/presence.rs)
   SHELL_PRESENCE: "shell-presence",
+
+  // Local agent access (agents/monitor.rs)
+  AGENT_CONNECTIONS: "agent-connections",
+  AGENT_REQUESTS: "agent-requests",
 
   // Model
   MODEL_DOWNLOAD_PROGRESS: "model-download-progress",
@@ -386,6 +392,9 @@ type EventPayloadMap = {
   [EVENTS.STREAM_HEALTH]: StreamHealthEvent;
   [EVENTS.DEVICES_CHANGED]: DevicesChangedEvent;
   [EVENTS.SHELL_PRESENCE]: ShellPresence;
+  [EVENTS.AGENT_CONNECTIONS]: AgentConnections;
+  /** The requests logged since the last event, oldest first. */
+  [EVENTS.AGENT_REQUESTS]: AgentRequest[];
   [EVENTS.MODEL_DOWNLOAD_PROGRESS]: ModelDownloadProgress;
   [EVENTS.TRAY_NEW_SESSION]: number;
   [EVENTS.TRAY_NEW_SESSION_ALL]: void;

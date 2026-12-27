@@ -8,11 +8,14 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use yapstack_library::agents::TEST_CLIENT_NAME;
+use yapstack_library::connections::connected;
 use yapstack_library::fixture::Fixture;
 
 struct Client {
     child: Child,
-    stdin: ChildStdin,
+    /// `None` once the client has hung up.
+    stdin: Option<ChildStdin>,
     lines: Receiver<Value>,
     /// Notifications that arrived while waiting for a response.
     notifications: Vec<Value>,
@@ -21,6 +24,10 @@ struct Client {
 
 impl Client {
     fn start(app_dir: &Path, client: &str) -> Client {
+        Client::start_as(app_dir, client, "stdio-test")
+    }
+
+    fn start_as(app_dir: &Path, client: &str, name: &str) -> Client {
         let mut child = Command::new(env!("CARGO_BIN_EXE_yapstack-mcp"))
             .args(["--client", client, "--app-dir"])
             .arg(app_dir)
@@ -39,7 +46,7 @@ impl Client {
                 }
             }
         });
-        let stdin = child.stdin.take().unwrap();
+        let stdin = child.stdin.take();
         let mut c = Client {
             child,
             stdin,
@@ -52,7 +59,7 @@ impl Client {
             json!({
                 "protocolVersion": "2025-11-25",
                 "capabilities": {},
-                "clientInfo": {"name": "stdio-test", "version": "0"}
+                "clientInfo": {"name": name, "version": "0"}
             }),
         );
         assert_eq!(init["serverInfo"]["name"], "yapstack");
@@ -61,8 +68,9 @@ impl Client {
     }
 
     fn send(&mut self, msg: Value) {
-        writeln!(self.stdin, "{msg}").unwrap();
-        self.stdin.flush().unwrap();
+        let stdin = self.stdin.as_mut().expect("still connected");
+        writeln!(stdin, "{msg}").unwrap();
+        stdin.flush().unwrap();
     }
 
     fn recv(&mut self, deadline: Instant) -> Option<Value> {
@@ -439,4 +447,86 @@ fn prompts_and_resources_serve_the_view() {
     );
     assert!(log.contains(r#""prompt":"recap-day""#), "{log}");
     assert!(!log.contains("yesterday") && !log.contains("JSON"), "{log}");
+}
+
+/// Waits until exactly these apps read as connected.
+fn wait_for_connected(dir: &Path, expected: &[(&'static str, u32)]) {
+    let expected = expected.iter().copied().collect();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let now = connected(dir).unwrap();
+        if now == expected {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{now:?}, expected {expected:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn an_app_reads_as_connected_until_its_server_ends() {
+    let fx = library();
+    let dir = app_dir(&fx);
+    let mut quits = Client::start(&dir, "claude-code");
+    let mut crashes = Client::start(&dir, "claude-code");
+    let _odd = Client::start(&dir, "some/new app");
+    wait_for_connected(&dir, &[("claude-code", 2), ("other", 1)]);
+
+    drop(quits.stdin.take());
+    assert!(quits.child.wait().unwrap().success());
+    wait_for_connected(&dir, &[("claude-code", 1), ("other", 1)]);
+
+    crashes.child.kill().unwrap();
+    crashes.child.wait().unwrap();
+    wait_for_connected(&dir, &[("other", 1)]);
+}
+
+#[test]
+fn a_client_that_skips_initialize_reads_as_connected() {
+    let fx = library();
+    let dir = app_dir(&fx);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_yapstack-mcp"))
+        .args(["--client", "codex", "--app-dir"])
+        .arg(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    writeln!(
+        stdin,
+        "{}",
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": {"name": "inline", "version": "0"},
+            "io.modelcontextprotocol/clientCapabilities": {}
+        }}})
+    )
+    .unwrap();
+    wait_for_connected(&dir, &[("codex", 1)]);
+    drop(stdin);
+    child.wait().unwrap();
+    wait_for_connected(&dir, &[]);
+}
+
+#[test]
+fn the_apps_own_test_never_reads_as_connected() {
+    let fx = library();
+    let dir = app_dir(&fx);
+    let mut c = Client::start_as(&dir, "cursor", TEST_CLIENT_NAME);
+    c.tool_names();
+    drop(c.stdin.take());
+    c.child.wait().unwrap();
+    assert!(!dir.join("agents-connected").exists());
+}
+
+#[test]
+fn an_app_that_cant_be_shown_as_connected_still_gets_answers() {
+    let fx = library();
+    let dir = app_dir(&fx);
+    turn_on(&dir, "");
+    std::fs::write(dir.join("agents-connected"), "in the way").unwrap();
+    let mut c = Client::start(&dir, "cursor");
+    let (err, text) = c.call("yapstack_status", json!({}));
+    assert!(!err, "{text}");
 }

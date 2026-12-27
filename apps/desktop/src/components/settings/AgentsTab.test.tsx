@@ -1,4 +1,4 @@
-import { render, screen, cleanup } from "@testing-library/react";
+import { act, render, screen, cleanup } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
@@ -11,7 +11,9 @@ import {
   tauriSqlMock,
   tauriCommandsMock,
 } from "@/test/tauri-mocks";
-import { commands } from "@/lib/tauri";
+import { listen } from "@tauri-apps/api/event";
+import { EVENTS } from "@/lib/events";
+import { commands, type AgentRequest } from "@/lib/tauri";
 import { AgentsTab } from "./AgentsTab";
 
 vi.mock("@tauri-apps/api/core", () => tauriCoreMock());
@@ -147,23 +149,23 @@ describe("AgentsTab", () => {
     );
   });
 
+  const logged = (recent: AgentRequest[]) => ({
+    status: "ok" as const,
+    data: { recent, clientsThisWeek: [...new Set(recent.map((r) => r.client))] },
+  });
+  const search: AgentRequest = {
+    at: new Date().toISOString(),
+    client: "claude-code",
+    kind: "tool",
+    name: "search_library",
+    ok: true,
+    results: 4,
+  };
+
   it("lists recent requests without content, and clears them", async () => {
-    vi.mocked(commands.getAgentActivity).mockResolvedValue({
-      status: "ok",
-      data: {
-        recent: [
-          {
-            at: new Date().toISOString(),
-            client: "claude-code",
-            kind: "tool",
-            name: "search_library",
-            ok: true,
-            results: 4,
-          },
-        ],
-        clientsThisWeek: ["claude-code"],
-      },
-    });
+    vi.mocked(commands.getAgentActivity)
+      .mockResolvedValueOnce(logged([search]))
+      .mockResolvedValueOnce(logged([]));
     render(<AgentsTab />);
     expect(
       await screen.findByText("searched the library · 4 results"),
@@ -175,5 +177,62 @@ describe("AgentsTab", () => {
     expect(
       await screen.findByText(/No app has read your library yet/),
     ).toBeInTheDocument();
+  });
+
+  it("adds requests as they arrive and says which apps are connected", async () => {
+    const handlers = new Map<string, (event: { payload: unknown }) => void>();
+    vi.mocked(listen).mockImplementation(async (event, handler) => {
+      handlers.set(event, handler as (event: { payload: unknown }) => void);
+      return () => {};
+    });
+    vi.mocked(commands.getAgentAccess).mockResolvedValue({
+      status: "ok",
+      data: { ...MOCK_AGENT_ACCESS, enabled: true },
+    });
+    vi.mocked(commands.getAgentActivity)
+      .mockResolvedValueOnce(logged([]))
+      .mockResolvedValueOnce(logged([search]));
+    render(<AgentsTab />);
+    expect(
+      await screen.findByText("No app has read your library yet."),
+    ).toBeInTheDocument();
+
+    act(() => handlers.get(EVENTS.AGENT_REQUESTS)!({ payload: [search] }));
+    expect(
+      await screen.findByText("searched the library · 4 results"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Status: On · 1 app used it this week")).toBeInTheDocument();
+
+    const agent = (client: string) => ({ client, sessions: 1, lastReadAt: null });
+    act(() =>
+      handlers.get(EVENTS.AGENT_CONNECTIONS)!({
+        payload: { seq: 1, enabled: true, connected: [agent("claude-code"), agent("cursor")] },
+      }),
+    );
+    expect(
+      screen.getByText("Status: On · Claude Code and Cursor connected"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("No queries or content are recorded."),
+    ).toBeInTheDocument();
+  });
+
+  it("ignores an older activity reply that lands after a newer one", async () => {
+    let onRequests: (event: { payload: unknown }) => void = () => {};
+    vi.mocked(listen).mockImplementation(async (event, handler) => {
+      if (event === EVENTS.AGENT_REQUESTS) onRequests = handler as typeof onRequests;
+      return () => {};
+    });
+    let replyLate: (value: ReturnType<typeof logged>) => void = () => {};
+    vi.mocked(commands.getAgentActivity)
+      .mockReturnValueOnce(new Promise((resolve) => (replyLate = resolve)))
+      .mockResolvedValueOnce(logged([search]));
+    render(<AgentsTab />);
+    await screen.findByText("Recent activity");
+    act(() => onRequests({ payload: [search] }));
+    await screen.findByText("searched the library · 4 results");
+
+    await act(async () => replyLate(logged([])));
+    expect(screen.getByText("searched the library · 4 results")).toBeInTheDocument();
   });
 });

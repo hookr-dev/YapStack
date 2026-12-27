@@ -8,7 +8,7 @@ import { GalleryFrame, GalleryIndex, type GalleryTheme } from "./Gallery";
 const params = new URLSearchParams(window.location.search);
 const state = STATES_BY_ID.get(params.get("state") ?? "");
 const library = state?.library?.(Date.now()) ?? EMPTY_LIBRARY;
-installTauriShim(() => library);
+installTauriShim(() => library, state?.commands?.());
 
 const root = ReactDOM.createRoot(document.getElementById("root")!);
 

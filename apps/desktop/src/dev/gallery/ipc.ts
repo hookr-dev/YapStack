@@ -1,4 +1,5 @@
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import type { AgentConnections } from "@/lib/agents";
 import type { Library } from "./library";
 
 const LIST_QUERY = /^SELECT \* FROM (\w+)(?: WHERE session_id = \$1)?(?: ORDER BY [\w ]+)?(?: LIMIT \$\d)?$/;
@@ -12,10 +13,15 @@ function selectFromLibrary(library: Library, query: string, values: unknown[]): 
   return query.includes("WHERE session_id") ? rows.filter((r) => r.session_id === values[0]) : rows;
 }
 
+const NO_AGENTS: AgentConnections = { seq: 0, enabled: false, connected: [] };
+
 /** Stands in for the Tauri runtime in a plain browser: events round-trip
- *  in-page, the database reads from the current `library`, and every other command
- *  resolves to null. */
-export function installTauriShim(library: () => Library) {
+ *  in-page, the database reads from the current `library`, `commands` answers by
+ *  name, and every other command resolves to null. */
+export function installTauriShim(
+  library: () => Library,
+  commands: Record<string, unknown> = {},
+) {
   mockWindows("main");
   mockIPC(
     (cmd, args) => {
@@ -23,7 +29,7 @@ export function installTauriShim(library: () => Library) {
         const { query, values } = args as { query: string; values: unknown[] };
         return selectFromLibrary(library(), query, values);
       }
-      return null;
+      return commands[cmd] ?? (cmd === "get_agent_connections" ? NO_AGENTS : null);
     },
     { shouldMockEvents: true },
   );

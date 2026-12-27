@@ -460,3 +460,19 @@ describe("settings search", () => {
     expect(screen.getByRole("tablist", { name: "Settings pages" })).toBeInTheDocument();
   });
 });
+
+describe("SettingsPanel landing on a row", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    ["starts at the top of a row taller than the page", 2000, "start"],
+    ["centres a row that fits", 200, "center"],
+  ])("%s", async (_name, rowHeight, block) => {
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(rowHeight);
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(900);
+    const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+    useAppStore.setState({ settingsRequest: "agent-activity" });
+    render(<SettingsPanel />);
+    await waitFor(() => expect(scroll).toHaveBeenCalledWith({ block }));
+  });
+});

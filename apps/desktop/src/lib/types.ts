@@ -1225,6 +1225,13 @@ async clearAgentActivity() : Promise<Result<null, CommandError>> {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * The master switch and the apps connected now. `agent-connections` carries
+ * later changes.
+ */
+async getAgentConnections() : Promise<AgentConnections> {
+    return await TAURI_INVOKE("get_agent_connections");
 }
 }
 
@@ -1275,6 +1282,19 @@ clientsThisWeek: string[] }
  * (`yapstack_library::agents::KNOWN_CLIENTS`, plus "other").
  */
 export type AgentClient = "claude-code" | "claude-desktop" | "codex" | "cursor" | "vscode" | "windsurf" | "gemini-cli" | "other"
+export type AgentConnections = {
+/**
+ * Goes up with every change, so a late reply never replaces a newer event.
+ */
+seq: number;
+/**
+ * The master switch.
+ */
+enabled: boolean;
+/**
+ * Empty while the switch is off.
+ */
+connected: ConnectedAgent[] }
 /**
  * One request, by name only: never a query or library text.
  */
@@ -1415,6 +1435,14 @@ export type ClientView = { client: AgentClient; view: AgentView }
  * Auto-generated TypeScript types via specta.
  */
 export type CommandError = { kind: "Audio"; message: string } | { kind: "Transcription"; message: string } | { kind: "NotInitialized"; message: string } | { kind: "InvalidInput"; message: string } | { kind: "NotFound"; message: string } | { kind: "Internal"; message: string }
+/**
+ * One AI app with at least one running server.
+ */
+export type ConnectedAgent = { client: string; sessions: number;
+/**
+ * When it last read something from the library, if it has.
+ */
+lastReadAt: string | null }
 /**
  * The write path's affected-row signal — the only success-side answer a
  * `db_execute` returns. (It once mirrored tauri-plugin-sql's `QueryResult`; that
