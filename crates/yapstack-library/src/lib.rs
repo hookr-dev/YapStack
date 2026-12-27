@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Read-only queries over the local YapStack library (`yapstack.db`), for
-//! processes other than the app (ADR 0009). Every call opens its own read-only
-//! connection, applies the caller's [`View`] inside the SQL, returns a bounded
-//! result, and drops the connection before returning.
+//! Read-only queries over the local YapStack library (`yapstack.db`).
+//!
+//! [`Library`] is for processes other than the app (ADR 0009). Every call opens
+//! its own read-only connection, applies the caller's [`View`] inside the SQL,
+//! returns a bounded result, and drops the connection before returning. The app
+//! passes its own connection to [`search`], [`stats`], [`conversation`] and
+//! [`copied_lines`].
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
