@@ -107,6 +107,7 @@ import {
   listDictationHistory,
   deleteDictationHistoryEntry as dbDeleteDictationHistoryEntry,
   getDictationHistoryEntry,
+  getPersonalStats,
   clearDictationHistory as dbClearDictationHistory,
   clearDictationSessionLink,
   listTags,
@@ -119,6 +120,7 @@ import {
   isRecordingStale,
 } from "@/lib/db";
 import type { DbDictationHistory, DbTag } from "@/lib/db";
+import type { PersonalStats, StatsDay } from "@/lib/types";
 import { findBranchConflicts, buildFolderTree, buildChildMap, type FolderTreeNode } from "@/lib/folder-tree";
 import type { DbSession, DbSegment, DbFolder, DbAudioPart } from "@/lib/db";
 import type { InsightPlacement, SessionPartReadyEvent } from "@/lib/events";
@@ -484,9 +486,18 @@ export type EnginePhase =
   | "ready"
   | "error";
 
+export type StatsPeriodKey = "thisWeek" | "fourWeeks";
+
 export interface ListFilter {
-  type: "all" | "pinned" | "folder" | "dictation";
+  type: "all" | "pinned" | "folder" | "dictation" | "stats";
   folderId?: string;
+  /** Dictation history from this day back, instead of from the newest. */
+  day?: StatsDay;
+  /** Where Back goes from dictation history. All Sessions when absent. */
+  backTo?: ListFilter;
+  /** What the Stats page shows, kept here so Back returns to it as it was. */
+  period?: StatsPeriodKey;
+  allRecordings?: boolean;
 }
 
 interface AppState {
@@ -919,6 +930,12 @@ interface AppState {
 
   // Dictation history
   loadDictationHistory: () => Promise<void>;
+  /** The person's own stats (not the anonymous product analytics). Null until
+   *  the first load. */
+  personalStats: PersonalStats | null;
+  /** Why the last load failed; null once one works. */
+  personalStatsError: string | null;
+  loadPersonalStats: () => Promise<void>;
   deleteDictationHistoryEntry: (id: string) => Promise<void>;
   clearDictationHistory: () => Promise<void>;
 
@@ -1268,6 +1285,8 @@ let navRequestSeq = 0;
 
 function createAppStore() {
   let autoSetupInFlight: Promise<void> | null = null;
+  let statsLoading = false;
+  let statsStale = false;
   return create<AppState>()(
     persist(
       (set, get) => ({
@@ -1330,6 +1349,8 @@ function createAppStore() {
       tags: [],
       sessionTagMap: {},
       dictationHistory: [],
+      personalStats: null,
+      personalStatsError: null,
       liveInsightResult: null,
       liveInsightStatus: "idle",
       liveInsightError: null,
@@ -3424,6 +3445,23 @@ function createAppStore() {
         } catch (e) {
           console.error("Failed to load dictation history:", e);
         }
+      },
+
+      // One load at a time: a change that lands during one asks for one more.
+      loadPersonalStats: async () => {
+        statsStale = true;
+        if (statsLoading) return;
+        statsLoading = true;
+        while (statsStale) {
+          statsStale = false;
+          try {
+            set({ personalStats: await getPersonalStats(), personalStatsError: null });
+          } catch (e) {
+            console.error("Failed to load stats:", e);
+            set({ personalStatsError: e instanceof Error ? e.message : String(e) });
+          }
+        }
+        statsLoading = false;
       },
 
       deleteDictationHistoryEntry: async (id: string) => {

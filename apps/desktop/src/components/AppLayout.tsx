@@ -126,6 +126,8 @@ export function AppLayout() {
         return { type: "pinned" };
       case "dictation":
         return { type: "dictation" };
+      case "stats":
+        return null;
       default:
         return { type: "all" };
     }

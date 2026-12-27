@@ -23,6 +23,7 @@ mod search;
 mod sessions;
 pub mod speakers;
 mod sql;
+pub mod stats;
 mod status;
 pub mod time;
 mod transcript;
