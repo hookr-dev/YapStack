@@ -31,6 +31,8 @@ const { segmentDbMocks } = vi.hoisted(() => ({
     toggleSegmentHidden: vi.fn(),
     softDeleteSegments: vi.fn(),
     setSegmentsHidden: vi.fn(),
+    hideDuplicateLines: vi.fn(),
+    showDuplicateLines: vi.fn(),
   },
 }));
 
@@ -115,6 +117,11 @@ const SEGMENT_ACTIONS: ReadonlyArray<{
     toastPrefix: "Couldn't update segment visibility",
     run: () => useAppStore.getState().setSegmentsHidden(["seg-1"], true),
   },
+  {
+    name: "showDuplicateLines",
+    toastPrefix: "Couldn't bring the lines back",
+    run: () => useAppStore.getState().showDuplicateLines("s1", ["duplicate:x"]),
+  },
 ];
 
 describe("segment DB failures are surfaced, not swallowed", () => {
@@ -149,6 +156,14 @@ describe("segment DB failures are surfaced, not swallowed", () => {
       );
     },
   );
+
+  it("leaves a failed hide of copied lines to the review that asked for it", async () => {
+    await expect(
+      useAppStore.getState().hideDuplicateLines("s1", ["seg-1"], []),
+    ).rejects.toBe(DB_ERROR);
+    expect(logMock.error).toHaveBeenCalledWith(`hideDuplicateLines failed: ${DB_ERROR}`, "db");
+    expect(toastMock.error).not.toHaveBeenCalled();
+  });
 
   it("clears the in-flight edit marker even when the write fails", async () => {
     await useAppStore.getState().editSegmentText("seg-1", "new text");

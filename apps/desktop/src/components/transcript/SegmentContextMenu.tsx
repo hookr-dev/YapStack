@@ -10,6 +10,7 @@ import {
 import { useAppStore } from "@/stores/appStore";
 import { useSegmentList } from "@/components/transcript/segmentList";
 import { trackSegmentHidden } from "@/lib/analytics";
+import { isSegmentHidden } from "@/lib/segment-visibility";
 import { formatTime } from "@/lib/utils";
 import type { DbSegment } from "@/lib/db";
 
@@ -68,7 +69,7 @@ export function SegmentContextMenu({
     if (e.pointerType === "touch" || e.pointerType === "pen") resolveTarget(e);
   };
 
-  const isHidden = target?.hidden === 1;
+  const isHidden = target !== undefined && isSegmentHidden(target);
 
   return (
     <ContextMenu>

@@ -622,6 +622,40 @@ async searchLibrary(search: LibrarySearch) : Promise<Result<LibraryResults, stri
 async getPersonalStats() : Promise<Result<PersonalStats, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_personal_stats") };
+ } catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * The session's microphone lines that came in through the speakers.
+ */
+async findDuplicateLines(sessionId: string) : Promise<Result<DuplicateLines, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("find_duplicate_lines", { sessionId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Hides the given lines, leaving out any that changed since they were found.
+ * Returns how many were hidden.
+ */
+async hideDuplicateLines(sessionId: string, ids: string[]) : Promise<Result<number, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("hide_duplicate_lines", { sessionId, ids }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Brings back what the given runs hid.
+ */
+async showDuplicateLines(sessionId: string, runs: string[]) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("show_duplicate_lines", { sessionId, runs }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1489,6 +1523,19 @@ canDecline: boolean;
  */
 pairedNumber: string | null }
 export type DeviceTypeDto = "Input" | "Output"
+export type DuplicateLines = {
+/**
+ * The segments that can be hidden, in time order.
+ */
+copies: string[];
+/**
+ * Whether there are enough of them to offer it.
+ */
+offered: boolean;
+/**
+ * How many more lines are partly copied. They are never hidden.
+ */
+partlyCopied: number }
 /**
  * Engine capabilities + supported languages for Settings.
  */

@@ -20,6 +20,7 @@ import type {
   DbDictationHistory,
 } from "@/lib/db";
 import type { LibraryHit, LibraryResults, LibrarySearch } from "@/lib/types";
+import { isVisibleSegment } from "@/lib/ai";
 import type { EvalFixture } from "./types";
 
 export interface EvalDbStub {
@@ -194,7 +195,7 @@ export function buildEvalDbStub(fixture: EvalFixture): EvalDbStub {
         const note = state.notes.get(s.id);
         if (note && matches(note, query)) notes.push(hit({ ...of, kind: "note" }, note));
         const seg = (state.segments.get(s.id) ?? []).find(
-          (g) => !g.deleted_at && !g.hidden && matches(g.text, query),
+          (g) => isVisibleSegment(g) && matches(g.text, query),
         );
         if (seg) {
           const speaker = { source: seg.source, speakerId: seg.speaker_id ?? null };

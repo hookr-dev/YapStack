@@ -48,6 +48,7 @@ export function session(
     status: "completed",
     duration_seconds: 1_820,
     total_segments: 0,
+    shown_segments: 0,
     folder_id: null,
     is_pinned: 0,
     pinned_at: null,
@@ -114,10 +115,12 @@ export function seededLibrary(now: number): Library {
     is_pinned: 1,
     pinned_at: dbTime(now - HOUR),
     total_segments: 4,
+    shown_segments: 4,
   });
   const interview = session("ses-interview", "Customer interview: onboarding", 26 * HOUR, now, {
     duration_seconds: 2_640,
     total_segments: 2,
+    shown_segments: 2,
   });
   const ideas = session("ses-ideas", "Launch checklist ideas", 3 * DAY, now, {
     session_type: "manual",

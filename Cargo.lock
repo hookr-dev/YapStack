@@ -8778,12 +8778,20 @@ dependencies = [
  "yapstack-audio",
  "yapstack-common",
  "yapstack-crypto",
+ "yapstack-duplicates",
  "yapstack-library",
  "yapstack-polish",
  "yapstack-schema",
  "yapstack-sync",
  "yapstack-transcription",
  "zeroize",
+]
+
+[[package]]
+name = "yapstack-duplicates"
+version = "0.1.0"
+dependencies = [
+ "unicode-segmentation",
 ]
 
 [[package]]

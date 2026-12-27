@@ -4,6 +4,7 @@ pub mod audio;
 pub mod audio_level;
 pub mod capture;
 pub mod dictation;
+pub mod duplicate_lines;
 pub mod error;
 pub mod export;
 pub mod live_transcription;

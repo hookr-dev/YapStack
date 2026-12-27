@@ -34,6 +34,8 @@ import {
 import { SessionHeader } from "@/components/SessionHeader";
 import { SystemAudioOffNotice } from "@/components/SystemAudioOffNotice";
 import { ChatView } from "@/components/ChatView";
+import { CompletedTranscript } from "@/components/transcript/CompletedTranscript";
+import { useCopiedLines } from "@/components/transcript/useCopiedLines";
 import { NoteEditor } from "@/components/NoteEditor";
 import { FloatingChatBar } from "@/components/FloatingChatBar";
 import { AIContextProvider } from "@/components/AIContextProvider";
@@ -531,6 +533,15 @@ export function NoteDetailView() {
 
   const segments = isActiveSession ? activeSessionSegments : viewSessionSegments;
 
+  const copied = useCopiedLines(
+    !isActiveSession &&
+      session?.status === "completed" &&
+      session.session_type !== "manual"
+      ? session.id
+      : null,
+    segments,
+  );
+
   // AI Context setup
   const sources = useMemo(
     () => selectedSessionId
@@ -925,7 +936,13 @@ export function NoteDetailView() {
   if (isTranscription && isEditable) {
     return (
       <div className="flex flex-1 flex-col min-h-0 view-enter">
-        <SessionHeader session={session} segments={segments} />
+        <SessionHeader
+          session={session}
+          segments={segments}
+          onReviewCopiedLines={
+            copied.copies.length > 0 && !copied.review ? copied.startReview : undefined
+          }
+        />
         {hasAudio && presenceUnresolved ? (
           // The presence probe for this track has not answered. Reserve the row rather
           // than rendering the player (which would be yanked away a tick later if the
@@ -965,9 +982,10 @@ export function NoteDetailView() {
         <ResizablePanelGroup orientation="horizontal" className="flex-1">
           <ResizablePanel defaultSize="40%" minSize="20%">
             <div className="flex flex-col h-full min-h-0">
-              <ChatView
-                sessionId={selectedSessionId ?? undefined}
+              <CompletedTranscript
+                sessionId={session.id}
                 segments={segments}
+                copied={copied}
                 isEditable={isEditable}
                 currentPlaybackTime={audioPlayable ? playbackTime : undefined}
                 onTimestampClick={audioPlayable ? handleSeek : undefined}
