@@ -68,6 +68,7 @@ describe("StatsPage", () => {
   it("opens on the last four weeks and switches to this week", async () => {
     render(<StatsPage />, { wrapper: TooltipProvider });
     await screen.findByText("142 words per minute");
+    expect(screen.getByText("From 45 recent dictations of 3 seconds or more")).toBeTruthy();
     expect(figure("Dictations")).toBe("45");
     expect(figure("Words")).toBe("1,841");
     expect(figure("Active days")).toBe("3 of 24");
@@ -173,6 +174,27 @@ describe("StatsPage", () => {
     expect(getPersonalStats).toHaveBeenCalledTimes(1);
     act(() => useAppStore.setState(change()));
     await waitFor(() => expect(getPersonalStats).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe("a new day or time zone", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it.each([
+    ["midnight", () => vi.setSystemTime(new Date(2026, 11, 24, 0, 1))],
+    [
+      "a time-zone change on the same date",
+      () => vi.spyOn(Date.prototype, "getTimezoneOffset").mockReturnValue(-777),
+    ],
+  ])("reloads within a minute of %s", async (_, change) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 23, 12));
+    render(<StatsPage />, { wrapper: TooltipProvider });
+    await act(() => vi.advanceTimersByTimeAsync(180_000));
+    expect(getPersonalStats).toHaveBeenCalledTimes(1);
+    change();
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(getPersonalStats).toHaveBeenCalledTimes(2);
   });
 });
 

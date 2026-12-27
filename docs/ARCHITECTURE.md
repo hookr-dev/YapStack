@@ -935,7 +935,7 @@ The Stats page (`ListFilter { type: "stats" }`) and Dictation History's "This we
 - **Words** are Unicode words of `input_text`, what was said rather than what AI made of it. An entry with no text doesn't count as a dictation.
 - **Pace** is total words over total minutes across the newest 100 dictations of 3 seconds and 5 words or more, shown from 10 dictations and 200 words. iPhone dictations carry no duration, so they count everywhere but here.
 - **Recordings** are completed `transcription` sessions. A session with no stored duration uses the sum of its audio parts.
-- **Refresh**: `usePersonalStats` reloads while mounted when the dictation list, the session list, `syncAppliedSeq` or the local date changes. `loadPersonalStats` runs one load at a time, and once more for changes during it.
+- **Refresh**: `usePersonalStats` reloads while mounted when the dictation list, the session list, `syncAppliedSeq`, the local date or the time zone changes. `loadPersonalStats` runs one load at a time, and once more for changes during it.
 - **UI**: `components/stats/`. `DayGrid` shades a day in thirds of the four weeks' busiest day.
 
 ### Dynamic Slots

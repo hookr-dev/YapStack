@@ -168,7 +168,7 @@ function Dictation({ stats, period }: { stats: PersonalStats; period: StatsPerio
         label="Pace, including pauses"
         description={
           wordsPerMinute !== null
-            ? `Your last ${dictations} dictations`
+            ? `From ${dictations} recent dictations of 3 seconds or more`
             : `Shown after 10 dictations and 200 words${
                 untimed ? ". iPhone and very short dictations don't count." : ""
               }`

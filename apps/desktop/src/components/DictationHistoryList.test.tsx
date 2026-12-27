@@ -109,6 +109,18 @@ describe("Dictation History at a day", () => {
     expect(filter()).toEqual(backTo);
   });
 
+  it("moves the focus to the day, once, and never from elsewhere", async () => {
+    useAppStore.setState({ listFilter: { type: "dictation", day: DAY } });
+    render(<DictationHistoryList />, { wrapper: TooltipProvider });
+    const heading = await screen.findByRole("heading", { name: /Dec 1/ });
+    expect(document.activeElement).toBe(heading);
+    const back = screen.getByRole("button", { name: "Back" });
+    back.focus();
+    useAppStore.setState({ syncAppliedSeq: useAppStore.getState().syncAppliedSeq + 1 });
+    await waitFor(() => expect(listDictationHistoryFromDay).toHaveBeenCalledTimes(2));
+    expect(document.activeElement).toBe(back);
+  });
+
   it("returns to the newest, still with Back to Stats", async () => {
     useAppStore.setState({
       listFilter: { type: "dictation", day: DAY, backTo: { type: "stats" } },

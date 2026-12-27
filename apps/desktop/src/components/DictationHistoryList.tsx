@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useAppStore } from "@/stores/appStore";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Button } from "@/components/ui/button";
@@ -157,6 +157,18 @@ export function DictationHistoryList() {
   const entries = day ? fromDay.entries : history;
   const grouped = useMemo(() => groupByDay(entries ?? []), [entries]);
 
+  // The day's button on the Stats page took the focus with it. Once per day,
+  // and never away from something the person has moved to since.
+  const dayHeadingRef = useRef<HTMLHeadingElement>(null);
+  const focusedDay = useRef<StatsDay | null>(null);
+  useEffect(() => {
+    if (!day || !dayHeadingRef.current || focusedDay.current === day) return;
+    focusedDay.current = day;
+    if (document.activeElement === document.body) {
+      dayHeadingRef.current.focus({ preventScroll: true });
+    }
+  }, [day, grouped]);
+
   const header = (
     <div className="flex items-center gap-2 border-b px-4 py-2 shrink-0">
       <button
@@ -244,12 +256,16 @@ export function DictationHistoryList() {
               Couldn't load this day's dictations
             </p>
           )}
-          {grouped.map((group) => (
+          {grouped.map((group, i) => (
             <div key={group.label}>
               <div className="sticky top-0 z-10 bg-background/80 backdrop-blur-sm px-4 py-1.5 border-b border-border/20">
-                <span className="text-[11px] font-medium text-muted-foreground">
+                <h3
+                  ref={i === 0 ? dayHeadingRef : undefined}
+                  tabIndex={-1}
+                  className="w-fit rounded-sm text-[11px] font-medium text-muted-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                >
                   {group.label}
-                </span>
+                </h3>
               </div>
               {group.entries.map((entry) => (
                 <DictationFeedEntry
