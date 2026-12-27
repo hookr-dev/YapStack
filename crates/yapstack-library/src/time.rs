@@ -208,7 +208,7 @@ fn weekday(word: &str) -> Option<Weekday> {
 
 /// `hour` o'clock local time on `date`, or the first valid instant after it
 /// when a daylight-saving jump skips that hour.
-fn at<Tz: TimeZone>(tz: &Tz, date: NaiveDate, hour: u32) -> DateTime<Tz> {
+pub(crate) fn at<Tz: TimeZone>(tz: &Tz, date: NaiveDate, hour: u32) -> DateTime<Tz> {
     (hour..hour + 3)
         .find_map(|h| {
             date.and_hms_opt(h, 0, 0)
@@ -250,12 +250,19 @@ pub(crate) fn db_time<Tz: TimeZone>(t: &DateTime<Tz>) -> String {
     t.with_timezone(&Utc).format(DB_FORMAT).to_string()
 }
 
+/// The instant a database timestamp names, or `None` for any other text.
+pub(crate) fn parse_db(db: &str) -> Option<DateTime<Utc>> {
+    NaiveDateTime::parse_from_str(db, DB_FORMAT)
+        .ok()
+        .map(|naive| Utc.from_utc_datetime(&naive))
+}
+
 /// A database timestamp as local ISO 8601 with offset. Text that isn't a
 /// database timestamp passes through unchanged.
 pub(crate) fn local_time(db: &str) -> String {
-    match NaiveDateTime::parse_from_str(db, DB_FORMAT) {
-        Ok(naive) => iso_text(&Utc.from_utc_datetime(&naive).with_timezone(&Local)),
-        Err(_) => db.to_owned(),
+    match parse_db(db) {
+        Some(t) => iso_text(&t.with_timezone(&Local)),
+        None => db.to_owned(),
     }
 }
 

@@ -22,16 +22,16 @@ export const EMPTY_LIBRARY: Library = {
   dictation_history: [],
 };
 
-const MINUTE = 60_000;
+export const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
-const DAY = 24 * HOUR;
+export const DAY = 24 * HOUR;
 
 /** SQLite `datetime('now')` shape: UTC, space separator, no zone suffix. */
-function dbTime(ms: number): string {
+export function dbTime(ms: number): string {
   return new Date(ms).toISOString().slice(0, 19).replace("T", " ");
 }
 
-function session(
+export function session(
   id: string,
   title: string,
   agoMs: number,
@@ -83,7 +83,7 @@ function segment(
   };
 }
 
-function dictation(
+export function dictation(
   id: string,
   slotName: string,
   agoMs: number,
