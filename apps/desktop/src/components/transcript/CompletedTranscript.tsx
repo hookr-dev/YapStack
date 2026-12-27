@@ -30,6 +30,106 @@ function Bar({ text, children }: { text: string; children: ReactNode }) {
   );
 }
 
+/// The review of the copies: what will happen, stepping through them, and the
+/// two ways out.
+function ReviewBar({
+  copied,
+  review,
+  currentText,
+  busy,
+  error,
+  onCancel,
+  onDone,
+}: {
+  copied: CopiedLines;
+  review: CopyReview;
+  currentText: string | undefined;
+  busy: boolean;
+  error: string | null;
+  onCancel: () => void;
+  onDone: (hiding: string[], kept: string[]) => void;
+}) {
+  const { copies, partlyCopied, step } = copied;
+  const kept = copies.filter((id) => review.kept.has(id));
+  const hiding = copies.filter((id) => !review.kept.has(id));
+  return (
+    <div
+      role="group"
+      aria-label="Copied lines"
+      className="shrink-0 space-y-1 border-b px-4 py-1.5 text-xs text-muted-foreground"
+    >
+      <p>
+        Hide your copy of these lines?
+        {partlyCopied > 0 && ` ${lines(partlyCopied)} only partly copied will stay.`}
+      </p>
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <div className="-ml-1.5 flex items-center">
+          <Button
+            size="icon-xs"
+            variant="quiet"
+            aria-label="Previous copied line"
+            disabled={copies.length < 2}
+            onClick={() => step(-1)}
+          >
+            <ChevronLeft />
+          </Button>
+          <p role="status" className="px-1 tabular-nums">
+            {copies.indexOf(review.currentId) + 1} of {copies.length}
+            <span className="sr-only">: {currentText}</span>
+          </p>
+          <Button
+            size="icon-xs"
+            variant="quiet"
+            aria-label="Next copied line"
+            autoFocus
+            disabled={copies.length < 2}
+            onClick={() => step(1)}
+          >
+            <ChevronRight />
+          </Button>
+        </div>
+        <div className="flex items-center gap-1">
+          <Button size="xs" variant="quiet" disabled={busy} onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button
+            size="xs"
+            variant="outline"
+            className="text-foreground"
+            disabled={busy}
+            onClick={() => onDone(hiding, kept)}
+          >
+            {hiding.length > 0 ? `Hide ${lines(hiding.length)}` : "Keep them all"}
+          </Button>
+        </div>
+      </div>
+      {error !== null && (
+        <p role="alert" className="text-foreground">
+          Couldn't hide the lines: {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/// The button that was pressed leaves with its bar. The keyboard's place goes to
+/// what takes the bar's place, not to the top of the window. Call `leaveBar`
+/// before a change that takes the bar away.
+function useBarFocus(busy: boolean) {
+  const barRef = useRef<HTMLDivElement>(null);
+  const keepPlace = useRef(false);
+  const leaveBar = () => {
+    keepPlace.current = !!barRef.current?.contains(document.activeElement);
+  };
+  useEffect(() => {
+    if (!keepPlace.current || busy) return;
+    keepPlace.current = false;
+    if (barRef.current?.contains(document.activeElement)) return;
+    (barRef.current?.querySelector("button") ?? barRef.current)?.focus();
+  });
+  return { barRef, leaveBar };
+}
+
 /// The copies with the lines they repeat, so the two can be compared.
 function withOriginals(segments: DbSegment[], copies: ReadonlySet<string>): DbSegment[] {
   const spans = segments
@@ -64,20 +164,16 @@ export function CompletedTranscript({
   const [busy, setBusy] = useState(false);
   const [hideError, setHideError] = useState<string | null>(null);
 
-  const { copies, review, toggleKept } = copied;
-  const copyIds = useMemo(() => new Set(copies), [copies]);
-  const marks = useMemo<CopyReview | null>(
-    () => review && { ...review, copies: copyIds, toggleKept },
-    [review, copyIds, toggleKept],
-  );
+  const { copies, review } = copied;
   const reviewing = review !== null;
+  const reviewedIds = review?.copies;
   const hidden = segments.filter(isHiddenByApp);
   const rest = useMemo(() => withoutHiddenByApp(segments), [segments]);
   // With nothing else left, an empty transcript would look like a lost one.
   const showHidden = shownIn === sessionId || rest.length === 0;
   const visible = useMemo(
-    () => (reviewing ? withOriginals(rest, copyIds) : showHidden ? segments : rest),
-    [reviewing, rest, copyIds, showHidden, segments],
+    () => (reviewedIds ? withOriginals(rest, reviewedIds) : showHidden ? segments : rest),
+    [reviewedIds, rest, showHidden, segments],
   );
 
   // Lines leave the list here; none may stay selected out of sight.
@@ -86,26 +182,14 @@ export function CompletedTranscript({
   }, [reviewing, showHidden, clearSegmentSelection]);
   useEffect(() => setHideError(null), [reviewing, sessionId]);
 
-  // The button that was pressed leaves with its bar. The keyboard's place goes to
-  // what takes the bar's place, not to the top of the window.
-  const barRef = useRef<HTMLDivElement>(null);
-  const keepPlace = useRef(false);
-  const leaveBar = () => {
-    keepPlace.current = !!barRef.current?.contains(document.activeElement);
-  };
-  useEffect(() => {
-    if (!keepPlace.current || busy) return;
-    keepPlace.current = false;
-    if (barRef.current?.contains(document.activeElement)) return;
-    (barRef.current?.querySelector("button") ?? barRef.current)?.focus();
-  });
+  const { barRef, leaveBar } = useBarFocus(busy);
 
-  const hide = async () => {
+  const hide = async (hiding: string[], kept: string[]) => {
     leaveBar();
     setBusy(true);
     setHideError(null);
     try {
-      await hideDuplicateLines(sessionId, toHide, kept);
+      await hideDuplicateLines(sessionId, hiding, kept);
       copied.endReview();
     } catch (e) {
       setHideError(commandErrorMessage(e));
@@ -120,10 +204,6 @@ export function CompletedTranscript({
     await showDuplicateLines(sessionId, [...runs]);
     setBusy(false);
   };
-
-  const kept = copies.filter((id) => review?.kept.has(id));
-  const toHide = copies.filter((id) => !review?.kept.has(id));
-  const at = copies.indexOf(review?.currentId ?? "");
 
   return (
     <>
@@ -177,76 +257,21 @@ export function CompletedTranscript({
           </Bar>
         )}
         {review && (
-          <div
-            role="group"
-            aria-label="Copied lines"
-            className="shrink-0 space-y-1 border-b px-4 py-1.5 text-xs text-muted-foreground"
-          >
-            <p>
-              Hide your copy of these lines?
-              {copied.partlyCopied > 0 &&
-                ` ${lines(copied.partlyCopied)} only partly copied will stay.`}
-            </p>
-            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-              <div className="-ml-1.5 flex items-center">
-                <Button
-                  size="icon-xs"
-                  variant="quiet"
-                  aria-label="Previous copied line"
-                  disabled={copies.length < 2}
-                  onClick={() => copied.step(-1)}
-                >
-                  <ChevronLeft />
-                </Button>
-                <p role="status" className="px-1 tabular-nums">
-                  {at + 1} of {copies.length}
-                  <span className="sr-only">
-                    : {segments.find((s) => s.id === review.currentId)?.text}
-                  </span>
-                </p>
-                <Button
-                  size="icon-xs"
-                  variant="quiet"
-                  aria-label="Next copied line"
-                  autoFocus
-                  disabled={copies.length < 2}
-                  onClick={() => copied.step(1)}
-                >
-                  <ChevronRight />
-                </Button>
-              </div>
-              <div className="flex items-center gap-1">
-                <Button
-                  size="xs"
-                  variant="quiet"
-                  disabled={busy}
-                  onClick={() => {
-                    leaveBar();
-                    copied.endReview();
-                  }}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  size="xs"
-                  variant="outline"
-                  className="text-foreground"
-                  disabled={busy}
-                  onClick={() => void hide()}
-                >
-                  {toHide.length > 0 ? `Hide ${lines(toHide.length)}` : "Keep them all"}
-                </Button>
-              </div>
-            </div>
-            {hideError !== null && (
-              <p role="alert" className="text-foreground">
-                Couldn't hide the lines: {hideError}
-              </p>
-            )}
-          </div>
+          <ReviewBar
+            copied={copied}
+            review={review}
+            currentText={segments.find((s) => s.id === review.currentId)?.text}
+            busy={busy}
+            error={hideError}
+            onCancel={() => {
+              leaveBar();
+              copied.endReview();
+            }}
+            onDone={(hiding, kept) => void hide(hiding, kept)}
+          />
         )}
       </div>
-      <CopyReviewContext.Provider value={marks}>
+      <CopyReviewContext.Provider value={review}>
         <ChatView
           {...chat}
           sessionId={sessionId}

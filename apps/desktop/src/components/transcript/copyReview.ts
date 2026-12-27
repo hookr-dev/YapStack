@@ -6,7 +6,7 @@ export interface CopyReview {
   /// Copies the user chose to leave in the transcript.
   kept: ReadonlySet<string>;
   /// The copy the user has stepped to.
-  currentId: string | null;
+  currentId: string;
   toggleKept: (segmentId: string) => void;
 }
 
