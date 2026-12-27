@@ -268,7 +268,6 @@ describe("shares on the Stats page", () => {
     const section = await sessions();
     await section.findByText("18–34%");
     section.getByText("How much of the talking was you, across 14 recent calls");
-    expect(screen.queryByRole("region", { name: "Calls" })).toBeNull();
     await userEvent.click(section.getByRole("button", { name: /Recording 1.*30 min ?You 10%/ }));
     expect(openSession).toHaveBeenCalledWith("r1");
     expect(useAppStore.getState().sessionStatsFor).toBe("r1");

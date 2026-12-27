@@ -183,9 +183,6 @@ describe("SessionHeader — copied lines", () => {
   });
 });
 
-// A3: the title input is an edit surface over ONE last-writer-wins cell, so a
-// sync-down must not reset it under the user's fingers — and a save that
-// supersedes a remote rename must say so instead of overwriting it silently.
 describe("SessionHeader — session stats", () => {
   const onToggle = vi.fn();
   const header = (open = false) =>
@@ -225,6 +222,9 @@ describe("SessionHeader — session stats", () => {
   });
 });
 
+// A3: the title input is an edit surface over ONE last-writer-wins cell, so a
+// sync-down must not reset it under the user's fingers — and a save that
+// supersedes a remote rename must say so instead of overwriting it silently.
 describe("SessionHeader — title edit vs. remote rename (sync-UX A3)", () => {
   async function startEditing(title = "Old title") {
     const view = render(<SessionHeader session={makeSession({ title })} />);

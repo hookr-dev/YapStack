@@ -87,13 +87,18 @@ function recordings() {
 const full = () => sampleStats(varied, recordings(), 158);
 const early = () => sampleStats((ago) => (ago < 2 ? 2 - ago : 0), [], null);
 
-export const CALLS: CallStats = {
+const CALLS: CallStats = {
   usual: { low: 0.18, high: 0.34 },
   usualCalls: 14,
-  calls: [0.27, 0.08, undefined, null, 0.22, 0.31, 0.19].flatMap((share, i) => share === undefined ? [] : ({
-    id: `ses-stats-${i}`,
-    share,
-  })),
+  // The third session has no share, and the fourth has copied lines.
+  calls: [
+    { id: "ses-stats-0", share: 0.27 },
+    { id: "ses-stats-1", share: 0.08 },
+    { id: "ses-stats-3", share: null },
+    { id: "ses-stats-4", share: 0.22 },
+    { id: "ses-stats-5", share: 0.31 },
+    { id: "ses-stats-6", share: 0.19 },
+  ],
 };
 
 /** Four weeks of dictations, more than the 200 Dictation History loads. */

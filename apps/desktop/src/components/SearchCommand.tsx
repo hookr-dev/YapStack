@@ -306,12 +306,12 @@ export function SearchCommand({
         />
       </div>
       <CommandList>
-        {/* Empty state when query typed but no results */}
         {askedForSessionStats && (
           <CommandGroup heading="Actions">{sessionStatsItem}</CommandGroup>
         )}
         {askedForStats && <CommandGroup heading="Navigation">{statsItem}</CommandGroup>}
 
+        {/* Empty state when query typed but no results */}
         {hasQuery && !askedForStats && !askedForSessionStats && !searching && hits.length === 0 && folderResults.length === 0 && (
           <CommandEmpty>
             <div className="flex flex-col items-center gap-2">

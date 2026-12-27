@@ -1255,7 +1255,7 @@ describe("the session stats panel", () => {
     });
   });
 
-  it("is open when the session was opened from Calls, and not for the next one", () => {
+  it("is open when the session was opened from the Stats page, and not for the next one", () => {
     open();
     act(() => useAppStore.setState({ sessionStatsFor: "s-remote" }));
     expect(panel()).toBeTruthy();

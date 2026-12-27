@@ -183,7 +183,7 @@ function Dictation({ stats, period }: { stats: PersonalStats; period: StatsPerio
       </Figures>
       <DayGrid
         days={stats.days.filter((d) => d.date >= period.start)}
-        onOpenDay={(day) => 
+        onOpenDay={(day) =>
           setListFilter({ type: "dictation", day, backTo: { ...listFilter, focus: day.date } })
         }
       />

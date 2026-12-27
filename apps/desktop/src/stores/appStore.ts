@@ -3522,7 +3522,6 @@ function createAppStore() {
         }
       },
 
-      // One load at a time: a change that lands during one asks for one more.
       loadPersonalStats: oneAtATime(async () => {
         try {
           set({ personalStats: await getPersonalStats(), personalStatsError: null });
