@@ -618,6 +618,17 @@ async searchLibrary(search: LibrarySearch) : Promise<Result<LibraryResults, stri
 }
 },
 /**
+ * How much the person dictated and recorded in the last four weeks. Read-only.
+ */
+async getPersonalStats() : Promise<Result<PersonalStats, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_personal_stats") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Typed relay connection probe (T025). Returns a TYPED result the UI branches on:
  * `Unreachable` / `TlsError` / `NotARelay` are distinct classes, and a version gap is
  * advisory metadata on SUCCESS — never a failure. 5s request budget; the app version is
@@ -1785,6 +1796,26 @@ export type ParakeetModelInfoDto = { variant: ParakeetVariantDto; downloaded: bo
  */
 export type ParakeetVariantDto = "TdtV3Int8" | "TdtV3CoreMl"
 export type PermissionStatusDto = "Granted" | "Denied" | "NotDetermined" | "Unavailable"
+/**
+ * Dates are local days, `YYYY-MM-DD`.
+ */
+export type PersonalStats = {
+/**
+ * Whether there is any dictation or recording at all, however old.
+ */
+hasDictations: boolean; hasRecordings: boolean; thisWeek: StatsPeriod;
+/**
+ * This week and the three before it.
+ */
+fourWeeks: StatsPeriod;
+/**
+ * Every day of the four weeks up to today, oldest first, from a Monday.
+ */
+days: StatsDay[]; pace: StatsPace;
+/**
+ * The recordings of the four weeks, newest first.
+ */
+recordings: StatsRecording[] }
 export type PersonalWordDto = { spelling: string; soundsLike: string[] }
 /**
  * A dictation slot's style. `docs/DICTATION_STYLES.md` defines each one.
@@ -1973,6 +2004,30 @@ export type StagedQuestionDto = { number: string; name: string; email: string; r
  * The address the account is saved under, for "Forget that account".
  */
 serverUrl: string }
+export type StatsDay = { date: string; dictations: number; words: number;
+/**
+ * 0 without a dictation, else 1 to 3 by how many words.
+ */
+level: number;
+/**
+ * The day as a half-open span of database timestamps.
+ */
+startUtc: string; endUtc: string }
+export type StatsPace = {
+/**
+ * Null until there is enough to go on.
+ */
+wordsPerMinute: number | null;
+/**
+ * How many dictations it covers.
+ */
+dictations: number }
+export type StatsPeriod = { start: string;
+/**
+ * Days so far, today included.
+ */
+days: number; dictations: number; words: number; activeDays: number; recordings: number; recordedSeconds: number }
+export type StatsRecording = { id: string; title: string; date: string; seconds: number }
 export type StopReason = "requested" | "device_lost" | "engine_failed"
 /**
  * A sync capability notice (ADR 0006 §5.4, §5.7), tagged on `kind`.
