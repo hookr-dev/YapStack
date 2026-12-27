@@ -124,6 +124,45 @@ const SEGMENT_ACTIONS: ReadonlyArray<{
   },
 ];
 
+describe("changing lines refreshes the session list, whose count depends on them", () => {
+  const LINE_CHANGES = SEGMENT_ACTIONS.filter(({ name }) =>
+    ["deleteSegment", "toggleSegmentHidden", "setSegmentsHidden"].includes(name),
+  );
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    for (const fn of Object.values(segmentDbMocks)) fn.mockResolvedValue(undefined);
+    useAppStore.setState({ sessions: [], selectedSessionId: null });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  it.each(LINE_CHANGES)("$name shows the new count", async ({ run }) => {
+    const row = { id: "s1", shown_segments: 2 };
+    sessionDbMocks.listSessions.mockResolvedValue([row]);
+    await run();
+    expect(useAppStore.getState().sessions).toEqual([row]);
+  });
+
+  it("reloads the list once however many lines change", async () => {
+    const ids = Array.from({ length: 40 }, (_, i) => `seg-${i}`);
+    sessionDbMocks.listSessions.mockResolvedValue([]);
+    await useAppStore.getState().setSegmentsHidden(ids, true);
+    expect(segmentDbMocks.setSegmentsHidden).toHaveBeenCalledTimes(1);
+    expect(sessionDbMocks.listSessions).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(LINE_CHANGES)(
+    "$name isn't reported as failed when only the list reload fails",
+    async ({ run }) => {
+      sessionDbMocks.listSessions.mockRejectedValue(DB_ERROR);
+      await expect(run()).resolves.toBeUndefined();
+      expect(sessionDbMocks.listSessions).toHaveBeenCalledTimes(1);
+      expect(toastMock.error).not.toHaveBeenCalled();
+      expect(logMock.error).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe("segment DB failures are surfaced, not swallowed", () => {
   beforeEach(() => {
     vi.clearAllMocks();

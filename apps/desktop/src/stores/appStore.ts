@@ -3117,6 +3117,7 @@ function createAppStore() {
         try {
           await dbSoftDeleteSegment(segmentId);
           await get().refreshViewSessionSegments();
+          await get().loadSessions();
         } catch (e) {
           reportDbFailure("deleteSegment", "Couldn't delete segment", e);
         }
@@ -3126,6 +3127,7 @@ function createAppStore() {
         try {
           await dbToggleSegmentHidden(segmentId);
           await get().refreshViewSessionSegments();
+          await get().loadSessions();
         } catch (e) {
           reportDbFailure(
             "toggleSegmentHidden",
@@ -3226,6 +3228,7 @@ function createAppStore() {
         try {
           await dbSetSegmentsHidden(ids, hidden);
           await get().refreshViewSessionSegments();
+          await get().loadSessions();
         } catch (e) {
           reportDbFailure(
             "setSegmentsHidden",
