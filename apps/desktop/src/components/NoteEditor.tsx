@@ -766,7 +766,7 @@ export function NoteEditor({
 
   return (
     <div className="flex flex-1 flex-col min-h-0">
-      <div className="flex items-center gap-0.5 border-b bg-muted/30 px-3 py-1.5">
+      <div className="flex flex-wrap items-center gap-0.5 border-b bg-muted/30 px-3 py-1.5">
         <ToolbarButton
           onClick={() => editor.chain().focus().toggleBold().run()}
           isActive={state.isBold}

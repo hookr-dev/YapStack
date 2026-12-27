@@ -35,3 +35,20 @@ export function usePersonalStats() {
 
   return { stats, error, reload };
 }
+
+/** The user's share of their recent calls, kept up to date in the same way.
+ *  Separate because it reads transcripts, and the rest shouldn't wait for it. */
+export function useCallStats() {
+  const stats = useAppStore((s) => s.callStats);
+  const error = useAppStore((s) => s.callStatsError);
+  const reload = useAppStore((s) => s.loadCallStats);
+  const sessions = useAppStore((s) => s.sessions);
+  const syncAppliedSeq = useAppStore((s) => s.syncAppliedSeq);
+  const day = useLocalDay();
+
+  useEffect(() => {
+    void reload();
+  }, [reload, sessions, syncAppliedSeq, day]);
+
+  return { stats, error, reload };
+}

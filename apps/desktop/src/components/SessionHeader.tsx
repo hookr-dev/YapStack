@@ -22,7 +22,8 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { ArrowLeft, Check, Copy, Download, EyeOff, FolderMinus, FolderOpen, FolderPlus, Loader2, Mic, MoreHorizontal, Square, Trash2 } from "lucide-react";
+import { ArrowLeft, ChartNoAxesColumn, Check, Copy, Download, EyeOff, FolderMinus, FolderOpen, FolderPlus, Loader2, Mic, MoreHorizontal, Square, Trash2 } from "lucide-react";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { toast } from "sonner";
 import type { DbSession, DbSegment } from "@/lib/db";
 import {
@@ -150,11 +151,14 @@ export function SessionHeader({
   session,
   segments = [],
   onReviewCopiedLines,
+  stats,
 }: {
   session: DbSession;
   segments?: DbSegment[];
   /// Given when the session has copied lines to review.
   onReviewCopiedLines?: () => void;
+  /// Given when the session has a stats panel, which this opens and closes.
+  stats?: { panelId: string; open: boolean; onToggle: () => void };
 }) {
   const deleteSession = useAppStore((s) => s.deleteSession);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
@@ -205,7 +209,7 @@ export function SessionHeader({
   const hasAudioFile = !isRecording && viewSessionParts.length > 0;
   const hasTranscript = exportable.length > 0;
   const hasManageActions = canResume || folderTree.length > 0;
-  const hasContentActions = hasAudioFile || hasTranscript || !!onReviewCopiedLines;
+  const hasContentActions = hasAudioFile || hasTranscript || !!onReviewCopiedLines || !!stats;
 
   const copyTranscript = async (
     text: string,
@@ -337,6 +341,13 @@ export function SessionHeader({
     setIsEditingTitle(false);
   };
 
+  const summary = [
+    session.duration_seconds != null && formatDuration(session.duration_seconds),
+    lineCount > 0 && `${lineCount} ${lineCount === 1 ? "segment" : "segments"}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
   return (
     <div className="flex items-center justify-between border-b px-4 py-2">
       {/* Left: back + title */}
@@ -389,19 +400,26 @@ export function SessionHeader({
       <div className="flex items-center gap-2 shrink-0 px-2">
         {isRecording ? (
           <RecordingBadge />
+        ) : stats && summary ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="ghost"
+                size="xs"
+                aria-expanded={stats.open}
+                aria-controls={stats.open ? stats.panelId : undefined}
+                onClick={stats.onToggle}
+                className="gap-1.5 font-normal text-muted-foreground aria-expanded:bg-accent aria-expanded:text-accent-foreground"
+              >
+                <span className="sr-only">Session stats: </span>
+                {summary}
+                <ChartNoAxesColumn />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent aria-hidden="true">Session stats</TooltipContent>
+          </Tooltip>
         ) : (
-          <>
-            {session.duration_seconds != null && (
-              <span className="text-xs text-muted-foreground">
-                {formatDuration(session.duration_seconds)}
-              </span>
-            )}
-            {lineCount > 0 && (
-              <span className="text-xs text-muted-foreground">
-                &middot; {lineCount} {lineCount === 1 ? "segment" : "segments"}
-              </span>
-            )}
-          </>
+          <span className="text-xs text-muted-foreground">{summary}</span>
         )}
       </div>
 
@@ -452,6 +470,12 @@ export function SessionHeader({
 
           {hasManageActions && hasContentActions && <DropdownMenuSeparator />}
 
+          {stats && (
+            <DropdownMenuItem onClick={stats.onToggle}>
+              <ChartNoAxesColumn />
+              Session stats
+            </DropdownMenuItem>
+          )}
           {hasAudioFile && (
             <DropdownMenuItem
               onClick={() => {

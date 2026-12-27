@@ -1,22 +1,23 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { ChartNoAxesColumn } from "lucide-react";
 import { SettingRow, SettingsSection } from "@/components/settings/SettingRow";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { SegmentedControl } from "@/components/ui/segmented-control";
-import { usePersonalStats } from "@/hooks/usePersonalStats";
+import { useCallStats, usePersonalStats } from "@/hooks/usePersonalStats";
 import { useScrollPositionMemory } from "@/hooks/useScrollPositionMemory";
-import type { PersonalStats, StatsPeriod } from "@/lib/types";
+import type { CallStats, PersonalStats, StatsPeriod } from "@/lib/types";
 import { useAppStore, type StatsPeriodKey } from "@/stores/appStore";
 import { DayGrid } from "./DayGrid";
-import { minutes, shortDate } from "./format";
+import { minutes, percent, shortDate, usualRange } from "./format";
+import { ShareBar } from "./marks";
 
 const PERIODS: { value: StatsPeriodKey; label: string }[] = [
   { value: "thisWeek", label: "This week" },
   { value: "fourWeeks", label: "Last 4 weeks" },
 ];
 
-/** Recordings listed before "Show all". */
+/** Recordings and calls listed before "Show all". */
 const LISTED = 5;
 
 export function StatsPage() {
@@ -86,6 +87,8 @@ function Centered({ children }: { children: ReactNode }) {
   );
 }
 
+/** The column's own top padding, in pixels. */
+const TOP_GAP = 24;
 const COLUMN = "mx-auto flex w-full max-w-170 flex-col gap-8 px-6 pt-6 pb-12 text-sm";
 
 function Loading() {
@@ -105,11 +108,35 @@ function Loading() {
 function Loaded({ stats, periodKey }: { stats: PersonalStats; periodKey: StatsPeriodKey }) {
   const scrollRef = useScrollPositionMemory<HTMLDivElement>("stats");
   const period = stats[periodKey];
+  const calls = useCallStats();
+  const columnRef = useRef<HTMLDivElement>(null);
+  const listFilter = useAppStore((s) => s.listFilter);
+  const setListFilter = useAppStore((s) => s.setListFilter);
+
+  // Calls comes last, so it can only be scrolled to the top once it's in.
+  const { focus } = listFilter;
+  const ready = focus !== "calls" || !!calls.stats || !!calls.error;
+  useEffect(() => {
+    if (!focus || !ready) return;
+    const target = columnRef.current?.querySelector<HTMLElement>(`[data-focus="${focus}"]`);
+    if (target && focus === "calls") {
+      // Only the page scrolls. `scrollIntoView` would move the window's frame too.
+      const page = target.closest('[data-slot="scroll-area-viewport"]');
+      const { top } = target.getBoundingClientRect();
+      if (page) page.scrollTop += top - page.getBoundingClientRect().top - TOP_GAP;
+    }
+    target?.focus({ preventScroll: focus === "calls" });
+    setListFilter({ ...listFilter, focus: undefined });
+  }, [focus, ready, listFilter, setListFilter]);
+
   return (
     <ScrollArea ref={scrollRef} className="min-h-0 flex-1">
-      <div className={COLUMN}>
+      <div ref={columnRef} className={COLUMN}>
         <Dictation stats={stats} period={period} />
         <Sessions stats={stats} period={period} />
+        {stats.hasRecordings && (
+          <Calls {...calls} period={period} thisWeek={period === stats.thisWeek} />
+        )}
         <p className="-mt-4 px-1 text-xs text-muted-foreground">Worked out on this device.</p>
       </div>
     </ScrollArea>
@@ -162,7 +189,9 @@ function Dictation({ stats, period }: { stats: PersonalStats; period: StatsPerio
       </Figures>
       <DayGrid
         days={stats.days.filter((d) => d.date >= period.start)}
-        onOpenDay={(day) => setListFilter({ type: "dictation", day, backTo: listFilter })}
+        onOpenDay={(day) => 
+          setListFilter({ type: "dictation", day, backTo: { ...listFilter, focus: day.date } })
+        }
       />
       <SettingRow
         label="Pace, including pauses"
@@ -186,6 +215,9 @@ function Dictation({ stats, period }: { stats: PersonalStats; period: StatsPerio
     </SettingsSection>
   );
 }
+
+const ROW =
+  "flex min-h-10 w-full items-center gap-4 px-4 py-2 text-left outline-none transition-colors hover:bg-accent/50 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset";
 
 function Sessions({ stats, period }: { stats: PersonalStats; period: StatsPeriod }) {
   const openSession = useAppStore((s) => s.openSession);
@@ -232,7 +264,7 @@ function Sessions({ stats, period }: { stats: PersonalStats; period: StatsPeriod
             <button
               type="button"
               onClick={() => void openSession(r.id)}
-              className="flex min-h-10 w-full items-center gap-4 px-4 py-2 text-left outline-none transition-colors hover:bg-accent/50 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset"
+              className={ROW}
             >
               <span className="min-w-0 flex-1 truncate">{r.title || "Untitled"}</span>
               <span className="w-14 shrink-0 text-xs tabular-nums text-muted-foreground">
@@ -257,5 +289,120 @@ function Sessions({ stats, period }: { stats: PersonalStats; period: StatsPeriod
         </div>
       )}
     </SettingsSection>
+  );
+}
+
+function Calls({
+  stats,
+  error,
+  reload,
+  period,
+  thisWeek,
+}: ReturnType<typeof useCallStats> & { period: StatsPeriod; thisWeek: boolean }) {
+  const openSession = useAppStore((s) => s.openSession);
+  const setSessionStatsFor = useAppStore((s) => s.setSessionStatsFor);
+  const listFilter = useAppStore((s) => s.listFilter);
+  const setListFilter = useAppStore((s) => s.setListFilter);
+
+  let body: ReactNode;
+  if (error) {
+    body = (
+      <div className="flex min-h-12 items-center justify-between gap-4">
+        <p role="alert">Couldn&apos;t load your calls</p>
+        <Button variant="outline" size="xs" onClick={() => void reload()}>
+          Try again
+        </Button>
+      </div>
+    );
+  } else if (!stats) {
+    body = (
+      <div role="status" className="h-64 animate-pulse motion-reduce:animate-none">
+        <span className="sr-only">Loading your calls</span>
+      </div>
+    );
+  } else {
+    const calls = stats.calls.filter((c) => c.date >= period.start);
+    const shown = listFilter.allCalls ? calls : calls.slice(0, LISTED);
+    body = (
+      <>
+        <UsualShare stats={stats} />
+        {calls.length === 0 ? (
+          <None>{thisWeek ? "No calls this week" : "No calls in the last 4 weeks"}</None>
+        ) : (
+          <ul className="-mx-4 divide-y">
+            {shown.map((c) => (
+              <li key={c.id}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSessionStatsFor(c.id);
+                    void openSession(c.id);
+                  }}
+                  className={ROW}
+                >
+                  <span className="min-w-0 flex-1 truncate">{c.title || "Untitled"}</span>
+                  <span className="w-14 shrink-0 text-xs tabular-nums text-muted-foreground">
+                    {shortDate(c.date)}
+                  </span>
+                  {c.share === null ? (
+                    <span className="w-56 shrink-0 text-right text-xs text-muted-foreground">
+                      Copied lines
+                    </span>
+                  ) : (
+                    <>
+                      <ShareBar share={c.share} className="w-40 shrink-0" />
+                      <span className="w-12 shrink-0 text-right text-xs tabular-nums">
+                        <span className="sr-only">You spoke </span>
+                        {percent(c.share)}
+                      </span>
+                    </>
+                  )}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {calls.length > shown.length && (
+          <div className="py-3">
+            <Button
+              variant="inline"
+              size="inline"
+              onClick={() => setListFilter({ ...listFilter, allCalls: true })}
+            >
+              Show all {calls.length}
+              <span className="sr-only"> calls</span>
+            </Button>
+          </div>
+        )}
+      </>
+    );
+  }
+  return (
+    <SettingsSection
+      title={
+        <span tabIndex={-1} data-focus="calls" className="outline-none">
+          Calls
+        </span>
+      }
+      description="Your share of the talking, in calls of 10 minutes or more with both sides recorded"
+    >
+      {body}
+    </SettingsSection>
+  );
+}
+
+function UsualShare({ stats: { usual, usualCalls } }: { stats: CallStats }) {
+  return (
+    <SettingRow
+      label="Your usual share"
+      description={usual ? `Your last ${usualCalls} calls` : "Shown after 10 calls"}
+      control={
+        usual ? (
+          <span className="font-semibold tabular-nums">{usualRange(usual)}</span>
+        ) : (
+          <span className="text-muted-foreground">Not yet</span>
+        )
+      }
+    />
   );
 }

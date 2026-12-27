@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { DuplicateLines, LibraryResults, LibrarySearch, PersonalStats } from "./types";
+import type { CallStats, DuplicateLines, LibraryResults, LibrarySearch, PersonalStats, SessionStats } from "./types";
 
 /**
  * Thin adapter over the repo-owned Rust DB command backend (`db_service`),
@@ -27,6 +27,8 @@ export interface DbConnection {
   search(search: LibrarySearch): Promise<LibraryResults>;
   /** The person's own stats, with the same retries. */
   personalStats(): Promise<PersonalStats>;
+  sessionStats(sessionId: string): Promise<SessionStats>;
+  callStats(): Promise<CallStats>;
   /** Lines the microphone picked up from the speakers, with the same retries. */
   findDuplicateLines(sessionId: string): Promise<DuplicateLines>;
   hideDuplicateLines(sessionId: string, ids: string[]): Promise<number>;
@@ -148,6 +150,12 @@ const connection: DbConnection = {
   },
   async personalStats(): Promise<PersonalStats> {
     return await invokeWithSwapRetry<PersonalStats>("get_personal_stats", {});
+  },
+  async sessionStats(sessionId: string): Promise<SessionStats> {
+    return await invokeWithSwapRetry<SessionStats>("get_session_stats", { sessionId });
+  },
+  async callStats(): Promise<CallStats> {
+    return await invokeWithSwapRetry<CallStats>("get_call_stats", {});
   },
   async findDuplicateLines(sessionId: string): Promise<DuplicateLines> {
     return await invokeWithSwapRetry<DuplicateLines>("find_duplicate_lines", { sessionId });

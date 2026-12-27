@@ -43,7 +43,9 @@ yapstack-desktop
 ├── yapstack-transcription
 │   └── yapstack-common
 ├── yapstack-common
-├── yapstack-duplicates
+├── yapstack-library
+│   ├── yapstack-duplicates
+│   └── yapstack-schema
 ├── yapstack-schema
 └── (feature `sync`) yapstack-sync
     ├── yapstack-crypto
@@ -55,6 +57,7 @@ yapstack-transcription-sidecar (standalone binary)
 
 yapstack-mcp (standalone binary, bundled beside the app)
 └── yapstack-library (read-only queries, no Tauri)
+    ├── yapstack-duplicates
     └── yapstack-schema
 
 yapstack-server (standalone binary, the relay)
@@ -93,6 +96,8 @@ Read-only queries over `yapstack.db` for processes other than the app (ADR 0009)
 - `search.rs`, `fts.rs` — the search (ADR 0015). Any word matches. Every result, whatever its kind, is scored on one scale: how rare the query's words in that passage are, plus how much its whole session (transcript, notes and title together) is about them for its length. A fixed order above that puts a passage with everything typed first, then a passage with every word, then (for up to three significant words) a session with every word somewhere, then a quoted phrase. In longer queries a session has every word by chance too often for that to lead. Word rarity counts visible matches only. `search(&Connection, …)` takes the caller's connection, as the app does for ⌘K and AI chat (`commands/search.rs`); `Library::search` opens one, for the agent server.
 - `time.rs` — `Window`: `when` keywords and ISO bounds in local time, echoed back with each result.
 - `stats.rs` — the person's own dictation and recording stats, for the app's Stats page. Takes the app's connection and the time now, whose zone decides the days. No text leaves it: words are counted in memory. See [Personal stats](#personal-stats).
+- `copied_lines.rs` — reads a session's lines and has `yapstack-duplicates` find the copies, for the app's review and for `conversation.rs`.
+- `conversation.rs` — the person's own part in a recorded call, and their share of recent ones. See [Personal stats](#personal-stats).
 - `markdown.rs` — note HTML to Markdown; segment pills become `[seg:ID]`.
 - `speakers.rs` — the speaker-label rule the app's TypeScript also implements; `vectors/speaker_labels.json` runs in both cargo and vitest.
 - `fixture.rs` (feature `fixture`) — a migrated library on disk for tests.
@@ -944,8 +949,14 @@ The Stats page (`ListFilter { type: "stats" }`) and Dictation History's "This we
 - **Words** are Unicode words of `input_text`, what was said rather than what AI made of it. An entry with no text doesn't count as a dictation.
 - **Pace** is total words over total minutes across the newest 100 dictations of 3 seconds and 5 words or more, shown from 10 dictations and 200 words. iPhone dictations carry no duration, so they count everywhere but here.
 - **Recordings** are completed `transcription` sessions. A session with no stored duration uses the sum of its audio parts.
-- **Refresh**: `usePersonalStats` reloads while mounted when the dictation list, the session list, `syncAppliedSeq`, the local date or the time zone changes. `loadPersonalStats` runs one load at a time, and once more for changes during it.
-- **UI**: `components/stats/`. `DayGrid` shades a day in thirds of the four weeks' busiest day.
+- **Calls** (`conversation.rs`) are finished recordings of 10 minutes or more with both sides and at least 5 minutes of speech. Only visible lines count, by `VISIBLE_SEGMENT`. It is always the user's own part: nobody else is measured or compared.
+  - *Share*: the user's speech over all speech, in time, with overlapping lines of one side counted once. A line's length is its first word to its last. Windows and Intel Macs lose the last word's length, on both sides alike, so a share of time is nearer the truth than a share of words.
+  - *Times spoken*: runs of the user's lines with pauses under 2 seconds and three words or more. *Parts*: which five minutes have 5 seconds of their speech. *Longest stretch*: no pause of 2 seconds and nobody else speaking for a second.
+  - *Usual share*: the median of the newest 20 calls within 90 days, and one typical deviation either side, worked out as log-odds. Shown from 10 calls.
+  - *No share* for an iPhone recording (one line holds everyone), a one-sided one, or one where copied lines are 10% of the user's words. Partly copied lines count toward that for the words that are copied, and lines the user chose to keep don't.
+  - `get_session_stats` works out one session. `get_call_stats` reads the calls of the four weeks, and older ones only until it has 20. The session list never asks for either, so it isn't slowed.
+- **Refresh**: `usePersonalStats` reloads while mounted when the dictation list, the session list, `syncAppliedSeq`, the local date or the time zone changes. `loadPersonalStats` runs one load at a time, and once more for changes during it. `useCallStats` does the same for calls, separately, because it reads transcripts. The session panel works its figures out again whenever the session's lines change.
+- **UI**: `components/stats/`. `DayGrid` shades a day in thirds of the four weeks' busiest day. `SessionStatsPanel` sits in `NoteDetailView`, open for the session in `sessionStatsFor`. `ListFilter.focus` says where the keyboard starts on the page: at Calls, or at the day Back came from.
 
 ### Dynamic Slots
 

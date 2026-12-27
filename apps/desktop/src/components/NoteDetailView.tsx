@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Play, X, RefreshCw, AlertTriangle, MoreHorizontal, CheckCircle2 } from "lucide-react";
 import { useAppStore } from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
@@ -35,6 +35,7 @@ import { SessionHeader } from "@/components/SessionHeader";
 import { SystemAudioOffNotice } from "@/components/SystemAudioOffNotice";
 import { ChatView } from "@/components/ChatView";
 import { CompletedTranscript } from "@/components/transcript/CompletedTranscript";
+import { SessionStatsPanel } from "@/components/stats/SessionStatsPanel";
 import { useCopiedLines } from "@/components/transcript/useCopiedLines";
 import { NoteEditor } from "@/components/NoteEditor";
 import { FloatingChatBar } from "@/components/FloatingChatBar";
@@ -48,12 +49,13 @@ import {
 import {
   canResumeSession,
   getSession,
+  hasSessionStats,
   isRecordingStale,
   type DbSession,
   type DbSegment,
   type DbAudioPart,
 } from "@/lib/db";
-import type { AudioPart } from "@/components/AudioPlayer";
+import type { AudioPart, SessionAudioElement } from "@/components/AudioPlayer";
 import {
   createSessionSources,
   createSessionTools,
@@ -62,8 +64,13 @@ import {
 import { getActionsForSession } from "@/lib/ai-actions";
 import { getToolEffects } from "@/lib/ai-tools";
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { cn } from "@/lib/utils";
 import { useAutoTag } from "@/hooks/useAutoTag";
 import { AutoTagSuggestions } from "@/components/AutoTagSuggestions";
+
+function sessionAudio(): SessionAudioElement | null {
+  return document.querySelector<SessionAudioElement>("audio[data-session-audio]");
+}
 
 /** Build a URL for the custom audio-stream:// protocol registered in Rust. */
 function audioStreamUrl(filePath: string): string {
@@ -533,14 +540,11 @@ export function NoteDetailView() {
 
   const segments = isActiveSession ? activeSessionSegments : viewSessionSegments;
 
-  const copied = useCopiedLines(
-    !isActiveSession &&
-      session?.status === "completed" &&
-      session.session_type !== "manual"
-      ? session.id
-      : null,
-    segments,
-  );
+  const finished = session && hasSessionStats(session, activeSessionId) ? session.id : null;
+  const copied = useCopiedLines(finished, segments);
+  const statsPanelId = useId();
+  const statsOpen = useAppStore((s) => s.sessionStatsFor) === finished && finished !== null;
+  const setSessionStatsFor = useAppStore((s) => s.setSessionStatsFor);
 
   // AI Context setup
   const sources = useMemo(
@@ -608,11 +612,7 @@ export function NoteDetailView() {
   const handleSeek = useCallback(
     (time: number) => {
       setPlaybackTime(time);
-      const audioEl = document.querySelector<
-        HTMLAudioElement & {
-          seekTo?: (t: number, options?: { autoPlay?: boolean }) => void;
-        }
-      >("audio[data-session-audio]");
+      const audioEl = sessionAudio();
       if (!audioEl) return;
       // `time` is global across parts; use the player's seekTo so a click
       // that targets a different part swaps src and applies the seek on
@@ -850,6 +850,13 @@ export function NoteDetailView() {
     if (audioMissing) fetchBarShownRef.current = true;
   }, [audioMissing]);
 
+  // The × leaves with the panel, so the keyboard goes to the button that opens it.
+  const closeStats = () => {
+    const opener = document.querySelector<HTMLElement>(`[aria-controls="${statsPanelId}"]`);
+    setSessionStatsFor(null);
+    opener?.focus();
+  };
+
   if (!session) {
     return (
       <div className="flex flex-1 items-center justify-center">
@@ -942,6 +949,11 @@ export function NoteDetailView() {
           onReviewCopiedLines={
             copied.copies.length > 0 && !copied.review ? copied.startReview : undefined
           }
+          stats={{
+            panelId: statsPanelId,
+            open: statsOpen,
+            onToggle: () => setSessionStatsFor(statsOpen ? null : session.id),
+          }}
         />
         {hasAudio && presenceUnresolved ? (
           // The presence probe for this track has not answered. Reserve the row rather
@@ -994,9 +1006,31 @@ export function NoteDetailView() {
           </ResizablePanel>
           <ResizableHandle />
           <ResizablePanel defaultSize="60%" minSize="25%">
-            <div className="relative flex flex-col h-full min-h-0 pb-24">
-              <NoteEditor sessionId={session.id} refreshKey={noteRefreshCounter} onSeekTime={audioPlayable ? handleSeek : undefined} />
-              {chatBar}
+            {/* The stats sit beside the notes where both fit, and take their place
+                where they don't. The notes stay mounted, so nothing typed is lost. */}
+            <div className="@container flex h-full min-h-0">
+              <div
+                className={cn(
+                  "relative min-h-0 min-w-0 flex-1 flex-col pb-24",
+                  statsOpen ? "hidden @min-[34rem]:flex" : "flex",
+                )}
+              >
+                <NoteEditor sessionId={session.id} refreshKey={noteRefreshCounter} onSeekTime={audioPlayable ? handleSeek : undefined} />
+                {chatBar}
+              </div>
+              {statsOpen && (
+                <SessionStatsPanel
+                  key={session.id}
+                  id={statsPanelId}
+                  sessionId={session.id}
+                  segments={segments}
+                  onReview={copied.copies.length > 0 ? copied.startReview : undefined}
+                  onPlay={audioPlayable ? handleSeek : undefined}
+                  onPause={() => sessionAudio()?.pausePlayback?.()}
+                  onClose={closeStats}
+                  className="flex-1 @min-[34rem]:w-66 @min-[34rem]:flex-none @min-[34rem]:border-l"
+                />
+              )}
             </div>
           </ResizablePanel>
         </ResizablePanelGroup>

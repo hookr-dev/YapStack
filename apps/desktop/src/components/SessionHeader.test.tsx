@@ -13,6 +13,7 @@ import {
 } from "@/test/tauri-mocks";
 import { useAppStore } from "@/stores/appStore";
 import type { DbSegment, DbSession } from "@/lib/db";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { SessionHeader } from "./SessionHeader";
 import { toast } from "sonner";
 
@@ -185,6 +186,45 @@ describe("SessionHeader — copied lines", () => {
 // A3: the title input is an edit surface over ONE last-writer-wins cell, so a
 // sync-down must not reset it under the user's fingers — and a save that
 // supersedes a remote rename must say so instead of overwriting it silently.
+describe("SessionHeader — session stats", () => {
+  const onToggle = vi.fn();
+  const header = (open = false) =>
+    render(
+      <SessionHeader
+        session={makeSession()}
+        segments={[seg("a", "Mic"), seg("b", "System")]}
+        stats={{ panelId: "panel", open, onToggle }}
+      />,
+      { wrapper: TooltipProvider },
+    );
+
+  it("opens them from the length and segment count", async () => {
+    header();
+    const button = screen.getByRole("button", { name: /^Session stats: ?2m 0s · 2 segments$/ });
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    await userEvent.click(button);
+    expect(onToggle).toHaveBeenCalledOnce();
+    cleanup();
+    header(true);
+    const open = screen.getByRole("button", { name: /^Session stats/ });
+    expect(open.getAttribute("aria-expanded")).toBe("true");
+    expect(open.getAttribute("aria-controls")).toBe("panel");
+  });
+
+  it("opens them from the menu", async () => {
+    header();
+    await userEvent.click(screen.getByRole("button", { name: "Session actions" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Session stats" }));
+    expect(onToggle).toHaveBeenCalledOnce();
+  });
+
+  it("only shows the length and count when there is no panel", () => {
+    render(<SessionHeader session={makeSession()} segments={[seg("a", "Mic")]} />);
+    screen.getByText("2m 0s · 1 segment");
+    expect(screen.queryByRole("button", { name: /Session stats/ })).toBeNull();
+  });
+});
+
 describe("SessionHeader — title edit vs. remote rename (sync-UX A3)", () => {
   async function startEditing(title = "Old title") {
     const view = render(<SessionHeader session={makeSession({ title })} />);

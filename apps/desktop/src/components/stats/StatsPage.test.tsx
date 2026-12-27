@@ -12,11 +12,15 @@ import {
 } from "@/test/tauri-mocks";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { personalStats } from "@/test/personal-stats";
+import type { CallStats } from "@/lib/types";
 import type { DbDictationHistory, DbSession } from "@/lib/db";
 import { useAppStore } from "@/stores/appStore";
 import { StatsPage } from "./StatsPage";
 
-const { getPersonalStats } = vi.hoisted(() => ({ getPersonalStats: vi.fn() }));
+const { getPersonalStats, getCallStats } = vi.hoisted(() => ({
+  getPersonalStats: vi.fn(),
+  getCallStats: vi.fn(),
+}));
 
 vi.mock("@tauri-apps/api/core", () => tauriCoreMock());
 vi.mock("@tauri-apps/api/event", () => tauriEventMock());
@@ -28,6 +32,7 @@ vi.mock("@/lib/tauri", () => tauriCommandsMock());
 vi.mock("@/lib/db", async (original) => ({
   ...(await original<typeof import("@/lib/db")>()),
   getPersonalStats,
+  getCallStats,
 }));
 
 const recording = (n: number, date = "2026-12-22") => ({
@@ -45,6 +50,14 @@ const FULL = personalStats(
   },
 );
 
+const CALLS: CallStats = {
+  usual: { low: 0.18, high: 0.34 },
+  usualCalls: 14,
+  calls: [1, 2, 3, 4, 5]
+    .map((n) => ({ id: `c${n}`, title: `Call ${n}`, date: "2026-12-22", share: n / 10 }))
+    .concat({ id: "c6", title: "Call 6", date: "2026-12-02", share: 0.6 }),
+};
+
 const openSession = vi.fn();
 const filter = () => useAppStore.getState().listFilter;
 const figure = (label: string) => screen.getByText(label).nextElementSibling?.textContent;
@@ -56,8 +69,12 @@ beforeEach(() => {
     listFilter: { type: "stats" },
     personalStats: null,
     personalStatsError: null,
+    callStats: null,
+    callStatsError: null,
+    sessionStatsFor: null,
   });
   getPersonalStats.mockResolvedValue(FULL);
+  getCallStats.mockResolvedValue(CALLS);
 });
 afterEach(() => {
   cleanup();
@@ -174,6 +191,90 @@ describe("StatsPage", () => {
     expect(getPersonalStats).toHaveBeenCalledTimes(1);
     act(() => useAppStore.setState(change()));
     await waitFor(() => expect(getPersonalStats).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe("Calls on the Stats page", () => {
+  const section = async () => {
+    render(<StatsPage />, { wrapper: TooltipProvider });
+    const calls = within(await screen.findByRole("region", { name: "Calls" }));
+    await calls.findByText("Your usual share");
+    return calls;
+  };
+
+  it("shows the usual share and each call's, and opens a call with its stats", async () => {
+    const calls = await section();
+    calls.getByText("Your last 14 calls");
+    calls.getByText("18–34%");
+    expect(calls.getAllByRole("listitem")).toHaveLength(5);
+    await userEvent.click(calls.getByRole("button", { name: /Call 1.*You spoke ?10%/ }));
+    expect(openSession).toHaveBeenCalledWith("c1");
+    expect(useAppStore.getState().sessionStatsFor).toBe("c1");
+    await userEvent.click(calls.getByRole("button", { name: /Show all 6 ?calls/ }));
+    expect(calls.getAllByRole("listitem")).toHaveLength(6);
+  });
+
+  it("lists this week's calls, with the same usual share", async () => {
+    useAppStore.setState({ listFilter: { type: "stats", period: "thisWeek" } });
+    const calls = await section();
+    expect(calls.getAllByRole("listitem")).toHaveLength(5);
+    expect(calls.queryByRole("button", { name: /Show all/ })).toBeNull();
+    calls.getByText("18–34%");
+  });
+
+  it("holds the usual share back until there are ten calls", async () => {
+    getCallStats.mockResolvedValue({ ...CALLS, usual: null, usualCalls: 6 });
+    const calls = await section();
+    calls.getByText("Shown after 10 calls");
+    calls.getByText("Not yet");
+  });
+
+  it("names a call with copied lines instead of giving it a share", async () => {
+    getCallStats.mockResolvedValue({ ...CALLS, calls: [{ ...CALLS.calls[0], share: null }] });
+    const calls = await section();
+    calls.getByRole("button", { name: /Call 1.*Copied lines/ });
+    expect(calls.queryByText(/You spoke/)).toBeNull();
+  });
+
+  it("says when there are no calls, and when they can't be read", async () => {
+    getCallStats.mockResolvedValue({ usual: null, usualCalls: 0, calls: [] });
+    (await section()).getByText("No calls in the last 4 weeks");
+    cleanup();
+    useAppStore.setState({ callStats: null });
+    getCallStats.mockRejectedValue("disk I/O error");
+    render(<StatsPage />, { wrapper: TooltipProvider });
+    await screen.findByText("Couldn't load your calls");
+    // The rest of the page is there.
+    screen.getByText("142 words per minute");
+  });
+
+  it("is left out before the first recording", async () => {
+    getPersonalStats.mockResolvedValue(personalStats({ "2026-12-23": [4, 640, 2] }));
+    render(<StatsPage />, { wrapper: TooltipProvider });
+    await screen.findByText("No recordings yet");
+    expect(screen.queryByRole("region", { name: "Calls" })).toBeNull();
+  });
+});
+
+describe("where the keyboard lands on the Stats page", () => {
+  it("returns to the day that Back came from, once", async () => {
+    render(<StatsPage />, { wrapper: TooltipProvider });
+    await userEvent.click(await screen.findByRole("button", { name: /December 21/ }));
+    const back = filter().backTo;
+    cleanup();
+    useAppStore.setState({ listFilter: back });
+    render(<StatsPage />, { wrapper: TooltipProvider });
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: /December 21/ })),
+    );
+    expect(filter()).toEqual({ type: "stats" });
+  });
+
+  it("starts at Calls when asked to", async () => {
+    useAppStore.setState({ listFilter: { type: "stats", focus: "calls" } });
+    render(<StatsPage />, { wrapper: TooltipProvider });
+    await waitFor(() => expect(document.activeElement?.textContent).toBe("Calls"));
+    expect(filter()).toEqual({ type: "stats" });
   });
 });
 

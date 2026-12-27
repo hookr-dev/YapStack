@@ -5,20 +5,8 @@ import {
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import type { StatsDay } from "@/lib/types";
+import { Mark } from "./marks";
 import { localDay, plural, shortDate } from "./format";
-
-/// The outline stays full strength at every level, so the lightest day is as
-/// easy to see as the darkest.
-const FILL = ["", "bg-chart-5/25", "bg-chart-5/60", "bg-chart-5"];
-
-function Mark({ level, className }: { level: number; className?: string }) {
-  return (
-    <span
-      data-level={level}
-      className={cn("block h-2 rounded-full border border-chart-5", FILL[level], className)}
-    />
-  );
-}
 
 function describe(day: StatsDay): string {
   const date = localDay(day.date).toLocaleDateString(undefined, {
@@ -71,6 +59,7 @@ function DayCell({
         {day.dictations > 0 ? (
           <button
             type="button"
+            data-focus={day.date}
             onClick={() => onOpen(day)}
             className={cn(
               cell,

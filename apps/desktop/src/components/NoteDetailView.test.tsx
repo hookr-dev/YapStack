@@ -1159,3 +1159,44 @@ describe("lines the app hid, where nothing above the transcript mentions them", 
     act(() => useAppStore.setState({ activeSessionId: null, sessions: [] }));
   });
 });
+
+describe("the session stats panel", () => {
+  const open = (over: Partial<DbSession> = {}) => {
+    openRemote({ status: "completed", duration_seconds: 900, ...over }, [makeSegment("a", "hello")]);
+    useAppStore.setState({ sessionStatsFor: null, callStats: null });
+    render(
+      <TooltipProvider>
+        <NoteDetailView />
+      </TooltipProvider>,
+    );
+  };
+  const panel = () => screen.queryByRole("complementary", { name: "Session stats" });
+  const button = () => screen.getByRole("button", { name: /^Session stats/ });
+
+  it("opens and closes from the header, which keeps the keyboard", async () => {
+    open();
+    // The notes take the focus when a session opens.
+    await waitFor(() => expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"));
+    expect(panel()).toBeNull();
+    // By keyboard: without layout, a click anywhere also lands on the divider.
+    act(() => button().focus());
+    await userEvent.keyboard("{Enter}");
+    expect(panel()).toBeTruthy();
+    expect(document.activeElement).toBe(button());
+    expect(button().getAttribute("aria-controls")).toBe(panel()!.id);
+    act(() => screen.getByRole("button", { name: "Close session stats" }).focus());
+    await userEvent.keyboard("{Enter}");
+    expect(panel()).toBeNull();
+    expect(document.activeElement).toBe(button());
+  });
+
+  it("is open when the session was opened from Calls, and not for the next one", () => {
+    open();
+    act(() => useAppStore.setState({ sessionStatsFor: "s-remote" }));
+    expect(panel()).toBeTruthy();
+    act(() =>
+      useAppStore.setState({ selectedSessionId: "b", viewSession: makeSession({ id: "b", status: "completed" }) }),
+    );
+    expect(panel()).toBeNull();
+  });
+});
