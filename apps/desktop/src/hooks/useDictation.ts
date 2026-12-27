@@ -433,18 +433,30 @@ export function useDictation() {
         output_action: slot.outputAction ?? "paste",
       });
 
-      const run = startRun(slot, s.settings);
+      // One start at a time: a start still unanswered belongs to a run that
+      // was given up. It has to be stopped and its listeners taken off first,
+      // because the backend's stop doesn't say which run it means.
+      const runId = dictationIdRef.current;
+      const run = startingRef.current.then(() => startRun(runId, slot, s.settings));
       startingRef.current = run.catch(() => {});
       await run;
     }
 
-    async function startRun(slot: DictationSlot, settings: Settings) {
+    /** Whether `runId` still waits to record or to be transcribed. Not once it
+     *  was cancelled or timed out, or another run has begun. */
+    function awaitsStart(runId: string) {
+      const live = stateRef.current === "recording" || stateRef.current === "transcribing";
+      return live && dictationIdRef.current === runId;
+    }
+
+    async function startRun(currentDictId: string, slot: DictationSlot, settings: Settings) {
+      if (!awaitsStart(currentDictId)) return;
+
       // Set up event listeners before starting live transcription. The
       // backend emits segment + status events with `source_kind`; we filter
       // by both `source_kind === "dictation"` AND matching dictation
       // session_id so a concurrent session's events never leak into this
       // dictation's accumulator.
-      const currentDictId = dictationIdRef.current;
       const segmentUnlisten = await listenEvent(
         EVENTS.LIVE_TRANSCRIPTION_SEGMENT,
         (payload) => {
@@ -524,7 +536,7 @@ export function useDictation() {
         source: "MicOnly",
         mix_config: null,
         language: language,
-        session_id: dictationIdRef.current,
+        session_id: currentDictId,
         // Dictations are not sessions — the synthetic id has no row in
         // `sessions`, so don't insert into `session_audio_parts`. The
         // finalized path is recorded against `dictation_history` instead
@@ -536,6 +548,20 @@ export function useDictation() {
         diarization: settings.diarizationEnabled,
         source_kind: "dictation",
       });
+
+      if (!awaitsStart(currentDictId)) {
+        if (result.status === "error") {
+          console.warn("A dictation that was given up failed to start late:", result.error.message);
+        } else {
+          await commands.stopLiveTranscription("dictation").catch(() => {});
+        }
+        // A cancel of this run cleans up after itself. The next run has no
+        // listeners yet.
+        if (stateRef.current !== "cancelling" || dictationIdRef.current !== currentDictId) {
+          cleanupListeners();
+        }
+        return;
+      }
 
       if (result.status === "error") {
         cleanupListeners();
@@ -553,26 +579,10 @@ export function useDictation() {
         return;
       }
 
-      // Cancelled while starting, and another run has begun since. That one's
-      // state and listeners aren't ours.
-      if (dictationIdRef.current !== currentDictId) {
-        await commands.stopLiveTranscription("dictation").catch(() => {});
-        return;
-      }
-
       // Stopped while starting, as by a quick tap: handleStop waits for the
       // start and carries on from here, with a pill that wasn't shown yet.
       if (stateRef.current === "transcribing") {
         show();
-        return;
-      }
-
-      // Guard: if handleCancel fired while startLiveTranscription was
-      // in-flight, tear down the ghost transcription. Cancel owns its own
-      // cleanup.
-      if (stateRef.current !== "recording") {
-        await commands.stopLiveTranscription("dictation").catch(() => {});
-        if (stateRef.current !== "cancelling") cleanupListeners();
         return;
       }
 

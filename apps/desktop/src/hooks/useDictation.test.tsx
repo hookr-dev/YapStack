@@ -1003,11 +1003,20 @@ describe("a start that doesn't answer", () => {
     expect(pillShows()).toBe(1);
   }, 10_000);
 
-  it("stops the run it was cancelled from, even when the next one has begun", async () => {
+  const OK = { status: "ok", data: { effective_start_epoch_ms: 0 } };
+
+  /** Starts wait for an answer from the test. */
+  function holdStarts() {
     const answers: ((result: unknown) => void)[] = [];
     vi.mocked(commands.startLiveTranscription).mockImplementation(
       () => new Promise((resolve) => void answers.push(resolve as never)),
     );
+    return answers;
+  }
+
+  /** A first run that is cancelled before its start answers, and a second. */
+  async function cancelAndPressAgain() {
+    const answers = holdStarts();
     renderHook(() => useDictation());
     press();
     await waitFor(() => expect(answers).toHaveLength(1));
@@ -1016,15 +1025,90 @@ describe("a start that doesn't answer", () => {
     await waitFor(() => expect(commands.hideOverlayPanel).toHaveBeenCalled(), { timeout: 4000 });
     await new Promise((r) => setTimeout(r, 20));
     press();
-    await waitFor(() => expect(answers).toHaveLength(2));
+    await new Promise((r) => setTimeout(r, 50));
     vi.mocked(commands.stopLiveTranscription).mockClear();
+    return answers;
+  }
 
-    answers[0]({ status: "ok", data: { effective_start_epoch_ms: 0 } });
+  /** The second run records, and hears its words and its end. */
+  async function secondRunDelivers() {
+    await waitFor(() => expect(bubbleStates()).toContain("recording"));
+    const { session_id } = vi.mocked(commands.startLiveTranscription).mock.calls[1][0];
+    const from = { source_kind: "dictation", session_id };
+    vi.mocked(commands.stopLiveTranscription).mockClear();
+    backendEmit(EVENTS.LIVE_TRANSCRIPTION_SEGMENT, { ...from, segments: [{ text: SPOKEN }] });
+    window.dispatchEvent(new CustomEvent("yapstack:dictation-stop"));
     await waitFor(() => expect(commands.stopLiveTranscription).toHaveBeenCalledTimes(1));
+    backendEmit(EVENTS.LIVE_TRANSCRIPTION_STATUS, {
+      ...from,
+      phase: "Stopped",
+      speech_outcome: "heard",
+    });
+    await waitFor(
+      () =>
+        expect(insertDictationHistoryMock).toHaveBeenCalledWith(
+          expect.objectContaining({ id: session_id }),
+        ),
+      { timeout: 3000 },
+    );
+  }
+
+  it("stops an old run that starts late before it starts the next one", async () => {
+    setSlot("paste", "off");
+    const answers = await cancelAndPressAgain();
+    let finishStop!: (result: unknown) => void;
+    vi.mocked(commands.stopLiveTranscription).mockImplementationOnce(
+      () => new Promise((resolve) => (finishStop = resolve as never)),
+    );
+    // The backend's stop names no run, so the next one can't be there yet.
+    expect(answers).toHaveLength(1);
+    answers[0](OK);
+    await waitFor(() => expect(commands.stopLiveTranscription).toHaveBeenCalledTimes(1));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(answers).toHaveLength(1);
     expect(bubbleStates()).not.toContain("recording");
 
-    answers[1]({ status: "ok", data: { effective_start_epoch_ms: 0 } });
-    await waitFor(() => expect(bubbleStates()).toContain("recording"));
+    finishStop({ status: "ok", data: null });
+    await waitFor(() => expect(answers).toHaveLength(2));
+    answers[1](OK);
+    await secondRunDelivers();
+  }, 10_000);
+
+  it("leaves the next run alone when an old start fails late", async () => {
+    setSlot("paste", "off");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const answers = await cancelAndPressAgain();
+    answers[0]({ status: "error", error: { message: "No microphone" } });
+    await waitFor(() => expect(answers).toHaveLength(2));
+    answers[1](OK);
+    await secondRunDelivers();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("late"), "No microphone");
+    warn.mockRestore();
+  }, 10_000);
+
+  it("never starts a run that was cancelled while it waited for the old one", async () => {
+    const answers = await cancelAndPressAgain();
+    vi.mocked(commands.hideOverlayPanel).mockClear();
+    window.dispatchEvent(new CustomEvent("yapstack:dictation-cancel"));
+    await waitFor(() => expect(commands.hideOverlayPanel).toHaveBeenCalled(), { timeout: 4000 });
+    answers[0]({ status: "error", error: { message: "No microphone" } });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(answers).toHaveLength(1);
+  }, 10_000);
+
+  it("says nothing more when the start fails after it gave up", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const answers = holdStarts();
+    renderHook(() => useDictation());
+    press();
+    await waitFor(() => expect(answers).toHaveLength(1));
+    window.dispatchEvent(new CustomEvent("yapstack:dictation-stop"));
+    await waitFor(() => expect(bubbleStates()).toContain("error"), { timeout: 7000 });
+    answers[0]({ status: "error", error: { message: "No microphone" } });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(toast.error).not.toHaveBeenCalled();
+    warn.mockRestore();
   }, 10_000);
 });
 
