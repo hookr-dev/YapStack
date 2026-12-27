@@ -639,8 +639,9 @@ fn read_audio_metadata(path: &Path, format: &'static str) -> Option<(f32, u32)> 
             }
             let mut frames = u64::from(reader.duration());
             if frames == 0 {
-                // The header gets its length when recording stops, so after a crash it says 0
-                // whatever follows it.
+                // The recorder fills in the header's length as it goes. A crash in the first
+                // seconds, or in a build that filled it in only at the end, leaves it at 0
+                // whatever follows.
                 let audio_start = reader.into_inner().stream_position().ok()?;
                 let frame_bytes = u64::from(spec.channels) * u64::from(spec.bits_per_sample / 8);
                 frames = file_len
@@ -1629,14 +1630,21 @@ mod tests {
         (dir, db_path, audio)
     }
 
-    /// What a killed recording leaves: the recorder neither closes the file nor writes its
-    /// length into the header.
+    /// What a killed recording leaves: the recorder never gets to finish the file.
     fn crashed_wav(audio: &Path, session_id: &str) -> PathBuf {
         let path = audio.join(format!("{session_id}.0.wav"));
         let mut writer = yapstack_audio::SessionWavWriter::new(path.clone(), 16_000).unwrap();
         writer.write_samples(&vec![0.1; 16_000 * 5]).unwrap();
         std::mem::forget(writer);
         path
+    }
+
+    /// Leaves `path` as a crash did before the recorder filled in the length as it went.
+    fn clear_header_length(path: &Path) {
+        let mut wav = std::fs::read(path).unwrap();
+        wav[4..8].fill(0);
+        wav[40..44].fill(0);
+        std::fs::write(path, wav).unwrap();
     }
 
     fn session_length(conn: &rusqlite::Connection, id: &str) -> f64 {
@@ -1672,11 +1680,14 @@ mod tests {
 
     #[test]
     fn launch_keeps_a_recording_that_crashed_before_any_transcript() {
-        for me in [None, Some(ME)] {
+        for (me, length_known) in [(None, true), (None, false), (Some(ME), true)] {
             let (_dir, db_path, audio) = library();
             let conn = rusqlite::Connection::open(&db_path).unwrap();
             insert_recording_owned(&conn, CRASHED, "datetime('now')", me);
-            crashed_wav(&audio, CRASHED);
+            let wav = crashed_wav(&audio, CRASHED);
+            if !length_known {
+                clear_header_length(&wav);
+            }
 
             let interrupted = ensure_runtime_schema(&db_path, &audio, me);
 
@@ -1694,6 +1705,7 @@ mod tests {
         for (id, kept_bytes) in [(CRASHED, 0), (HEADER_ONLY, 44)] {
             insert_recording(&conn, id, "datetime('now')");
             let path = crashed_wav(&audio, id);
+            clear_header_length(&path);
             let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
             file.set_len(kept_bytes).unwrap();
         }

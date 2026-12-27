@@ -308,11 +308,11 @@ pub fn write_wav_to_temp(samples: &[f32], sample_rate: u32, channels: u16) -> Re
 // Temp files use prefix "yapstack_capture_", suffix ".wav", persisted (caller must clean up).
 
 /// Incremental streaming WAV writer for long sessions.
-pub struct SessionWavWriter { /* WavWriter<BufWriter<File>>, path, sample_rate, samples_written */ }
+pub struct SessionWavWriter { /* WavWriter<BufWriter<File>>, path, sample_rate, samples_written, header_due_at_sample */ }
 
 impl SessionWavWriter {
     pub fn new(path: PathBuf, sample_rate: u32) -> Result<Self>;  // mono 16-bit PCM
-    pub fn write_samples(&mut self, samples: &[f32]) -> Result<()>;  // append f32→i16
+    pub fn write_samples(&mut self, samples: &[f32]) -> Result<()>;  // append f32→i16; keeps the header's length within seconds of the audio
     pub fn finalize(self) -> Result<(PathBuf, f32)>;  // flush + update header, returns (path, duration_seconds)
     pub fn duration_seconds(&self) -> f32;
 }
