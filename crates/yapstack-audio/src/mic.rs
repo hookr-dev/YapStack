@@ -47,7 +47,9 @@ impl MicrophoneCapture {
     /// Queries the device's default input configuration without starting capture.
     pub fn query_device_config(device_id: Option<&str>) -> Result<DeviceStreamConfig> {
         let device = resolve_input_device(device_id, None)?;
-        let supported = device.default_input_config()?;
+        let supported = device
+            .default_input_config()
+            .map_err(AudioError::device_init)?;
         Ok(DeviceStreamConfig {
             sample_rate: supported.sample_rate(),
             channels: supported.channels(),
@@ -65,7 +67,9 @@ impl MicrophoneCapture {
         // matched again by name on restart.
         let device_actual_name = device_name(&device).unwrap_or_else(|| "unknown".to_string());
 
-        let supported = device.default_input_config()?;
+        let supported = device
+            .default_input_config()
+            .map_err(AudioError::device_init)?;
 
         // Use the device's native config to avoid "unsupported configuration" errors.
         let stream_config = StreamConfig {
@@ -83,13 +87,13 @@ impl MicrophoneCapture {
         let stream = build_capture_stream(
             &device,
             &supported,
-            &stream_config,
+            stream_config,
             &buffer,
             "microphone",
             &self.stream_error,
         )?;
 
-        stream.play()?;
+        stream.play().map_err(AudioError::capture)?;
         info!(
             "microphone capture started on device: {}",
             device_actual_name

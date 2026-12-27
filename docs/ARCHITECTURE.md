@@ -111,7 +111,7 @@ All audio capture and processing. Core of the application.
 - `mixer.rs` — Pure functions for mixing mic + system audio with gain/normalization
 - `export.rs` — WAV file export via `hound` (16-bit PCM, f32 clamping). `SessionWavWriter` for incremental streaming WAV during live sessions.
 - `capture.rs` — Data types: `BufferPositions`, `SeparateExtraction` (the position-based extraction shapes consumed by the live-transcription loop)
-- `error.rs` — `AudioError` enum with `From` impls for cpal and hound errors
+- `error.rs` — `AudioError` enum. cpal errors are mapped per operation (`device_init`, `stream_build`, `capture`); hound errors have a `From` impl
 
 ### yapstack-transcription
 Model management and sidecar client. No parakeet-rs / ort dependencies — those live entirely in the sidecar.
@@ -463,7 +463,7 @@ One can be zero while the other isn't, so both are kept.
 Two coordinated paths recover from a Stream that's gone bad: a *symptom-based* in-loop watchdog for stream errors and stalls, and an *event-driven* device broker for OS device-change auto-failover.
 
 **In-loop watchdog (`check_stream_health()`, every 300 ms tick):**
-1. **cpal error callback flag** (instant) — each capture stream stores an `Arc<AtomicBool>` (`stream_error`) the cpal error callback flips on any stream error. Checked via `mic_has_stream_error()` / `system_has_stream_error()`.
+1. **cpal error callback flag** (instant) — each capture stream stores an `Arc<AtomicBool>` (`stream_error`) the cpal error callback flips when a stream stops or must be rebuilt (overruns and similar notices are only logged). Checked via `mic_has_stream_error()` / `system_has_stream_error()`.
 2. **`write_pos` stall watchdog** (~2 s latency) — `SourceVadState` tracks `last_seen_write_pos` and `last_write_pos_advance`. Stall when `write_pos` hasn't advanced for `STREAM_STALL_THRESHOLD_SECS` (2.0 s).
 
 **Watchdog fields on `SourceVadState`**:
