@@ -89,7 +89,7 @@ The test checks every row's light and dark values against `index.css`. "No consu
 | `--chart-2` | `oklch(0.62 0.10 200)` | `oklch(0.70 0.10 200)` | Chart series 2 (teal) | Charts only. No consumers | As above |
 | `--chart-3` | `oklch(0.60 0.13 20)` | `oklch(0.68 0.13 20)` | Chart series 3 (brick) | Charts only. No consumers | As above |
 | `--chart-4` | `oklch(0.62 0.08 150)` | `oklch(0.68 0.08 150)` | Chart series 4 (sage) | Charts only. No consumers | As above |
-| `--chart-5` | `oklch(0.50 0.012 65)` | `oklch(0.68 0.004 60)` | Chart series 5 (neutral) | Charts only. No consumers | As above |
+| `--chart-5` | `oklch(0.50 0.012 65)` | `oklch(0.68 0.004 60)` | Chart series 5 (neutral) | Charts only: the Stats page's day marks | As above |
 | `--sidebar` | `oklch(0.945 0.012 65)` | `oklch(0.18 0.003 60)` | Sidebar surface, one step off the page | The app sidebar | Other panels |
 | `--sidebar-foreground` | `oklch(0.22 0.010 65)` | `oklch(0.96 0.003 60)` | Ink on `sidebar` | Sidebar text | Elsewhere |
 | `--sidebar-primary` | `oklch(0.22 0.010 65)` | `oklch(0.93 0.004 60)` | shadcn sidebar primary, follows `--primary`. No consumers | Nothing yet (inert) | Adopting it without a manifest decision |
@@ -268,7 +268,7 @@ Recorded, not yet fixed. Each fix is a token or component change and goes throug
 - **Contrast for translucent tokens** (`--border`, `--input` in dark) is not checked: the test only measures opaque `oklch()` pairs. TODO: composite alpha over the surface before measuring if those pairs need a floor.
 - **Type below the scale:** `text-2xs` (11px) is the floor, but `text-[11px]` arbitrary uses remain.
 - **Command palette highlight** is still amber (an allow-listed literal); it is emphasis, not capture, and is the next candidate for a neutral token.
-- **Inert tokens:** `--chart-1` to `--chart-5`, `--sidebar-primary(-foreground)` and `--sidebar-ring` have no consumers.
+- **Inert tokens:** `--chart-1` to `--chart-4`, `--sidebar-primary(-foreground)` and `--sidebar-ring` have no consumers.
 
 ## Owner rulings (2026-12-04)
 
