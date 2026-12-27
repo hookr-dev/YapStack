@@ -105,10 +105,9 @@ import {
   listAllSessionFolders,
   reorderFolders as dbReorderFolders,
   listDictationHistory,
-  deleteDictationHistoryEntry as dbDeleteDictationHistoryEntry,
-  getDictationHistoryEntry,
+  deleteDictations,
   getPersonalStats,
-  clearDictationHistory as dbClearDictationHistory,
+  listDictationAudio,
   clearDictationSessionLink,
   listTags,
   listAllSessionTags,
@@ -1053,8 +1052,56 @@ function reportSessionStartFailure(error: unknown): void {
 
 /** Throws if a recording is left behind, so each caller can say so. */
 async function deleteRecordings(files: RecordingFile[]): Promise<void> {
+  const left = await recordingsLeftAfterDelete(files);
+  if (left.length > 0) throw new Error(`${left.length} recordings were not deleted`);
+}
+
+/** Deletes the recordings and returns the paths of those that couldn't be. */
+async function recordingsLeftAfterDelete(files: RecordingFile[]): Promise<string[]> {
+  if (files.length === 0) return [];
   const result = await commands.deleteAudioFiles(files);
   if (result.status === "error") throw result.error;
+  return result.data;
+}
+
+/**
+ * Deletes one dictation, or with null all of them, audio first. A dictation
+ * whose audio couldn't be deleted stays, because its row is the only record of
+ * where the file is. One added meanwhile stays too.
+ */
+async function deleteDictationsWithAudio(id: string | null): Promise<void> {
+  const dictations = await listDictationAudio(id);
+  const left = new Set<string | null>(
+    await recordingsLeftAfterDelete(
+      dictations.flatMap((d) => (d.path ? [{ owner_id: d.id, path: d.path }] : [])),
+    ),
+  );
+  const kept = dictations.filter((d) => left.has(d.path)).map((d) => d.id);
+  await removeDictationRows(dictations.filter((d) => !left.has(d.path)).map((d) => d.id));
+  if (kept.length === 0) return;
+  toast.error(
+    kept.length === 1
+      ? "A dictation was kept because its audio couldn't be deleted"
+      : `${kept.length.toLocaleString()} dictations were kept because their audio couldn't be deleted`,
+    {
+      id: "dictation-audio-cleanup",
+      duration: 15_000,
+      // The way out when the audio can never be deleted here.
+      action: {
+        label: "Delete text only",
+        onClick: () =>
+          void removeDictationRows(kept).catch((e) =>
+            reportDbFailure("deleteDictationText", "Couldn't delete the text", e),
+          ),
+      },
+    },
+  );
+}
+
+async function removeDictationRows(ids: string[]): Promise<void> {
+  if (ids.length > 0) await deleteDictations(ids);
+  // Reloaded, not filtered: older ones that were kept can now be among the newest.
+  await useAppStore.getState().loadDictationHistory();
 }
 
 /**
@@ -3466,30 +3513,7 @@ function createAppStore() {
 
       deleteDictationHistoryEntry: async (id: string) => {
         try {
-          const entry = await getDictationHistoryEntry(id);
-          if (entry?.wav_file_path) {
-            // Delete by exact path so this matches the per-part trusted-dirs
-            // model (handles WAV or MP3, treats NotFound as no-op). The
-            // legacy session-glob deleter scanned the audio dir and could
-            // miss parts that lived under a custom audio_save_location.
-            // Awaited so a failure (file held by player, perms) is surfaced
-            // before the DB row goes away — otherwise the path is gone and
-            // we have no recovery handle.
-            try {
-              await deleteRecordings([{ owner_id: id, path: entry.wav_file_path }]);
-            } catch (cleanupErr) {
-              console.error(
-                `Failed to delete dictation audio for ${id}:`,
-                cleanupErr,
-                entry.wav_file_path,
-              );
-              toast.error("Audio file was not deleted", {
-                id: `dictation-audio-cleanup-${id}`,
-              });
-            }
-          }
-          await dbDeleteDictationHistoryEntry(id);
-          set({ dictationHistory: get().dictationHistory.filter((h) => h.id !== id) });
+          await deleteDictationsWithAudio(id);
         } catch (e) {
           reportDbFailure(
             "deleteDictationHistoryEntry",
@@ -3501,26 +3525,7 @@ function createAppStore() {
 
       clearDictationHistory: async () => {
         try {
-          // Batch every entry's stored part path into one deleteAudioFiles
-          // call — same per-part trusted-dirs path as the single-entry
-          // delete above; one Tauri call for the whole sweep. Awaited so a
-          // failure surfaces before the DB rows are dropped (otherwise the
-          // paths are gone and any orphans are silent).
-          const files = get().dictationHistory.flatMap((e) =>
-            e.wav_file_path ? [{ owner_id: e.id, path: e.wav_file_path }] : [],
-          );
-          if (files.length > 0) {
-            try {
-              await deleteRecordings(files);
-            } catch (cleanupErr) {
-              console.error("Failed to delete dictation audio batch:", cleanupErr, files);
-              toast.error("Some dictation audio files were not deleted", {
-                id: "dictation-audio-cleanup-batch",
-              });
-            }
-          }
-          await dbClearDictationHistory();
-          set({ dictationHistory: [] });
+          await deleteDictationsWithAudio(null);
         } catch (e) {
           reportDbFailure("clearDictationHistory", "Couldn't clear history", e);
         }
