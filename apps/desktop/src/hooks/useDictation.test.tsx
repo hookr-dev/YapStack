@@ -686,6 +686,8 @@ describe("where a dictation shows", () => {
 
 describe("cancelling a dictation's audio", () => {
   const PATH = "/audio/d.0.wav";
+  /** The file is still there, or its disk isn't connected. */
+  const LEFT = { status: "ok" as const, data: [PATH] };
   const deletions = () => vi.mocked(commands.deleteAudioFiles).mock.calls;
 
   async function cancelOnceRecorded() {
@@ -706,22 +708,19 @@ describe("cancelling a dictation's audio", () => {
   }
 
   afterEach(() => {
-    vi.mocked(commands.audioFilesExist).mockReset().mockResolvedValue([]);
     vi.restoreAllMocks();
   });
 
   it("deletes it once when that works", async () => {
-    vi.mocked(commands.audioFilesExist).mockResolvedValue([false]);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     await cancelOnceRecorded();
-    await waitFor(() => expect(commands.audioFilesExist).toHaveBeenCalledWith([PATH]));
     await new Promise((r) => setTimeout(r, 2300));
     expect(deletions()).toHaveLength(1);
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it("tries again when the file is still there", async () => {
-    vi.mocked(commands.audioFilesExist).mockResolvedValueOnce([true]).mockResolvedValue([false]);
+  it("tries again when the file was left behind", async () => {
+    vi.mocked(commands.deleteAudioFiles).mockResolvedValueOnce(LEFT);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     await cancelOnceRecorded();
     await waitFor(() => expect(deletions()).toHaveLength(2), { timeout: 4000 });
@@ -730,7 +729,7 @@ describe("cancelling a dictation's audio", () => {
   });
 
   it("logs the file when it can't be deleted", async () => {
-    vi.mocked(commands.audioFilesExist).mockResolvedValue([true]);
+    vi.mocked(commands.deleteAudioFiles).mockResolvedValueOnce(LEFT).mockResolvedValueOnce(LEFT);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     await cancelOnceRecorded();
     await waitFor(
@@ -749,11 +748,6 @@ describe("a dictation that ends with no words", () => {
     vi.mocked(commands.polishText).mockImplementation(async (text) =>
       text.trim() && text !== "Um." ? { kind: "text", text } : { kind: "nonActionable" },
     );
-    vi.mocked(commands.audioFilesExist).mockResolvedValue([false]);
-  });
-
-  afterEach(() => {
-    vi.mocked(commands.audioFilesExist).mockReset().mockResolvedValue([]);
   });
 
   async function stopWith(status: Record<string, unknown>, { text = "", warning = false } = {}) {
@@ -896,11 +890,9 @@ describe("a tap released before the dictation has started", () => {
 
   beforeEach(() => {
     vi.mocked(commands.polishText).mockResolvedValue({ kind: "nonActionable" });
-    vi.mocked(commands.audioFilesExist).mockResolvedValue([false]);
   });
 
   afterEach(() => {
-    vi.mocked(commands.audioFilesExist).mockReset().mockResolvedValue([]);
     vi.mocked(commands.startLiveTranscription).mockReset().mockResolvedValue({
       status: "ok",
       data: { effective_start_epoch_ms: 0 },
@@ -1143,7 +1135,6 @@ describe("Escape once the words are on their way out", () => {
 
 describe("a cancelled dictation whose audio is finished late", () => {
   it("deletes it too when the cancel came after the stop", async () => {
-    vi.mocked(commands.audioFilesExist).mockResolvedValue([false]);
     const listening = new Set<Handler>();
     vi.mocked(listen).mockImplementation(async (name, handler) => {
       if (name === EVENTS.SESSION_PART_READY) listening.add(handler as Handler);
@@ -1168,7 +1159,6 @@ describe("a cancelled dictation whose audio is finished late", () => {
   });
 
   it("deletes it when it arrives, once", async () => {
-    vi.mocked(commands.audioFilesExist).mockResolvedValue([false]);
     const unlisten = vi.fn();
     vi.mocked(listen).mockResolvedValue(unlisten);
     renderHook(() => useDictation());

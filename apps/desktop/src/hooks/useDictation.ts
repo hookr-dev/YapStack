@@ -288,7 +288,7 @@ function openAISettings() {
 }
 
 /** Deletes the audio of a dictation that was cancelled or caught no speech,
- *  trying once more if the file is still there, as when another program has
+ *  trying once more if the file is left behind, as when another program has
  *  just opened it. It has no history entry, so the log is the only place left
  *  that names it. */
 async function deleteUnusedAudio(id: string, path: string): Promise<void> {
@@ -297,9 +297,8 @@ async function deleteUnusedAudio(id: string, path: string): Promise<void> {
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     try {
       const result = await commands.deleteAudioFiles([{ owner_id: id, path }]);
+      if (result.status === "ok" && result.data.length === 0) return;
       reason = result.status === "error" ? result.error : undefined;
-      const [left] = await commands.audioFilesExist([path]);
-      if (!left && result.status === "ok") return;
     } catch (e) {
       reason = e;
     }
