@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect, useCallback, forwardRef, memo } from "react";
 import { useAppStore } from "@/stores/appStore";
 import type { DbSegment } from "@/lib/db";
+import { isSegmentHidden } from "@/lib/segment-visibility";
 import { cn, formatTime } from "@/lib/utils";
 import { trackSegmentEdited } from "@/lib/analytics";
 import { EyeOff } from "lucide-react";
@@ -84,7 +85,7 @@ export const EditableSegment = memo(forwardRef<
   const text = segment.text.trim();
   if (!text) return null;
 
-  const isHidden = segment.hidden === 1;
+  const isHidden = isSegmentHidden(segment);
 
   const isMic = segment.source === "Mic";
   const time = formatTime(Math.max(0, segment.audio_offset_seconds));

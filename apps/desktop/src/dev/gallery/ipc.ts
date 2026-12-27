@@ -17,7 +17,7 @@ const NO_AGENTS: AgentConnections = { seq: 0, enabled: false, connected: [] };
 
 /** Stands in for the Tauri runtime in a plain browser: events round-trip
  *  in-page, the database reads from the current `library`, `commands` answers by
- *  name, and every other command resolves to null. */
+ *  name (an `Error` is thrown), and every other command resolves to null. */
 export function installTauriShim(
   library: () => Library,
   commands: Record<string, unknown> = {},
@@ -29,6 +29,7 @@ export function installTauriShim(
         const { query, values } = args as { query: string; values: unknown[] };
         return selectFromLibrary(library(), query, values);
       }
+      if (commands[cmd] instanceof Error) throw commands[cmd];
       return commands[cmd] ?? (cmd === "get_agent_connections" ? NO_AGENTS : null);
     },
     { shouldMockEvents: true },

@@ -93,6 +93,20 @@ describe("BulkActionsBar", () => {
     );
   });
 
+  it("leaves hidden lines out of a copy unless nothing else is selected", async () => {
+    const copy = { ...seg("b", "Mic", "Hi there", 0), auto_hidden_by: "duplicate:x" };
+    render(<BulkActionsBar segments={[SEGMENTS[0], copy]} readOnly={false} />);
+    await userEvent.click(screen.getByRole("button", { name: /copy/i }));
+    expect(writeTextMock).toHaveBeenLastCalledWith("**Them:** Hi there");
+
+    cleanup();
+    useAppStore.setState({ selectedSegmentIds: new Set(["b"]) });
+    render(<BulkActionsBar segments={[SEGMENTS[0], copy]} readOnly={false} />);
+    expect(screen.getByRole("button", { name: /unhide/i })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /copy/i }));
+    expect(writeTextMock).toHaveBeenLastCalledWith("**Me:** Hi there");
+  });
+
   it("renders nothing when no segments are selected", () => {
     useAppStore.setState({ selectedSegmentIds: new Set<string>() });
     const { container } = render(

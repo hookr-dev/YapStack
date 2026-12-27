@@ -31,6 +31,8 @@ const { segmentDbMocks } = vi.hoisted(() => ({
     toggleSegmentHidden: vi.fn(),
     softDeleteSegments: vi.fn(),
     setSegmentsHidden: vi.fn(),
+    hideDuplicateLines: vi.fn(),
+    showDuplicateLines: vi.fn(),
   },
 }));
 
@@ -114,6 +116,16 @@ const SEGMENT_ACTIONS: ReadonlyArray<{
     name: "setSegmentsHidden",
     toastPrefix: "Couldn't update segment visibility",
     run: () => useAppStore.getState().setSegmentsHidden(["seg-1"], true),
+  },
+  {
+    name: "hideDuplicateLines",
+    toastPrefix: "Couldn't hide the copied lines",
+    run: () => useAppStore.getState().hideDuplicateLines("s1", ["seg-1"]),
+  },
+  {
+    name: "showDuplicateLines",
+    toastPrefix: "Couldn't bring the lines back",
+    run: () => useAppStore.getState().showDuplicateLines("s1", ["duplicate:x"]),
   },
 ];
 

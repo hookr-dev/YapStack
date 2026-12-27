@@ -93,6 +93,8 @@ import {
   softDeleteSegments as dbSoftDeleteSegments,
   toggleSegmentHidden as dbToggleSegmentHidden,
   setSegmentsHidden as dbSetSegmentsHidden,
+  hideDuplicateLines as dbHideDuplicateLines,
+  showDuplicateLines as dbShowDuplicateLines,
   createManualSession as dbCreateManualSession,
   deleteFolder as dbDeleteFolder,
   updateFolderParent as dbUpdateFolderParent,
@@ -901,6 +903,10 @@ interface AppState {
   setSegmentAnchor: (id: string | null) => void;
   deleteSegments: (ids: string[]) => Promise<void>;
   setSegmentsHidden: (ids: string[], hidden: boolean) => Promise<void>;
+  /** Hide the user's copies of lines the speakers played. */
+  hideDuplicateLines: (sessionId: string, ids: string[]) => Promise<void>;
+  /** Undo those runs, leaving the user's own hides alone. */
+  showDuplicateLines: (sessionId: string, runs: string[]) => Promise<void>;
 
   // Sidebar
   toggleSidebar: () => void;
@@ -3219,6 +3225,24 @@ function createAppStore() {
             "Couldn't update segment visibility",
             e,
           );
+        }
+      },
+
+      hideDuplicateLines: async (sessionId, ids) => {
+        try {
+          await dbHideDuplicateLines(sessionId, ids);
+          await get().refreshViewSessionSegments();
+        } catch (e) {
+          reportDbFailure("hideDuplicateLines", "Couldn't hide the copied lines", e);
+        }
+      },
+
+      showDuplicateLines: async (sessionId, runs) => {
+        try {
+          await dbShowDuplicateLines(sessionId, runs);
+          await get().refreshViewSessionSegments();
+        } catch (e) {
+          reportDbFailure("showDuplicateLines", "Couldn't bring the lines back", e);
         }
       },
 

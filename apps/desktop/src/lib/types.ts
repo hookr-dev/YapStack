@@ -617,6 +617,40 @@ async searchLibrary(search: LibrarySearch) : Promise<Result<LibraryResults, stri
 }
 },
 /**
+ * The session's lines that came in through the speakers, and those hidden for it.
+ */
+async findDuplicateLines(sessionId: string) : Promise<Result<DuplicateLines, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("find_duplicate_lines", { sessionId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Hides the given lines, leaving out any that changed since they were found.
+ * Returns how many were hidden.
+ */
+async hideDuplicateLines(sessionId: string, ids: string[]) : Promise<Result<number, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("hide_duplicate_lines", { sessionId, ids }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Brings back what the given runs hid.
+ */
+async showDuplicateLines(sessionId: string, runs: string[]) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("show_duplicate_lines", { sessionId, runs }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Typed relay connection probe (T025). Returns a TYPED result the UI branches on:
  * `Unreachable` / `TlsError` / `NotARelay` are distinct classes, and a version gap is
  * advisory metadata on SUCCESS — never a failure. 5s request budget; the app version is
@@ -1478,6 +1512,19 @@ canDecline: boolean;
  */
 pairedNumber: string | null }
 export type DeviceTypeDto = "Input" | "Output"
+export type DuplicateLines = {
+/**
+ * The segments that can be hidden, in time order.
+ */
+copies: string[];
+/**
+ * Whether there are enough of them to offer it.
+ */
+offered: boolean;
+/**
+ * How many more lines are partly copied. They are never hidden.
+ */
+partlyCopied: number; hidden: HiddenRun[] }
 /**
  * Engine capabilities + supported languages for Settings.
  */
@@ -1519,6 +1566,10 @@ export type HandshakeVerdict =
  */
 { verdict: "noAnswer" }
 export type HealthStatus = { status: string; version: string }
+/**
+ * The lines one run hid that are still hidden because of it.
+ */
+export type HiddenRun = { run: string; lines: number }
 /**
  * How the check will be made, for the screen.
  */

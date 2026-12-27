@@ -4,7 +4,7 @@ import { commands } from "./tauri";
 import type { RecordingFile } from "./types";
 import { enqueueAudioForDictation } from "./sync";
 import type { ModelRef } from "./ai";
-import type { LibraryResults, LibrarySearch } from "./types";
+import type { DuplicateLines, LibraryResults, LibrarySearch } from "./types";
 
 // --- Types ---
 
@@ -153,7 +153,12 @@ export interface DbSegment {
   original_text: string | null;
   edited_at: string | null;
   deleted_at: string | null;
+  /** 1 when the user hid the line. Ask `isSegmentHidden`, not this. */
   hidden: number;
+  /** Why the app hid the line and in which run, or null (ADR 0016). */
+  auto_hidden_by?: string | null;
+  /** 1 once the user has shown the line, so the app never hides it. */
+  keep_visible?: number | null;
   // Populated when Parakeet + Sortformer diarization tagged this segment.
   // NULL/undefined for Whisper-transcribed segments and for any row written
   // before migration v11.
@@ -708,10 +713,16 @@ export async function softDeleteSegment(id: string): Promise<void> {
   );
 }
 
+/** Hides the segment if it shows, and shows it if it's hidden by anyone. */
 export async function toggleSegmentHidden(id: string): Promise<void> {
   const db = await getReadyDb();
+  const shows =
+    "hidden = 0 AND (auto_hidden_by IS NULL OR keep_visible IS 1)";
   await db.execute(
-    "UPDATE segments SET hidden = CASE WHEN hidden = 0 THEN 1 ELSE 0 END WHERE id = $1",
+    `UPDATE segments
+     SET hidden = CASE WHEN ${shows} THEN 1 ELSE 0 END,
+         keep_visible = CASE WHEN ${shows} THEN keep_visible ELSE 1 END
+     WHERE id = $1`,
     [id],
   );
 }
@@ -726,17 +737,42 @@ export async function softDeleteSegments(ids: string[]): Promise<void> {
   );
 }
 
+/**
+ * The user's own choice for these segments. `hidden` and `keep_visible` are
+ * written here and in `toggleSegmentHidden` only; the app writes
+ * `auto_hidden_by` only, so neither can undo the other (ADR 0016).
+ */
 export async function setSegmentsHidden(
   ids: string[],
   hidden: boolean,
 ): Promise<void> {
   if (ids.length === 0) return;
   const db = await getReadyDb();
-  const placeholders = ids.map((_, i) => `$${i + 2}`).join(",");
+  const placeholders = ids.map((_, i) => `$${i + 1}`).join(",");
   await db.execute(
-    `UPDATE segments SET hidden = $1 WHERE id IN (${placeholders})`,
-    [hidden ? 1 : 0, ...ids],
+    `UPDATE segments SET ${hidden ? "hidden = 1" : "hidden = 0, keep_visible = 1"}
+     WHERE id IN (${placeholders})`,
+    ids,
   );
+}
+
+// --- Lines the microphone picked up from the speakers (ADR 0016) ---
+
+export async function findDuplicateLines(sessionId: string): Promise<DuplicateLines> {
+  const db = await getReadyDb();
+  return await db.findDuplicateLines(sessionId);
+}
+
+/** Hides these lines, except any that changed since they were found. */
+export async function hideDuplicateLines(sessionId: string, ids: string[]): Promise<number> {
+  const db = await getReadyDb();
+  return await db.hideDuplicateLines(sessionId, ids);
+}
+
+/** Brings back exactly what these runs hid. */
+export async function showDuplicateLines(sessionId: string, runs: string[]): Promise<void> {
+  const db = await getReadyDb();
+  await db.showDuplicateLines(sessionId, runs);
 }
 
 // --- Notes CRUD ---

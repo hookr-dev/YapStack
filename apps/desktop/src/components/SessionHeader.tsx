@@ -31,6 +31,7 @@ import {
   getSession,
 } from "@/lib/db";
 import { segmentsToAttributedMarkdown, segmentsForSpeaker } from "@/lib/export";
+import { isSegmentHidden } from "@/lib/segment-visibility";
 import { speakersFromNames } from "@/lib/speakers";
 import { exportTranscriptToFile } from "@/lib/transcript-export";
 import { trackTranscriptExported } from "@/lib/analytics";
@@ -175,7 +176,7 @@ export function SessionHeader({
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
 
   // Hidden segments are excluded from copy/export.
-  const exportable = segments.filter((s) => s.hidden === 0);
+  const exportable = segments.filter((s) => !isSegmentHidden(s));
   const speakers = speakersFromNames(speakerNames);
   const micCount = exportable.filter((s) => s.source === "Mic").length;
   const systemCount = exportable.filter((s) => s.source === "System").length;

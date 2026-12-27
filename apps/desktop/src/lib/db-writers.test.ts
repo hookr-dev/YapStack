@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 // Capturing db-backend mock: record every execute(query, values) so we can assert
@@ -19,7 +20,10 @@ import {
   createSession,
   markSessionRecording,
   markSessionCompleted,
+  setSegmentsHidden,
+  toggleSegmentHidden,
 } from "@/lib/db";
+import { isSegmentHidden } from "@/lib/segment-visibility";
 
 function lastCall() {
   return executeMock.mock.calls[executeMock.mock.calls.length - 1];
@@ -80,5 +84,44 @@ describe("markSessionCompleted escape hatch (LIVE_SESSION_STATE Q1)", () => {
     expect(query).not.toContain("duration_seconds");
     expect(query).not.toContain("total_segments");
     expect(query).not.toMatch(/SUM\(/i);
+  });
+});
+
+describe("hiding segments (ADR 0016)", () => {
+  const states = [
+    { hidden: 0, auto_hidden_by: null, keep_visible: null },
+    { hidden: 0, auto_hidden_by: "duplicate:x", keep_visible: null },
+    { hidden: 0, auto_hidden_by: "duplicate:x", keep_visible: 1 },
+    { hidden: 1, auto_hidden_by: "duplicate:x", keep_visible: null },
+    { hidden: 1, auto_hidden_by: null, keep_visible: null },
+  ];
+
+  /** Runs what `write` sent against a row in `state`. */
+  async function after(state: (typeof states)[number], write: () => Promise<void>) {
+    executeMock.mockClear();
+    await write();
+    const [query, values] = lastCall();
+    const db = new DatabaseSync(":memory:");
+    db.exec("CREATE TABLE segments (id TEXT, hidden INTEGER, auto_hidden_by TEXT, keep_visible INTEGER)");
+    db.prepare("INSERT INTO segments VALUES ('a', ?, ?, ?)").run(
+      state.hidden,
+      state.auto_hidden_by,
+      state.keep_visible,
+    );
+    db.prepare(query.replace(/\$(\d+)/g, "?$1")).run(...values);
+    const [row] = db.prepare("SELECT hidden, auto_hidden_by, keep_visible FROM segments").all();
+    return row as typeof state;
+  }
+
+  it.each(states)("never writes the app's mark, and does what was asked: %o", async (state) => {
+    const toggled = await after(state, () => toggleSegmentHidden("a"));
+    expect(isSegmentHidden(toggled)).toBe(!isSegmentHidden(state));
+    const hidden = await after(state, () => setSegmentsHidden(["a"], true));
+    expect(hidden.hidden).toBe(1);
+    const shown = await after(state, () => setSegmentsHidden(["a"], false));
+    expect(shown).toMatchObject({ hidden: 0, keep_visible: 1 });
+    for (const row of [toggled, hidden, shown]) {
+      expect(row.auto_hidden_by).toBe(state.auto_hidden_by);
+    }
   });
 });

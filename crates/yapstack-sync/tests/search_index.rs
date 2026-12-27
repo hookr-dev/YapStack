@@ -30,7 +30,8 @@ const WORDS: [&str; 8] = [
 const INDEXES: [(&str, &str, &str); 4] = [
     (
         "segments_fts",
-        "SELECT id, session_id, text FROM segments WHERE deleted_at IS NULL AND hidden = 0",
+        "SELECT id, session_id, text FROM segments WHERE deleted_at IS NULL AND hidden = 0 \
+         AND (auto_hidden_by IS NULL OR keep_visible IS 1)",
         "segment_id UNINDEXED, session_id UNINDEXED, text",
     ),
     (
@@ -52,7 +53,15 @@ const INDEXES: [(&str, &str, &str); 4] = [
 
 fn migrate(conn: &Connection, versions: std::ops::RangeInclusive<i64>) {
     for m in yapstack_schema::migrations() {
-        if versions.contains(&m.version) {
+        if !versions.contains(&m.version) {
+            continue;
+        }
+        // The desktop's runner takes a synced table's new column this way too.
+        if m.sql.trim().starts_with("ALTER TABLE segments")
+            && schema::is_crr(conn, "segments").unwrap()
+        {
+            schema::crsql_alter(conn, "segments", m.sql.trim().trim_end_matches(';')).unwrap();
+        } else {
             conn.execute_batch(m.sql)
                 .unwrap_or_else(|e| panic!("v{}: {e}", m.version));
         }
@@ -294,6 +303,14 @@ impl Device {
                  CASE WHEN deleted_at IS NULL THEN datetime('now') END WHERE id = ?1",
                 &[segment.as_ref()],
             ),
+            11 if self.upgraded && !self.made.is_multiple_of(3) => {
+                let set = [
+                    "auto_hidden_by = 'duplicate:x'",
+                    "auto_hidden_by = NULL",
+                    "hidden = 0, keep_visible = 1",
+                ][rng.gen_range(0..3)];
+                run(&format!("UPDATE segments SET {set} WHERE id = ?1"), &[segment.as_ref()]);
+            }
             11 => run("UPDATE segments SET hidden = 1 - hidden WHERE id = ?1", &[segment.as_ref()]),
             12 => {
                 run("UPDATE segments SET speaker_id = 3 WHERE id = ?1", &[segment.as_ref()]);

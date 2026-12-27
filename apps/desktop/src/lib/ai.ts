@@ -25,6 +25,7 @@ import type { DbSegment } from "./db";
 import type { DbDictationHistory } from "./db";
 import type { ToolCallResult } from "./ai-tools";
 import type { FolderTreeNode } from "./folder-tree";
+import { isSegmentHidden } from "./segment-visibility";
 import {
   resolveSpeakerLabel,
   type SessionSpeakers,
@@ -583,15 +584,16 @@ export function formatSegmentSpeaker(
 
 /**
  * The single visibility gate for AI processing. A segment is eligible to reach
- * any LLM / AI feature only if it is neither hidden nor soft-deleted. Hidden is
- * a user action meaning "keep this in the transcript UI but exclude it from AI";
+ * any LLM / AI feature only if it is neither hidden nor soft-deleted. Hidden, by
+ * the user or by the app as a copy of the other speaker, means "keep this in the
+ * transcript UI but exclude it from AI";
  * deleted is gone entirely. EVERY path that feeds segment text to a model
  * (transcript context, insights, chat tools, auto-tag suggestions) must gate on
  * this — segments are loaded unfiltered for the transcript UI (which renders and
  * un-hides them), so exclusion happens here at the AI boundary, not at load.
  */
 export function isVisibleSegment(seg: DbSegment): boolean {
-  return seg.hidden !== 1 && !seg.deleted_at;
+  return !isSegmentHidden(seg) && !seg.deleted_at;
 }
 
 export function assembleTranscriptContext(

@@ -34,6 +34,7 @@ import {
 import { SessionHeader } from "@/components/SessionHeader";
 import { SystemAudioOffNotice } from "@/components/SystemAudioOffNotice";
 import { ChatView } from "@/components/ChatView";
+import { CompletedTranscript } from "@/components/transcript/CompletedTranscript";
 import { NoteEditor } from "@/components/NoteEditor";
 import { FloatingChatBar } from "@/components/FloatingChatBar";
 import { AIContextProvider } from "@/components/AIContextProvider";
@@ -965,8 +966,8 @@ export function NoteDetailView() {
         <ResizablePanelGroup orientation="horizontal" className="flex-1">
           <ResizablePanel defaultSize="40%" minSize="20%">
             <div className="flex flex-col h-full min-h-0">
-              <ChatView
-                sessionId={selectedSessionId ?? undefined}
+              <CompletedTranscript
+                sessionId={session.id}
                 segments={segments}
                 isEditable={isEditable}
                 currentPlaybackTime={audioPlayable ? playbackTime : undefined}

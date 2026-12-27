@@ -829,5 +829,83 @@ pub fn migrations() -> Vec<Migration> {
             kind: MigrationKind::SyncTrigger,
             schema_effects: &[],
         },
+        Migration {
+            version: 35,
+            description: "add segments.auto_hidden_by (why the app hid a line, and in which run)",
+            // ADR 0016. `<reason>:<run id>`, NULL when the app hasn't hidden the line.
+            // `hidden` stays the user's own. One ALTER per migration, so a CRR DB takes it
+            // through `crsql_alter`, like v16.
+            sql: r#"
+            ALTER TABLE segments ADD COLUMN auto_hidden_by TEXT;
+        "#,
+            kind: MigrationKind::Plain,
+            schema_effects: &[SchemaObject::Column("segments", "auto_hidden_by")],
+        },
+        Migration {
+            version: 36,
+            description:
+                "add segments.keep_visible (the user showed the line, so the app never hides it)",
+            sql: r#"
+            ALTER TABLE segments ADD COLUMN keep_visible INTEGER;
+        "#,
+            kind: MigrationKind::Plain,
+            schema_effects: &[SchemaObject::Column("segments", "keep_visible")],
+        },
+        Migration {
+            version: 37,
+            description: "leave lines the app hid out of the transcript index",
+            // v33's triggers, with "visible" as [`crate::VISIBLE_SEGMENT`] now has it.
+            sql: r#"
+            DROP TRIGGER IF EXISTS segments_ai;
+            DROP TRIGGER IF EXISTS segments_ad;
+            DROP TRIGGER IF EXISTS segments_au;
+
+            CREATE TRIGGER segments_ai AFTER INSERT ON segments
+            WHEN new.deleted_at IS NULL AND new.hidden = 0 AND (new.auto_hidden_by IS NULL OR new.keep_visible IS 1)
+            BEGIN
+                INSERT INTO segments_fts_blocks (session_id)
+                    SELECT new.session_id WHERE NOT EXISTS
+                        (SELECT 1 FROM segments_fts_blocks WHERE session_id = new.session_id);
+                INSERT INTO segments_fts (rowid, segment_id, session_id, text)
+                    SELECT block * 16777216 + next_slot, new.id, new.session_id, new.text
+                    FROM segments_fts_blocks WHERE session_id = new.session_id;
+                UPDATE segments_fts_blocks SET next_slot = next_slot + 1
+                    WHERE session_id = new.session_id;
+            END;
+
+            CREATE TRIGGER segments_ad AFTER DELETE ON segments
+            BEGIN
+                DELETE FROM segments_fts WHERE rowid < 16777216 AND segment_id = old.id;
+                DELETE FROM segments_fts WHERE segment_id = old.id AND rowid BETWEEN
+                    (SELECT block * 16777216 FROM segments_fts_blocks WHERE session_id = old.session_id)
+                    AND (SELECT block * 16777216 + 16777215 FROM segments_fts_blocks WHERE session_id = old.session_id);
+                DELETE FROM segments_fts_blocks WHERE session_id = old.session_id AND NOT EXISTS
+                    (SELECT 1 FROM segments_fts WHERE rowid BETWEEN block * 16777216 AND block * 16777216 + 16777215);
+            END;
+
+            CREATE TRIGGER segments_au AFTER UPDATE OF session_id, text, deleted_at, hidden, auto_hidden_by, keep_visible ON segments
+            WHEN (old.session_id, old.text, old.deleted_at, old.hidden, old.auto_hidden_by, old.keep_visible)
+                IS NOT (new.session_id, new.text, new.deleted_at, new.hidden, new.auto_hidden_by, new.keep_visible)
+            BEGIN
+                DELETE FROM segments_fts WHERE rowid < 16777216 AND segment_id = old.id;
+                DELETE FROM segments_fts WHERE segment_id = old.id AND rowid BETWEEN
+                    (SELECT block * 16777216 FROM segments_fts_blocks WHERE session_id = old.session_id)
+                    AND (SELECT block * 16777216 + 16777215 FROM segments_fts_blocks WHERE session_id = old.session_id);
+                DELETE FROM segments_fts_blocks WHERE session_id = old.session_id AND NOT EXISTS
+                    (SELECT 1 FROM segments_fts WHERE rowid BETWEEN block * 16777216 AND block * 16777216 + 16777215);
+                INSERT INTO segments_fts_blocks (session_id)
+                    SELECT new.session_id WHERE new.deleted_at IS NULL AND new.hidden = 0 AND (new.auto_hidden_by IS NULL OR new.keep_visible IS 1) AND NOT EXISTS
+                        (SELECT 1 FROM segments_fts_blocks WHERE session_id = new.session_id);
+                INSERT INTO segments_fts (rowid, segment_id, session_id, text)
+                    SELECT block * 16777216 + next_slot, new.id, new.session_id, new.text
+                    FROM segments_fts_blocks
+                    WHERE session_id = new.session_id AND new.deleted_at IS NULL AND new.hidden = 0 AND (new.auto_hidden_by IS NULL OR new.keep_visible IS 1);
+                UPDATE segments_fts_blocks SET next_slot = next_slot + 1
+                    WHERE session_id = new.session_id AND new.deleted_at IS NULL AND new.hidden = 0 AND (new.auto_hidden_by IS NULL OR new.keep_visible IS 1);
+            END;
+        "#,
+            kind: MigrationKind::SyncTrigger,
+            schema_effects: &[],
+        },
     ]
 }

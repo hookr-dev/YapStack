@@ -70,6 +70,13 @@ describe("isVisibleSegment (the AI visibility gate)", () => {
     expect(isVisibleSegment(makeSegment({ hidden: 1 }))).toBe(false);
   });
 
+  it("is false for a segment the app hid, until the user shows it", () => {
+    const auto_hidden_by = "duplicate:x";
+    expect(isVisibleSegment(makeSegment({ auto_hidden_by }))).toBe(false);
+    expect(isVisibleSegment(makeSegment({ auto_hidden_by, keep_visible: 1 }))).toBe(true);
+    expect(isVisibleSegment(makeSegment({ auto_hidden_by, keep_visible: 1, hidden: 1 }))).toBe(false);
+  });
+
   it("is false for a soft-deleted segment", () => {
     expect(
       isVisibleSegment(makeSegment({ deleted_at: "2026-01-01T00:00:00Z" })),

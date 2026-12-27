@@ -14,6 +14,12 @@ pub mod search_index;
 
 pub use migrations::{migrations, Migration, MigrationKind, SchemaObject};
 
+/// SQL that is true for a `segments` row the user should see: not deleted, not hidden
+/// by them, and not hidden by the app unless they chose to show it (ADR 0016). Search,
+/// AI context and exports all leave out the rest. v37's triggers spell the same out.
+pub const VISIBLE_SEGMENT: &str = "(deleted_at IS NULL AND hidden = 0 \
+     AND (auto_hidden_by IS NULL OR keep_visible IS 1))";
+
 /// How long a contended connection waits before giving up with `SQLITE_BUSY`.
 /// Matches the sync runtime's generous timeout so a brief writer/reader overlap
 /// serializes rather than erroring.

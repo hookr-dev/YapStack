@@ -3047,20 +3047,19 @@ mod tests {
         .collect()
     }
 
-    /// A fresh install gets `speaker_id` as the last `segments` column, the type the
-    /// renderer used to add, and search indexes a segment written with it.
+    /// A fresh install gets `speaker_id` with the type the renderer used to add, and search indexes a segment written with it.
     #[test]
     fn v31_fresh_install_has_speaker_id_and_search_works() {
         let conn = Connection::open_in_memory().unwrap();
         assert_eq!(run_migrations(&conn).unwrap(), all_versions());
-        let last: (String, String) = conn
+        let kind: String = conn
             .query_row(
-                "SELECT name, type FROM pragma_table_info('segments') ORDER BY cid DESC LIMIT 1",
+                "SELECT type FROM pragma_table_info('segments') WHERE name = 'speaker_id'",
                 [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(last, ("speaker_id".to_string(), "INTEGER".to_string()));
+        assert_eq!(kind, "INTEGER");
 
         insert_segment(&conn, "g1", "quarterly revenue review", 2);
         assert_eq!(segment_search(&conn, "revenue"), vec!["g1"]);
@@ -3253,7 +3252,7 @@ mod tests {
         a.execute("UPDATE segments SET hidden = 1 WHERE id = 'g2'", [])
             .unwrap();
         let before = version(a);
-        assert_eq!(run_migrations(a).unwrap(), vec![33, 34]);
+        assert_eq!(run_migrations(a).unwrap(), vec![33, 34, 35, 36, 37]);
         renumber(a);
         assert_eq!(version(a), before, "nothing to sync");
         assert_crr_triggers_fresh(a);
@@ -3365,7 +3364,10 @@ mod tests {
         let version = conn
             .query_row("SELECT crsql_db_version()", [], |r| r.get::<_, i64>(0))
             .unwrap();
-        assert_eq!(run_migrations(conn).unwrap(), vec![34]);
+        assert_eq!(
+            run_migrations_list(conn, &migrations_below(35)).unwrap(),
+            vec![34]
+        );
         assert_eq!(every_row(conn), rows);
         assert_eq!(
             conn.query_row("SELECT crsql_db_version()", [], |r| r.get::<_, i64>(0))
@@ -3415,7 +3417,10 @@ mod tests {
             .unwrap();
         assert_eq!(index, 0);
         let rows = every_row(conn);
-        assert_eq!(run_migrations(conn).unwrap(), vec![34]);
+        assert_eq!(
+            run_migrations_list(conn, &migrations_below(35)).unwrap(),
+            vec![34]
+        );
         assert_eq!(every_row(conn), rows);
         conn.execute_batch("UPDATE notes SET content = 'penguin' WHERE id = 'n1'")
             .unwrap();
