@@ -21,14 +21,20 @@ const AUDIO_SAVE_LOCATIONS_DDL: &str = "CREATE TABLE IF NOT EXISTS audio_save_lo
     registered_at TEXT NOT NULL DEFAULT (datetime('now'))\
 )";
 
-/// Boot-time patches outside the migration list: sweeps stale `recording` sessions
-/// left by a prior crash and creates `audio_save_locations`. Every other schema
-/// object comes from [`yapstack_schema::migrations`].
+/// Boot-time patches outside the migration list: creates `audio_save_locations`, then
+/// recovers audio files without a part row, then sweeps stale `recording` sessions left by
+/// a prior crash. The sweep deletes a recording with no transcript and no part row, so the
+/// files must be recovered first. Every other schema object comes from
+/// [`yapstack_schema::migrations`].
 /// `me` = this device's `device_fingerprint` (LIVE_SESSION_STATE.md D7), threaded from the
 /// boot call site via `sync::current_device_fingerprint()`. `None` when sync is
 /// unconfigured, the identity is unloadable, or the build has no `sync` feature. It flows
 /// straight into [`close_orphaned_recordings`], which owner-scopes the sweep.
-pub fn ensure_runtime_schema(db_path: &Path, me: Option<&str>) -> Option<InterruptedRecording> {
+pub fn ensure_runtime_schema(
+    db_path: &Path,
+    app_audio_dir: &Path,
+    me: Option<&str>,
+) -> Option<InterruptedRecording> {
     if !db_path.exists() {
         return None;
     }
@@ -62,6 +68,10 @@ pub fn ensure_runtime_schema(db_path: &Path, me: Option<&str>) -> Option<Interru
             tracing::warn!("ensure_runtime_schema: recording folders: {e}");
         }
     }
+    reconcile_audio_parts(
+        db_path,
+        &list_audio_part_directories(db_path, app_audio_dir),
+    );
 
     close_orphaned_recordings(conn, me)
 }
@@ -228,7 +238,8 @@ pub struct InterruptedRecording {
 /// - **FINALIZE** the remaining non-foreign rows not deleted above; the NULL-owner branch
 ///   additionally requires `stale` (a fresh NULL-owner row can be a not-yet-updated live
 ///   peer during rollout). Owned rows are always crashes at the owner's own boot, so they
-///   finalize regardless of staleness.
+///   finalize regardless of staleness. So do sync-off rows with audio but no segments, which
+///   the delete rule would remove at any age without their audio.
 ///
 /// Returns this device's most recent interrupted recording with saved content, if any.
 ///
@@ -246,11 +257,14 @@ fn sweep_orphaned_recordings(
     let has_parts_table = table_exists(conn, "session_audio_parts");
     let stale_modifier = format!("-{RECORDING_STALE_THRESHOLD_MINUTES} minutes");
 
+    let no_segments = "NOT EXISTS (SELECT 1 FROM segments WHERE session_id = sessions.id)";
     let empty_clause = if has_parts_table {
-        "NOT EXISTS (SELECT 1 FROM segments WHERE session_id = sessions.id) \
-         AND NOT EXISTS (SELECT 1 FROM session_audio_parts WHERE session_id = sessions.id)"
+        format!(
+            "{no_segments} \
+             AND NOT EXISTS (SELECT 1 FROM session_audio_parts WHERE session_id = sessions.id)"
+        )
     } else {
-        "NOT EXISTS (SELECT 1 FROM segments WHERE session_id = sessions.id)"
+        no_segments.to_string()
     };
     // ?1 = me (may be NULL). Reused across both predicates. The NULL-safe `IS`
     // operator is deliberate: with plain `=`, `recording_device_id = ?1` yields SQL
@@ -281,7 +295,8 @@ fn sweep_orphaned_recordings(
 
     let duration_expr = if has_parts_table {
         "COALESCE( \
-            (SELECT SUM(duration_seconds) FROM session_audio_parts WHERE session_id = sessions.id), \
+            (SELECT NULLIF(SUM(duration_seconds), 0) FROM session_audio_parts \
+             WHERE session_id = sessions.id), \
             (SELECT MAX(audio_offset_seconds + chunk_duration_seconds) \
              FROM segments WHERE session_id = sessions.id), \
             duration_seconds \
@@ -326,7 +341,9 @@ fn sweep_orphaned_recordings(
          WHERE status = 'recording' \
            AND {not_foreign} \
            AND NOT (({empty_clause}) AND {delete_eligible}) \
-           AND ((?1 IS NOT NULL AND recording_device_id IS ?1) OR ({stale_clause})) \
+           AND ((?1 IS NOT NULL AND recording_device_id IS ?1) \
+                OR (?1 IS NULL AND {no_segments}) \
+                OR ({stale_clause})) \
          RETURNING id"
     );
     let finalized: Vec<String> = conn
@@ -503,8 +520,9 @@ pub(crate) fn recorded_into(conn: &rusqlite::Connection) -> Vec<PathBuf> {
 /// Walks each trusted dir for filenames matching `{session_id}.{part_index}.{wav|mp3}`
 /// whose `(session_id, part_index)` row is missing. INSERT OR IGNORE recovers
 /// the row using duration read from file metadata. Rare orphan recovery —
-/// nominal flow has Rust insert the row inline at finalize time.
-pub fn reconcile_audio_parts(db_path: &Path, dirs: &[PathBuf]) {
+/// nominal flow has Rust insert the row inline at finalize time. A file with no audio gets
+/// no row, so it can't keep an empty session.
+fn reconcile_audio_parts(db_path: &Path, dirs: &[PathBuf]) {
     if !db_path.exists() {
         return;
     }
@@ -556,8 +574,15 @@ pub fn reconcile_audio_parts(db_path: &Path, dirs: &[PathBuf]) {
                 continue;
             }
             let abs = entry.path();
-            let (duration, sample_rate) =
-                read_audio_metadata(&abs, format).unwrap_or((0.0, 48_000));
+            // The MP3 encode deletes its WAV last, so beside a WAV the MP3 may be cut short.
+            if format == "mp3" && abs.with_extension("wav").exists() {
+                continue;
+            }
+            let metadata = read_audio_metadata(&abs, format);
+            if matches!(metadata, Some((0.0, _))) {
+                continue;
+            }
+            let (duration, sample_rate) = metadata.unwrap_or((0.0, 48_000));
             let row = AudioPartRow {
                 session_id: session_id.to_string(),
                 part_index,
@@ -596,20 +621,31 @@ fn parse_part_filename(name: &str) -> Option<(&str, u32, &'static str)> {
 }
 
 /// Returns `(duration_seconds, sample_rate)` for a recovered audio file.
-/// WAV uses `hound`; MP3 parses the first MPEG audio frame header. Returns
-/// `(0.0, 48000)` for unparseable MP3 — playback still works, but resume is
-/// blocked until the part is overwritten by a fresh finalize.
+/// WAV uses `hound`; MP3 parses the first MPEG audio frame header. The duration is `0.0`
+/// only for a file with no audio; `None` means the file can't be read.
 fn read_audio_metadata(path: &Path, format: &'static str) -> Option<(f32, u32)> {
+    let file_len = std::fs::metadata(path).ok()?.len();
+    if file_len == 0 {
+        return Some((0.0, 48_000));
+    }
     match format {
         "wav" => {
+            use std::io::Seek;
             let reader = hound::WavReader::open(path).ok()?;
             let spec = reader.spec();
             let sample_rate = spec.sample_rate;
-            let frames = reader.duration() as f32;
             if sample_rate == 0 {
                 return None;
             }
-            Some((frames / sample_rate as f32, sample_rate))
+            let mut frames = u64::from(reader.duration());
+            if frames == 0 {
+                // The header gets its length when recording stops, so after a crash it says 0
+                // whatever follows it.
+                let audio_start = reader.into_inner().stream_position().ok()?;
+                let frame_bytes = u64::from(spec.channels) * u64::from(spec.bits_per_sample / 8);
+                frames = file_len.saturating_sub(audio_start).checked_div(frame_bytes)?;
+            }
+            Some((frames as f32 / sample_rate as f32, sample_rate))
         }
         "mp3" => {
             // Read the first 64 KiB; that's enough to skip ID3v2 + locate
@@ -617,8 +653,7 @@ fn read_audio_metadata(path: &Path, format: &'static str) -> Option<(f32, u32)> 
             let mut buf = [0u8; 64 * 1024];
             let n = read_prefix(path, &mut buf)?;
             let (bitrate_bps, sample_rate, id3_size) = mp3_first_frame(&buf[..n])?;
-            let file_len = std::fs::metadata(path).ok()?.len() as i64;
-            let body_bits = ((file_len - id3_size as i64).max(0) as f64) * 8.0;
+            let body_bits = file_len.saturating_sub(id3_size as u64) as f64 * 8.0;
             let duration = (body_bits / bitrate_bps as f64) as f32;
             Some((duration, sample_rate))
         }
@@ -1007,7 +1042,7 @@ mod tests {
         };
         let audio = dir.path().join("audio");
         let folders = || {
-            ensure_runtime_schema(&db_path, None);
+            ensure_runtime_schema(&db_path, &audio, None);
             list_audio_part_directories(&db_path, &audio)
         };
 
@@ -1573,6 +1608,165 @@ mod tests {
                 )
                 .unwrap_or_else(|e| panic!("{table} did not index the inserted row: {e}"));
             assert_eq!(hit, id, "{table} indexed the wrong row");
+        }
+    }
+
+    // --- Launch after a crash: the calls `lib.rs` makes, on real files -------------
+
+    const CRASHED: &str = "33333333-3333-4333-8333-333333333333";
+
+    /// A migrated library and its audio folder.
+    fn library() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let (db_path, audio) = (dir.path().join("test.db"), dir.path().join("audio"));
+        std::fs::create_dir(&audio).unwrap();
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        for m in migrations() {
+            conn.execute_batch(m.sql).unwrap();
+        }
+        (dir, db_path, audio)
+    }
+
+    /// What a killed recording leaves: the recorder neither closes the file nor writes its
+    /// length into the header.
+    fn crashed_wav(audio: &Path, session_id: &str) -> PathBuf {
+        let path = audio.join(format!("{session_id}.0.wav"));
+        let mut writer = yapstack_audio::SessionWavWriter::new(path.clone(), 16_000).unwrap();
+        writer.write_samples(&vec![0.1; 16_000 * 5]).unwrap();
+        std::mem::forget(writer);
+        path
+    }
+
+    fn session_length(conn: &rusqlite::Connection, id: &str) -> f64 {
+        conn.query_row(
+            "SELECT duration_seconds FROM sessions WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    fn part_count(conn: &rusqlite::Connection) -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM session_audio_parts", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn assert_near(seconds: f64, expected: f64) {
+        // The last few KB never leave the recorder's buffer.
+        assert!((seconds - expected).abs() < 0.3, "{seconds} s");
+    }
+
+    fn assert_crash_recovered(
+        conn: &rusqlite::Connection,
+        interrupted: Option<InterruptedRecording>,
+    ) {
+        assert!(session_exists(conn, CRASHED), "the recording was deleted");
+        assert_eq!(session_status(conn, CRASHED), "completed");
+        assert_near(session_length(conn, CRASHED), 5.0);
+        let interrupted = interrupted.expect("the notice has nothing to show");
+        assert_eq!(interrupted.session_id, CRASHED);
+        assert_near(interrupted.saved_seconds, 5.0);
+    }
+
+    #[test]
+    fn launch_keeps_a_recording_that_crashed_before_any_transcript() {
+        for me in [None, Some(ME)] {
+            let (_dir, db_path, audio) = library();
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            insert_recording_owned(&conn, CRASHED, "datetime('now')", me);
+            crashed_wav(&audio, CRASHED);
+
+            let interrupted = ensure_runtime_schema(&db_path, &audio, me);
+
+            assert_crash_recovered(&conn, interrupted);
+            assert_eq!(ensure_runtime_schema(&db_path, &audio, me), None);
+            assert_eq!(part_count(&conn), 1);
+        }
+    }
+
+    #[test]
+    fn launch_still_deletes_an_empty_session_whose_file_has_no_audio() {
+        let (_dir, db_path, audio) = library();
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        const HEADER_ONLY: &str = "44444444-4444-4444-8444-444444444444";
+        for (id, kept_bytes) in [(CRASHED, 0), (HEADER_ONLY, 44)] {
+            insert_recording(&conn, id, "datetime('now')");
+            let path = crashed_wav(&audio, id);
+            let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+            file.set_len(kept_bytes).unwrap();
+        }
+
+        assert_eq!(ensure_runtime_schema(&db_path, &audio, None), None);
+
+        assert!(!session_exists(&conn, CRASHED));
+        assert!(!session_exists(&conn, HEADER_ONLY));
+    }
+
+    #[test]
+    fn launch_measures_the_file_or_else_the_transcript() {
+        let (_dir, db_path, audio) = library();
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        const UNREADABLE: &str = "44444444-4444-4444-8444-444444444444";
+        for id in [CRASHED, UNREADABLE] {
+            insert_recording(&conn, id, "datetime('now', '-1 hour')");
+            insert_segment(&conn, id, id, "datetime('now', '-1 hour')");
+        }
+        crashed_wav(&audio, CRASHED);
+        std::fs::write(audio.join(format!("{UNREADABLE}.0.wav")), b"x").unwrap();
+
+        ensure_runtime_schema(&db_path, &audio, None);
+
+        assert_near(session_length(&conn, CRASHED), 5.0);
+        assert_eq!(session_length(&conn, UNREADABLE), 1.0);
+    }
+
+    #[test]
+    fn launch_takes_the_wav_when_the_mp3_encode_was_cut_short() {
+        let (_dir, db_path, audio) = library();
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        insert_recording(&conn, CRASHED, "datetime('now')");
+        let wav = crashed_wav(&audio, CRASHED);
+        // One 64 kbps, 48 kHz frame header, then a little audio.
+        let mut mp3 = vec![0xFF, 0xFB, 0x54, 0xC4];
+        mp3.resize(800, 0);
+        let mp3_path = wav.with_extension("mp3");
+        std::fs::write(&mp3_path, mp3).unwrap();
+        assert!(read_audio_metadata(&mp3_path, "mp3").is_some());
+
+        let interrupted = ensure_runtime_schema(&db_path, &audio, None);
+
+        assert_crash_recovered(&conn, interrupted);
+        assert_eq!(part_count(&conn), 1);
+    }
+
+    /// On a library set up for syncing, launch settles only this device's recording, and
+    /// nothing when it can't tell which device it is.
+    #[cfg(feature = "sync")]
+    #[test]
+    fn launch_on_a_synced_library_settles_only_its_own_crash() {
+        const PEERS: &str = "44444444-4444-4444-8444-444444444444";
+        for me in [Some(ME), None] {
+            let (_dir, db_path, audio) = library();
+            {
+                let db = yapstack_sync::CrsqlDb::open(&db_path).unwrap();
+                yapstack_sync::schema::crr_migrate(db.conn()).unwrap();
+            }
+            let managed = crate::db_service::open_managed(&db_path).unwrap();
+            let conn = managed.conn();
+            for (id, owner) in [(CRASHED, ME), (PEERS, PEER)] {
+                insert_recording_owned(conn, id, "datetime('now', '-1 hour')", Some(owner));
+                crashed_wav(&audio, id);
+            }
+
+            let interrupted = ensure_runtime_schema(&db_path, &audio, me);
+
+            assert_eq!(session_status(conn, PEERS), "recording");
+            if me.is_some() {
+                assert_crash_recovered(conn, interrupted);
+            } else {
+                assert_eq!(interrupted, None);
+                assert_eq!(session_status(conn, CRASHED), "recording");
+            }
         }
     }
 }

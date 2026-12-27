@@ -1,0 +1,2 @@
+### Fixed
+- **A recording cut off before its first words were transcribed is no longer removed.** If YapStack stopped unexpectedly that early, the next launch dropped the recording from your library even though its audio file was still on disk. It now stays in your library, and the "stopped unexpectedly" notice says how much was saved. The audio of a recording cut off like this may not play in the app.

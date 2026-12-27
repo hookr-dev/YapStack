@@ -1058,8 +1058,9 @@ Indexes: `idx_dictation_history_created(created_at)`, `idx_dictation_history_slo
 
 **Runtime schema patches** (in `db::ensure_runtime_schema()`, applied at startup before the command backend serves queries):
 
-- Sweeps stale `recording`-status sessions left by a prior crash (recomputes duration from `session_audio_parts` or `segments`, marks them `completed`).
-- Creates `audio_save_locations` table (idempotent) — every directory the app has written audio into. Used by `scan_missing_audio_parts()` on next startup to recover orphan part files if a row insert was missed.
+- Creates `audio_save_locations` table (idempotent) — every directory the app has written audio into. Startup scans these folders.
+- Adds the missing `session_audio_parts` row for each recording file there that has audio and a session.
+- Then sweeps stale `recording`-status sessions left by a prior crash: deletes those with no transcript and no part row, and marks the rest `completed` with a duration from `session_audio_parts` or `segments`.
 
 The frontend runs no DDL. Every other table, column, index, FTS5 table and trigger comes from the numbered migrations ([ADR 0014](adr/0014-rust-migrations-own-local-schema.md)).
 
