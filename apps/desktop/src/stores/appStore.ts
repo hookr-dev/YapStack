@@ -91,7 +91,6 @@ import {
   updateSegmentText as dbUpdateSegmentText,
   softDeleteSegment as dbSoftDeleteSegment,
   softDeleteSegments as dbSoftDeleteSegments,
-  toggleSegmentHidden as dbToggleSegmentHidden,
   setSegmentsHidden as dbSetSegmentsHidden,
   hideDuplicateLines as dbHideDuplicateLines,
   showDuplicateLines as dbShowDuplicateLines,
@@ -877,7 +876,6 @@ interface AppState {
   // Segment editing actions
   editSegmentText: (segmentId: string, newText: string) => Promise<void>;
   deleteSegment: (segmentId: string) => Promise<void>;
-  toggleSegmentHidden: (segmentId: string) => Promise<void>;
   showHiddenSegments: boolean;
   setShowHiddenSegments: (show: boolean) => void;
   refreshViewSessionSegments: () => Promise<void>;
@@ -3123,20 +3121,6 @@ function createAppStore() {
         }
       },
 
-      toggleSegmentHidden: async (segmentId: string) => {
-        try {
-          await dbToggleSegmentHidden(segmentId);
-          await get().refreshViewSessionSegments();
-          await get().loadSessions();
-        } catch (e) {
-          reportDbFailure(
-            "toggleSegmentHidden",
-            "Couldn't change segment visibility",
-            e,
-          );
-        }
-      },
-
       toggleSegmentSelected: (segmentId, mode, orderedIds) => {
         const state = get();
         const existing = state.selectedSegmentIds;
@@ -3253,7 +3237,6 @@ function createAppStore() {
 
       dismissCopiedLines: (sessionId) => {
         const { settings } = get();
-        if (settings.dismissedCopiedLines.includes(sessionId)) return;
         set({
           settings: {
             ...settings,

@@ -23,7 +23,6 @@ import {
   markSessionCompleted,
   listSessions,
   setSegmentsHidden,
-  toggleSegmentHidden,
   type DbSession,
 } from "@/lib/db";
 import { isSegmentHidden, withoutHiddenByApp } from "@/lib/segment-visibility";
@@ -117,13 +116,12 @@ describe("hiding segments (ADR 0016)", () => {
   }
 
   it.each(states)("never writes the app's mark, and does what was asked: %o", async (state) => {
-    const toggled = await after(state, () => toggleSegmentHidden("a"));
-    expect(isSegmentHidden(toggled)).toBe(!isSegmentHidden(state));
     const hidden = await after(state, () => setSegmentsHidden(["a"], true));
-    expect(hidden.hidden).toBe(1);
+    expect(isSegmentHidden(hidden)).toBe(true);
     const shown = await after(state, () => setSegmentsHidden(["a"], false));
-    expect(shown).toMatchObject({ hidden: 0, keep_visible: 1 });
-    for (const row of [toggled, hidden, shown]) {
+    expect(isSegmentHidden(shown)).toBe(false);
+    expect(shown.keep_visible).toBe(1);
+    for (const row of [hidden, shown]) {
       expect(row.auto_hidden_by).toBe(state.auto_hidden_by);
     }
   });

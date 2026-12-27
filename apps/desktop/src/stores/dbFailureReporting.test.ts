@@ -28,7 +28,6 @@ const { segmentDbMocks } = vi.hoisted(() => ({
   segmentDbMocks: {
     updateSegmentText: vi.fn(),
     softDeleteSegment: vi.fn(),
-    toggleSegmentHidden: vi.fn(),
     softDeleteSegments: vi.fn(),
     setSegmentsHidden: vi.fn(),
     hideDuplicateLines: vi.fn(),
@@ -86,7 +85,7 @@ vi.mock("@/lib/db", async (importOriginal) => {
 
 import { useAppStore } from "./appStore";
 
-/** The five store actions the right-click segment menu drives. */
+/** The store actions that change a transcript's segments. */
 const SEGMENT_ACTIONS: ReadonlyArray<{
   name: string;
   toastPrefix: string;
@@ -101,11 +100,6 @@ const SEGMENT_ACTIONS: ReadonlyArray<{
     name: "deleteSegment",
     toastPrefix: "Couldn't delete segment",
     run: () => useAppStore.getState().deleteSegment("seg-1"),
-  },
-  {
-    name: "toggleSegmentHidden",
-    toastPrefix: "Couldn't change segment visibility",
-    run: () => useAppStore.getState().toggleSegmentHidden("seg-1"),
   },
   {
     name: "deleteSegments",
@@ -125,9 +119,7 @@ const SEGMENT_ACTIONS: ReadonlyArray<{
 ];
 
 describe("changing lines refreshes the session list, whose count depends on them", () => {
-  const LINE_CHANGES = SEGMENT_ACTIONS.filter(({ name }) =>
-    ["deleteSegment", "toggleSegmentHidden", "setSegmentsHidden"].includes(name),
-  );
+  const LINE_CHANGES = SEGMENT_ACTIONS.filter(({ name }) => name !== "editSegmentText");
 
   beforeEach(() => {
     vi.clearAllMocks();

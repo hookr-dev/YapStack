@@ -32,7 +32,7 @@ export function SegmentContextMenu({
 }) {
   const segmentList = useSegmentList();
   const deleteSegment = useAppStore((s) => s.deleteSegment);
-  const toggleSegmentHidden = useAppStore((s) => s.toggleSegmentHidden);
+  const setSegmentsHidden = useAppStore((s) => s.setSegmentsHidden);
   const [targetId, setTargetId] = useState<string | null>(null);
   // "Edit" waits until the menu has closed: while it is open its focus trap
   // pulls focus back from the bubble, and the blur saves and exits the edit.
@@ -128,7 +128,7 @@ export function SegmentContextMenu({
             <>
               <ContextMenuItem
                 onClick={() => {
-                  toggleSegmentHidden(target.id);
+                  setSegmentsHidden([target.id], !isHidden);
                   trackSegmentHidden();
                 }}
               >

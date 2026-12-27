@@ -117,7 +117,7 @@ beforeEach(() => {
     editingSegmentId: null,
     isPlaying: false,
     deleteSegment: vi.fn(),
-    toggleSegmentHidden: vi.fn(),
+    setSegmentsHidden: vi.fn(),
     editSegmentText: vi.fn(),
   });
 });
@@ -197,9 +197,20 @@ describe("ChatView segment context menu", () => {
     openMenuOn("Segment 1");
     expect(menuItemLabels()).toContain("Unhide");
     await userEvent.click(screen.getByRole("menuitem", { name: "Unhide" }));
-    expect(useAppStore.getState().toggleSegmentHidden).toHaveBeenCalledWith(
-      "seg-1",
+    expect(useAppStore.getState().setSegmentsHidden).toHaveBeenCalledWith(["seg-1"], false);
+  });
+
+  it("goes by what the row shows, whoever hid it", async () => {
+    const auto_hidden_by = "duplicate:x";
+    render(
+      view([seg(0, { auto_hidden_by }), seg(1, { auto_hidden_by, keep_visible: 1 })]),
     );
+    openMenuOn("Segment 0");
+    await userEvent.click(screen.getByRole("menuitem", { name: "Unhide" }));
+    expect(useAppStore.getState().setSegmentsHidden).toHaveBeenLastCalledWith(["seg-0"], false);
+    openMenuOn("Segment 1");
+    await userEvent.click(screen.getByRole("menuitem", { name: "Hide" }));
+    expect(useAppStore.getState().setSegmentsHidden).toHaveBeenLastCalledWith(["seg-1"], true);
   });
 
   it("opens from the empty part of a row, not only the bubble", () => {

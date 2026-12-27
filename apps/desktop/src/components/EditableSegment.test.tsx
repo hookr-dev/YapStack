@@ -47,7 +47,7 @@ beforeEach(() => {
   useAppStore.setState({
     editSegmentText: vi.fn(),
     deleteSegment: vi.fn(),
-    toggleSegmentHidden: vi.fn(),
+    setSegmentsHidden: vi.fn(),
     editingSegmentId: null,
   });
 });

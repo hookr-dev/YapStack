@@ -724,20 +724,6 @@ export async function softDeleteSegment(id: string): Promise<void> {
   );
 }
 
-/** Hides the segment if it shows, and shows it if it's hidden by anyone. */
-export async function toggleSegmentHidden(id: string): Promise<void> {
-  const db = await getReadyDb();
-  const shows =
-    "hidden = 0 AND (auto_hidden_by IS NULL OR keep_visible IS 1)";
-  await db.execute(
-    `UPDATE segments
-     SET hidden = CASE WHEN ${shows} THEN 1 ELSE 0 END,
-         keep_visible = CASE WHEN ${shows} THEN keep_visible ELSE 1 END
-     WHERE id = $1`,
-    [id],
-  );
-}
-
 export async function softDeleteSegments(ids: string[]): Promise<void> {
   if (ids.length === 0) return;
   const db = await getReadyDb();
@@ -749,9 +735,9 @@ export async function softDeleteSegments(ids: string[]): Promise<void> {
 }
 
 /**
- * The user's own choice for these segments. `hidden` and `keep_visible` are
- * written here and in `toggleSegmentHidden` only; the app writes
- * `auto_hidden_by` only, so neither can undo the other (ADR 0016).
+ * The user's own choice for these segments, and the only writer of `hidden` and
+ * `keep_visible`. The app writes `auto_hidden_by` only, so neither can undo the
+ * other (ADR 0016).
  */
 export async function setSegmentsHidden(
   ids: string[],
