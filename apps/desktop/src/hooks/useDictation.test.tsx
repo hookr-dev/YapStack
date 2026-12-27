@@ -681,3 +681,60 @@ describe("where a dictation shows", () => {
     expect(toNotch()).toEqual([]);
   });
 });
+
+describe("cancelling a dictation's audio", () => {
+  const PATH = "/audio/d.0.wav";
+  const deletions = () => vi.mocked(commands.deleteAudioFiles).mock.calls;
+
+  async function cancelOnceRecorded() {
+    renderHook(() => useDictation());
+    window.dispatchEvent(
+      new CustomEvent("yapstack:dictation-start", { detail: { slotId: "slot-clean" } }),
+    );
+    await waitFor(() => expect(bubbleStates()).toContain("recording"));
+    const id = vi.mocked(commands.startLiveTranscription).mock.calls[0][0].session_id;
+    backendEmit(EVENTS.SESSION_PART_READY, {
+      session_id: id,
+      file_path: PATH,
+      duration_seconds: 2,
+    });
+    window.dispatchEvent(new CustomEvent("yapstack:dictation-cancel"));
+    await waitFor(() => expect(deletions()).toHaveLength(1));
+    expect(deletions()[0][0]).toEqual([{ owner_id: id, path: PATH }]);
+  }
+
+  afterEach(() => {
+    vi.mocked(commands.audioFilesExist).mockReset().mockResolvedValue([]);
+    vi.restoreAllMocks();
+  });
+
+  it("deletes it once when that works", async () => {
+    vi.mocked(commands.audioFilesExist).mockResolvedValue([false]);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await cancelOnceRecorded();
+    await waitFor(() => expect(commands.audioFilesExist).toHaveBeenCalledWith([PATH]));
+    await new Promise((r) => setTimeout(r, 2300));
+    expect(deletions()).toHaveLength(1);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("tries again when the file is still there", async () => {
+    vi.mocked(commands.audioFilesExist).mockResolvedValueOnce([true]).mockResolvedValue([false]);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await cancelOnceRecorded();
+    await waitFor(() => expect(deletions()).toHaveLength(2), { timeout: 4000 });
+    expect(deletions()[1]).toEqual(deletions()[0]);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("logs the file when it can't be deleted", async () => {
+    vi.mocked(commands.audioFilesExist).mockResolvedValue([true]);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await cancelOnceRecorded();
+    await waitFor(
+      () => expect(warn).toHaveBeenCalledWith(expect.stringContaining("not deleted"), PATH),
+      { timeout: 4000 },
+    );
+    expect(deletions()).toHaveLength(2);
+  });
+});

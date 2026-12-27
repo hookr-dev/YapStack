@@ -42,6 +42,8 @@ const FAILURE_DISPLAY_MS = 4000;
 // How long to wait after stopLiveTranscription for the part to be finalized
 // (session-part-ready) so we can delete it on cancel. Past this we give up.
 const CANCEL_WAV_GRACE_MS = 1500;
+/** Wait before trying again to delete a cancelled dictation's audio. */
+const CANCEL_DELETE_RETRY_MS = 2000;
 
 const BUBBLE_WIDTH = 360;
 const BUBBLE_HEIGHT = 104;
@@ -223,6 +225,25 @@ function openAISettings() {
   store.setSettingsRequest("ai");
   store.navigateTo("settings");
   void focusMainWindow();
+}
+
+/** Deletes the audio of a cancelled dictation, trying once more if the file is
+ *  still there, as when another program has just opened it. It has no history
+ *  entry, so the log is the only place left that names it. */
+async function deleteCancelledAudio(id: string, path: string): Promise<void> {
+  let reason: unknown;
+  for (const wait of [0, CANCEL_DELETE_RETRY_MS]) {
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    try {
+      const result = await commands.deleteAudioFiles([{ owner_id: id, path }]);
+      reason = result.status === "error" ? result.error : undefined;
+      const [left] = await commands.audioFilesExist([path]);
+      if (!left && result.status === "ok") return;
+    } catch (e) {
+      reason = e;
+    }
+  }
+  console.warn("A cancelled dictation's audio was not deleted:", path, ...(reason ? [reason] : []));
 }
 
 /** Manages hold-to-talk dictation lifecycle: start, capture, transcribe, AI, output. Mounted in App.tsx. */
@@ -841,16 +862,8 @@ export function useDictation() {
       }
 
       if (wavInfoRef.current) {
-        // Delete by exact path so we hit the per-part trusted-dirs path
-        // (NotFound treated as no-op) rather than the legacy session-glob
-        // that scans the audio dir. Surface unexpected failures to the
-        // console — this is the only diagnostic for cancel cleanup.
-        const path = wavInfoRef.current.path;
-        try {
-          await commands.deleteAudioFiles([{ owner_id: dictationIdRef.current, path }]);
-        } catch (err) {
-          console.warn("dictation cancel: failed to delete part", path, err);
-        }
+        // Not awaited: a second try mustn't hold up the next dictation.
+        void deleteCancelledAudio(dictationIdRef.current, wavInfoRef.current.path);
       }
 
       cleanupListeners();
