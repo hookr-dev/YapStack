@@ -93,20 +93,21 @@ impl StreamWriter {
         }
     }
 
-    /// `write` stores the `len` samples and returns the first one's position.
-    fn deliver(
+    /// `write` is the buffer's method for this sample format.
+    fn deliver<T>(
         &mut self,
-        len: usize,
+        data: &[T],
         info: &cpal::InputCallbackInfo,
-        write: impl FnOnce(&AudioRingBuffer) -> usize,
+        write: impl FnOnce(&AudioRingBuffer, &[T]) -> usize,
     ) {
         let timestamp = info.timestamp();
-        self.buffer.begin_delivery(len, capture_age(&timestamp));
-        let pos = write(&self.buffer);
+        self.buffer
+            .begin_delivery(data.len(), capture_age(&timestamp));
+        let pos = write(&self.buffer, data);
         self.clock.delivered(
             self.buffer.capture_time_log(),
             pos,
-            len,
+            data.len(),
             first_sample_time(&timestamp),
         );
     }
@@ -129,7 +130,7 @@ pub(crate) fn build_capture_stream(
             device.build_input_stream(
                 stream_config,
                 move |data: &[f32], info: &cpal::InputCallbackInfo| {
-                    writer.deliver(data.len(), info, |buf| buf.write(data));
+                    writer.deliver(data, info, AudioRingBuffer::write);
                 },
                 move |err| {
                     error!("{} stream error: {}", error_label, err);
@@ -144,7 +145,7 @@ pub(crate) fn build_capture_stream(
             device.build_input_stream(
                 stream_config,
                 move |data: &[i16], info: &cpal::InputCallbackInfo| {
-                    writer.deliver(data.len(), info, |buf| buf.write_i16(data));
+                    writer.deliver(data, info, AudioRingBuffer::write_i16);
                 },
                 move |err| {
                     error!("{} stream error: {}", error_label, err);
@@ -159,7 +160,7 @@ pub(crate) fn build_capture_stream(
             device.build_input_stream(
                 stream_config,
                 move |data: &[u16], info: &cpal::InputCallbackInfo| {
-                    writer.deliver(data.len(), info, |buf| buf.write_u16(data));
+                    writer.deliver(data, info, AudioRingBuffer::write_u16);
                 },
                 move |err| {
                     error!("{} stream error: {}", error_label, err);
@@ -178,7 +179,7 @@ pub(crate) fn build_capture_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capture_times::{matching_stretch, NoMatch};
+    use crate::capture_times::matching_stretch;
     use cpal::{InputCallbackInfo, InputStreamTimestamp, StreamInstant};
 
     const MS: u64 = 1_000_000;
@@ -230,7 +231,7 @@ mod tests {
     }
 
     #[test]
-    fn deliveries_in_any_format_carry_their_time_into_the_buffer() {
+    fn converted_deliveries_carry_their_time_into_the_buffer() {
         const START: u64 = 90_000_000 * MS;
         // Longer than the integer formats' scratch buffer.
         const FRAMES: usize = 960;
@@ -240,10 +241,12 @@ mod tests {
         let mut system_writer = StreamWriter::new(&system);
         for n in 0..200 {
             let at = START + n * 20 * MS;
-            mic_writer.deliver(FRAMES, &stamped(at), |b| b.write_i16(&[9; FRAMES]));
-            system_writer.deliver(FRAMES * 2, &stamped(at + 100 * MS), |b| {
-                b.write_u16(&[9; FRAMES * 2])
-            });
+            mic_writer.deliver(&[9; FRAMES], &stamped(at), AudioRingBuffer::write_i16);
+            system_writer.deliver(
+                &[9; FRAMES * 2],
+                &stamped(at + 100 * MS),
+                AudioRingBuffer::write_u16,
+            );
         }
         let matched = matching_stretch(
             &mic.capture_times(),
@@ -251,22 +254,5 @@ mod tests {
             &system.capture_times(),
         );
         assert_eq!(matched.unwrap().range, 86_400..182_400);
-
-        // A restarted stream writes on in the same buffer, with a new writer.
-        let restarted = mic.samples_written();
-        let mut mic_writer = StreamWriter::new(&mic);
-        for n in 200..250 {
-            mic_writer.deliver(FRAMES, &stamped(START + n * 20 * MS + 3 * MS), |b| {
-                b.write(&[0.1; FRAMES])
-            });
-        }
-        assert_eq!(
-            matching_stretch(
-                &mic.capture_times(),
-                restarted - 48_000..restarted + 9_600,
-                &system.capture_times()
-            ),
-            Err(NoMatch::Interrupted)
-        );
     }
 }

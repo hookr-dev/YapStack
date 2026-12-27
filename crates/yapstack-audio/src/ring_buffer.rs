@@ -235,35 +235,25 @@ impl AudioRingBuffer {
         }
     }
 
-    /// [`Self::write`] for i16 samples, converting to f32 via a stack scratch buffer.
-    ///
-    /// Uses a 512-sample scratch buffer (2KB on stack) to avoid heap allocation.
+    /// [`Self::write`] for i16 samples.
     pub fn write_i16(&self, data: &[i16]) -> usize {
-        const SCRATCH_SIZE: usize = 512;
-        let mut scratch = [0.0f32; SCRATCH_SIZE];
-        let mut first = None;
-
-        for chunk in data.chunks(SCRATCH_SIZE) {
-            for (i, &sample) in chunk.iter().enumerate() {
-                scratch[i] = sample as f32 / i16::MAX as f32;
-            }
-            let pos = self.write(&scratch[..chunk.len()]);
-            first.get_or_insert(pos);
-        }
-        first.unwrap_or_else(|| self.write(&[]))
+        self.write_converted(data, |sample| sample as f32 / i16::MAX as f32)
     }
 
-    /// [`Self::write`] for u16 samples, converting to f32 via a stack scratch buffer.
-    ///
-    /// Uses a 512-sample scratch buffer (2KB on stack) to avoid heap allocation.
+    /// [`Self::write`] for u16 samples.
     pub fn write_u16(&self, data: &[u16]) -> usize {
+        self.write_converted(data, |sample| (sample as f32 / u16::MAX as f32) * 2.0 - 1.0)
+    }
+
+    /// Converts through a 2 KB stack buffer, to avoid heap allocation.
+    fn write_converted<T: Copy>(&self, data: &[T], to_f32: impl Fn(T) -> f32) -> usize {
         const SCRATCH_SIZE: usize = 512;
         let mut scratch = [0.0f32; SCRATCH_SIZE];
         let mut first = None;
 
         for chunk in data.chunks(SCRATCH_SIZE) {
-            for (i, &sample) in chunk.iter().enumerate() {
-                scratch[i] = (sample as f32 / u16::MAX as f32) * 2.0 - 1.0;
+            for (out, &sample) in scratch.iter_mut().zip(chunk) {
+                *out = to_f32(sample);
             }
             let pos = self.write(&scratch[..chunk.len()]);
             first.get_or_insert(pos);
