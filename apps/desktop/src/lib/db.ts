@@ -4,7 +4,7 @@ import { commands } from "./tauri";
 import type { RecordingFile } from "./types";
 import { enqueueAudioForDictation } from "./sync";
 import type { ModelRef } from "./ai";
-import type { LibraryResults, LibrarySearch } from "./types";
+import type { LibraryResults, LibrarySearch, PersonalStats, StatsDay } from "./types";
 
 // --- Types ---
 
@@ -815,6 +815,11 @@ export async function searchLibrary(
   });
 }
 
+export async function getPersonalStats(): Promise<PersonalStats> {
+  const db = await getReadyDb();
+  return await db.personalStats();
+}
+
 export async function searchFolders(
   query: string,
 ): Promise<{ id: string; name: string }[]> {
@@ -1231,6 +1236,22 @@ export async function listDictationHistory(
   return await db.select<DbDictationHistory[]>(
     "SELECT * FROM dictation_history ORDER BY created_at DESC LIMIT $1",
     [limit],
+  );
+}
+
+/** Dictations from the end of `day` back: all of that day's, and at least 200
+ *  where there are as many. */
+export async function listDictationHistoryFromDay(
+  day: Pick<StatsDay, "startUtc" | "endUtc">,
+): Promise<DbDictationHistory[]> {
+  const db = await getDb();
+  return await db.select<DbDictationHistory[]>(
+    `SELECT * FROM dictation_history
+     WHERE created_at < $1 AND created_at >= MIN($2, COALESCE(
+       (SELECT created_at FROM dictation_history WHERE created_at < $1
+        ORDER BY created_at DESC LIMIT 1 OFFSET 199), ''))
+     ORDER BY created_at DESC`,
+    [day.endUtc, day.startUtc],
   );
 }
 

@@ -17,7 +17,7 @@ yapstack/
 │   ├── yapstack-crypto/           # E2E primitives: AEAD envelopes, KDFs, roster signing, device pairing (not wired yet), KATs
 │   ├── yapstack-sync/             # Sync engine: CRDT capture/merge, outbox, audio blobs, transport
 │   ├── yapstack-schema/           # Local SQLite schema: migration list, open policy, read-only open
-│   ├── yapstack-library/          # Read-only queries over the local library, for agent access
+│   ├── yapstack-library/          # Read-only queries over the local library, for agent access, search and stats
 │   ├── yapstack-mcp/              # Read-only stdio MCP server binary over yapstack-library
 │   ├── yapstack-server/           # Self-hostable blind relay (axum + Postgres + MinIO)
 │   └── yapstack-entitlements/     # Typed quantitative limits (Limit::Unlimited | Max) + admin contract
@@ -85,6 +85,7 @@ Read-only queries over `yapstack.db` for processes other than the app (ADR 0009)
 - `sessions.rs`, `search.rs`, `transcript.rs`, `notes.rs`, `dictations.rs`, `status.rs` — the bounded, paged queries. Search goes through the FTS5 tables; `EXPLAIN QUERY PLAN` tests pin index use.
 - `search.rs`, `fts.rs` — the search (ADR 0015). Any word matches. Every result, whatever its kind, is scored on one scale: how rare the query's words in that passage are, plus how much its whole session (transcript, notes and title together) is about them for its length. A fixed order above that puts a passage with everything typed first, then a passage with every word, then (for up to three significant words) a session with every word somewhere, then a quoted phrase. In longer queries a session has every word by chance too often for that to lead. Word rarity counts visible matches only. `search(&Connection, …)` takes the caller's connection, as the app does for ⌘K and AI chat (`commands/search.rs`); `Library::search` opens one, for the agent server.
 - `time.rs` — `Window`: `when` keywords and ISO bounds in local time, echoed back with each result.
+- `stats.rs` — the person's own dictation and recording stats, for the app's Stats page. Takes the app's connection and the time now, whose zone decides the days. No text leaves it: words are counted in memory. See [Personal stats](#personal-stats).
 - `markdown.rs` — note HTML to Markdown; segment pills become `[seg:ID]`.
 - `speakers.rs` — the speaker-label rule the app's TypeScript also implements; `vectors/speaker_labels.json` runs in both cargo and vitest.
 - `fixture.rs` (feature `fixture`) — a migrated library on disk for tests.
@@ -501,7 +502,7 @@ Startup also runs `db::ensure_runtime_schema()` *before* the command backend ser
 - **Type generation**: Specta-generated types in `src/lib/types.ts` (auto-generated, excluded from tsconfig). Tauri command wrappers in `src/lib/tauri.ts`.
 - **Serialization queue**: `onLiveSegment` uses a promise queue (`segmentQueueTail`) to prevent concurrent backfill + live events from racing on DB writes.
 - **Hooks**: `useAutoSetup` (engine init), `useCaptureEvents` (backend status push), `useLiveTranscriptionEvents` (segment/phase/backfill/session-part-ready/session-wav-error events), `useCreateSession` (session creation guard), `useDownloadProgress` (model download), `useKeyboardShortcuts` (in-app capture-phase keydown in AppLayout), `useGlobalShortcuts` (Tauri global-shortcut plugin in App.tsx), `useDictation` (hold-to-talk or toggle mode voice dictation lifecycle in App.tsx; also registers Escape as a global hotkey while non-idle for cancel), `useDictationEntry` (per-row state for `DictationFeedEntry` and `DictationTrayItem` — copy/play/move-to-note/delete handlers), `useInsightController` (live insights' picks from the surfaces, and the torn-off Insight card's window, in App.tsx), `useTrayEvents` (listen for tray menu actions, in AppLayout), `useChatMessages` (chat message lifecycle: send, stream, tool execution, undo, DB persistence).
-- **Navigation**: Three views: `"note-list"` | `"note-detail"` | `"settings"`. `ListFilter` supports `{ type: "all" | "pinned" | "folder" | "dictation", folderId?: string }`.
+- **Navigation**: Three views: `"note-list"` | `"note-detail"` | `"settings"`. `ListFilter` supports `{ type: "all" | "pinned" | "folder" | "dictation" | "stats", folderId?: string }`, plus the day Dictation History starts at, where its Back goes, and what the Stats page shows.
 - **Views**: `AppLayout` → `AppSidebar` + main content (`NoteCardList` | `NoteDetailView` | `SettingsPanel`). `NoteDetailView` handles multiple layouts:
   - **Active recording**: `SessionHeader` + `AutoTagSuggestions` + resizable split pane (`ChatView` left with backfill indicator, `NoteEditor` right). Stop / pause-style controls live in `SessionHeader`; the ambient surface (notch, menu-bar pill or taskbar pill) is the one recording indicator outside the app, and its card holds the cross-app Stop.
   - **Completed transcription**: `SessionHeader` + `AudioPlayer` + resizable split pane (`ChatView` left, `NoteEditor` + `NoteHistoryPanel` right)
@@ -924,7 +925,18 @@ Dictation entries are persisted to SQLite via the `dictation_history` table (DB 
 - **Store**: `dictationHistory` state with `loadDictationHistory`, `deleteDictationHistoryEntry`, `clearDictationHistory` actions. Both read the audio paths from the database, delete the audio, then the rows. A row whose audio couldn't be deleted stays
 - **WAV correlation**: On the `session-part-ready` event, matches by UUID to update the history entry's `wav_file_path`/`wav_duration_seconds` (and `session_id` when the dictation slot's output action is `new-note`).
 - **UI**: `DictationHistoryList` (grouped by day, clear all button) + `DictationFeedEntry` (full-width entries in the history list — badges for slot/AI/action, audio playback, context menu with delete/move-to-note). The compact `DictationTrayItem` variant appears in the tray/popover surface; both share state via the `useDictationEntry` hook.
-- **Navigation**: "Dictation" button in `AppSidebar` sets `ListFilter { type: "dictation" }`. `NoteCardList` routes to `DictationHistoryList` when filter is dictation.
+- **Navigation**: "Dictation" button in `AppSidebar` sets `ListFilter { type: "dictation" }`. `NoteCardList` routes to `DictationHistoryList` when filter is dictation. With a `day`, the list starts at that day and reads its own entries (`listDictationHistoryFromDay`), because the store holds only the newest 200.
+
+### Personal stats
+
+The Stats page (`ListFilter { type: "stats" }`) and Dictation History's "This week" line. Unrelated to the anonymous product analytics (`lib/analytics.ts`): nothing here is sent or logged. No tables: `get_personal_stats` works it all out from `dictation_history` and `sessions` on each call, in `yapstack-library`'s `stats.rs`.
+
+- **Days** are local days on this computer. A row belongs to the day its UTC timestamp falls in under the offset in force at that moment, so a day with a clock change is 23 or 25 hours long. Weeks start on Monday. "Last 4 weeks" is this week and the three before it.
+- **Words** are Unicode words of `input_text`, what was said rather than what AI made of it. An entry with no text doesn't count as a dictation.
+- **Pace** is total words over total minutes across the newest 100 dictations of 3 seconds and 5 words or more, shown from 10 dictations and 200 words. iPhone dictations carry no duration, so they count everywhere but here.
+- **Recordings** are completed `transcription` sessions. A session with no stored duration uses the sum of its audio parts.
+- **Refresh**: `usePersonalStats` reloads while mounted when the dictation list, the session list, `syncAppliedSeq`, the local date or the time zone changes. `loadPersonalStats` runs one load at a time, and once more for changes during it.
+- **UI**: `components/stats/`. `DayGrid` shades a day in thirds of the four weeks' busiest day.
 
 ### Dynamic Slots
 

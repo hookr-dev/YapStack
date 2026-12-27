@@ -15,6 +15,7 @@ import { groupSessionsByDay } from "@/lib/utils";
 import { getFolderPath, getDescendantIds } from "@/lib/folder-tree";
 import { ICON_MAP } from "@/lib/folder-constants";
 import { DictationHistoryList } from "@/components/DictationHistoryList";
+import { StatsPage } from "@/components/stats/StatsPage";
 import { START_FROM_EARLIER } from "@/lib/backfill";
 import { BackfillMenuItems } from "@/components/BackfillDropdown";
 
@@ -104,6 +105,9 @@ export function NoteCardList() {
 
   if (listFilter.type === "dictation") {
     return <DictationHistoryList />;
+  }
+  if (listFilter.type === "stats") {
+    return <StatsPage />;
   }
 
   const breadcrumbBar = (

@@ -18,6 +18,7 @@ import { trackSearchUsed } from "@/lib/analytics";
 import { formatShortcutDisplay } from "@/lib/utils";
 import { getBinding } from "@/lib/shortcuts";
 import {
+  ChartNoAxesColumn,
   Mic,
   PenLine,
   FileText,
@@ -251,6 +252,25 @@ export function SearchCommand({
   const matchesQuery = (label: string) =>
     !hasQuery || label.toLowerCase().includes(query.toLowerCase());
 
+  const statsItem = (
+    <CommandItem
+      value="nav-stats"
+      onSelect={() =>
+        handleAction(() => {
+          setListFilter({ type: "stats" });
+          navigateTo("note-list");
+        })
+      }
+    >
+      <ChartNoAxesColumn className="shrink-0 text-muted-foreground" />
+      <span className="text-sm">Stats</span>
+    </CommandItem>
+  );
+  // From four letters, so a word like "standup" doesn't lead here.
+  const typed = query.trim().toLowerCase();
+  const askedForStats =
+    typed.length >= 4 && ("stats".startsWith(typed) || "statistics".startsWith(typed));
+
   const canTogglePin = currentView === "note-detail" && selectedSessionId;
 
   return (
@@ -265,7 +285,9 @@ export function SearchCommand({
       </div>
       <CommandList>
         {/* Empty state when query typed but no results */}
-        {hasQuery && !searching && hits.length === 0 && folderResults.length === 0 && (
+        {askedForStats && <CommandGroup heading="Navigation">{statsItem}</CommandGroup>}
+
+        {hasQuery && !askedForStats && !searching && hits.length === 0 && folderResults.length === 0 && (
           <CommandEmpty>
             <div className="flex flex-col items-center gap-2">
               <Search className="h-10 w-10 text-muted-foreground/30" />
@@ -357,6 +379,7 @@ export function SearchCommand({
                   <CommandShortcut>{shortcut("filter-pinned")}</CommandShortcut>
                 </CommandItem>
               )}
+              {statsItem}
               {folders.map((f) => {
                 if (!matchesQuery(f.name)) return null;
                 const FolderIcon = f.icon ? (ICON_MAP[f.icon] ?? Folder) : Folder;
