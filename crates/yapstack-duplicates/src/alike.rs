@@ -161,10 +161,10 @@ mod tests {
     use super::*;
 
     fn same(a: &str, b: &str) -> bool {
-        let words = |s: &'static str| s.split(' ').collect::<Vec<_>>();
-        let (a, b) = (a.to_string().leak(), b.to_string().leak());
-        assert_eq!(alike(&words(a), &words(b)), alike(&words(b), &words(a)));
-        alike(&words(a), &words(b))
+        let a: Vec<&str> = a.split(' ').collect();
+        let b: Vec<&str> = b.split(' ').collect();
+        assert_eq!(alike(&a, &b), alike(&b, &a));
+        alike(&a, &b)
     }
 
     #[test]

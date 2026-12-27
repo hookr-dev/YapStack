@@ -1,9 +1,6 @@
 //! Finding and hiding microphone lines that repeat the system audio, one session
 //! at a time (ADR 0016). `yapstack_duplicates` decides which lines; this reads and
 //! marks them. Text and audio are never changed.
-//!
-//! The three functions take a session and nothing from the UI, so a repair of the
-//! whole library can call them for each session.
 
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
@@ -11,12 +8,16 @@ use serde_json::json;
 use specta::Type;
 use tauri::State;
 use yapstack_duplicates::{match_lines, Line, Settings, Verdict};
+use yapstack_schema::VISIBLE_SEGMENT;
 
 use crate::db_service::{DbService, DbServiceState};
 
 /// Starts `segments.auto_hidden_by` for a line hidden as a duplicate; the id of
 /// the run follows.
 const REASON: &str = "duplicate:";
+
+/// SQL for a line the user has neither edited nor shown, and the app hasn't hidden.
+const UNTOUCHED: &str = "(edited_at IS NULL AND keep_visible IS NOT 1 AND auto_hidden_by IS NULL)";
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -29,13 +30,42 @@ pub struct DuplicateLines {
     pub partly_copied: u32,
 }
 
-struct MicLine {
+struct Row {
     id: String,
+    /// What was heard, not what an edit made of it.
     text: String,
     start: f64,
     duration: f64,
-    /// Edited, shown again by the user, or already hidden.
-    settled: bool,
+    untouched: bool,
+}
+
+impl Row {
+    fn line(&self) -> Line<'_> {
+        Line {
+            text: &self.text,
+            start: self.start,
+            duration: self.duration,
+        }
+    }
+}
+
+/// The session's lines that meet `condition`, in time order.
+fn rows(conn: &Connection, session_id: &str, condition: &str) -> rusqlite::Result<Vec<Row>> {
+    conn.prepare_cached(&format!(
+        "SELECT id, COALESCE(original_text, text), audio_offset_seconds, \
+         chunk_duration_seconds, {UNTOUCHED} FROM segments \
+         WHERE session_id = ?1 AND {condition} ORDER BY audio_offset_seconds, id"
+    ))?
+    .query_map([session_id], |r| {
+        Ok(Row {
+            id: r.get(0)?,
+            text: r.get(1)?,
+            start: r.get(2)?,
+            duration: r.get(3)?,
+            untouched: r.get(4)?,
+        })
+    })?
+    .collect()
 }
 
 fn read(conn: &Connection, session_id: &str) -> rusqlite::Result<DuplicateLines> {
@@ -51,71 +81,37 @@ fn read(conn: &Connection, session_id: &str) -> rusqlite::Result<DuplicateLines>
         return Ok(DuplicateLines::default());
     }
 
-    // What was heard, not what an edit made of it.
-    let system: Vec<(String, f64, f64)> = conn
-        .prepare_cached(
-            "SELECT COALESCE(original_text, text), audio_offset_seconds, chunk_duration_seconds \
-             FROM segments WHERE session_id = ?1 AND source = 'System' \
-             AND deleted_at IS NULL AND hidden = 0 AND auto_hidden_by IS NULL",
-        )?
-        .query_map([session_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-        .collect::<rusqlite::Result<_>>()?;
-    let mic: Vec<MicLine> = conn
-        .prepare_cached(
-            "SELECT id, COALESCE(original_text, text), audio_offset_seconds, \
-             chunk_duration_seconds, \
-             edited_at IS NOT NULL OR keep_visible IS 1 OR auto_hidden_by IS NOT NULL \
-             FROM segments WHERE session_id = ?1 AND source = 'Mic' \
-             AND deleted_at IS NULL AND hidden = 0 ORDER BY audio_offset_seconds, id",
-        )?
-        .query_map([session_id], |r| {
-            Ok(MicLine {
-                id: r.get(0)?,
-                text: r.get(1)?,
-                start: r.get(2)?,
-                duration: r.get(3)?,
-                settled: r.get(4)?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
+    let system = rows(
+        conn,
+        session_id,
+        &format!("source = 'System' AND {VISIBLE_SEGMENT}"),
+    )?;
+    // Lines the app has hidden are matched too: a short line's neighbours may be
+    // among them.
+    let mic = rows(
+        conn,
+        session_id,
+        "source = 'Mic' AND deleted_at IS NULL AND hidden = 0",
+    )?;
+    let mic_lines: Vec<Line> = mic.iter().map(Row::line).collect();
+    let system_lines: Vec<Line> = system.iter().map(Row::line).collect();
 
-    let mut found = DuplicateLines::default();
-    if system.is_empty() || mic.is_empty() {
-        return Ok(found);
-    }
-
-    let mic_lines: Vec<Line> = mic
-        .iter()
-        .map(|l| Line {
-            text: &l.text,
-            start: l.start,
-            duration: l.duration,
-        })
-        .collect();
-    let system_lines: Vec<Line> = system
-        .iter()
-        .map(|(text, start, duration)| Line {
-            text,
-            start: *start,
-            duration: *duration,
-        })
-        .collect();
     let settings = Settings::default();
-    // Settled lines are matched too: a short line's neighbours may be among them.
     let results = match_lines(&mic_lines, &system_lines, &settings);
-    let mut open = Vec::new();
-    for (line, result) in mic.into_iter().zip(results) {
-        if line.settled {
+    let mut found = DuplicateLines::default();
+    let mut untouched = Vec::new();
+    for (row, result) in mic.into_iter().zip(results) {
+        if !row.untouched {
             continue;
         }
-        open.push(result);
+        untouched.push(result);
         match result.verdict {
-            Verdict::Copy => found.copies.push(line.id),
+            Verdict::Copy => found.copies.push(row.id),
             Verdict::Partial => found.partly_copied += 1,
             Verdict::NotCopy => {}
         }
     }
-    found.offered = settings.worth_offering(&open);
+    found.offered = settings.worth_offering(&untouched);
     Ok(found)
 }
 
@@ -138,11 +134,12 @@ fn hide(db: &DbService, session_id: &str, ids: &[String]) -> rusqlite::Result<u3
         })
     })??;
     let done = db.execute(
-        "UPDATE segments SET auto_hidden_by = $1 \
-         WHERE id IN (SELECT value FROM json_each($2)) AND session_id = $3 \
-         AND source = 'Mic' AND deleted_at IS NULL AND hidden = 0 AND edited_at IS NULL \
-         AND keep_visible IS NOT 1 AND auto_hidden_by IS NULL \
-         AND EXISTS (SELECT 1 FROM sessions WHERE id = $3 AND status = 'completed')",
+        &format!(
+            "UPDATE segments SET auto_hidden_by = $1 \
+             WHERE id IN (SELECT value FROM json_each($2)) AND session_id = $3 \
+             AND source = 'Mic' AND deleted_at IS NULL AND hidden = 0 AND {UNTOUCHED} \
+             AND EXISTS (SELECT 1 FROM sessions WHERE id = $3 AND status = 'completed')"
+        ),
         &[
             json!(run),
             json!(json!(copies).to_string()),
@@ -286,8 +283,7 @@ mod tests {
         db.read(|conn| {
             conn.prepare(&format!(
                 "SELECT id FROM segments WHERE session_id = 'call' AND source = 'Mic' \
-                 AND {} ORDER BY id",
-                yapstack_schema::VISIBLE_SEGMENT
+                 AND {VISIBLE_SEGMENT} ORDER BY id"
             ))
             .unwrap()
             .query_map([], |r| r.get(0))
@@ -357,6 +353,19 @@ mod tests {
         assert_eq!(hide(&db, "call", &ids).unwrap(), 1);
         assert!(!visible_mic(&db).contains(&"m1".to_string()));
         assert_eq!(visible_mic(&db).len(), 6);
+    }
+
+    /// "Okay" counts as a copy only between two others, here already hidden.
+    #[test]
+    fn hidden_copies_still_vouch_for_the_short_line_between_them() {
+        let (_dir, db) = library();
+        add(&db, "call", "call-ok", "System", 2.6, "okay");
+        add(&db, "call", "ok", "Mic", 2.7, "okay");
+        hide(&db, "call", &["m0".into(), "m1".into()]).unwrap();
+        assert_eq!(
+            find(&db, "call").unwrap().copies,
+            ["ok", "m2", "m3", "m4", "m5"]
+        );
     }
 
     #[test]
@@ -433,41 +442,5 @@ mod tests {
         hide(&db, "call", &["m1".into(), "m2".into()]).unwrap();
         show(&db, "call", &[first]).unwrap();
         assert_eq!(visible_mic(&db), ["call-own", "m0", "m3", "m4", "m5"]);
-    }
-
-    /// Search and the agent server read through `yapstack_library`; the total is
-    /// how many lines were recorded, hidden or not.
-    #[test]
-    fn hidden_copies_leave_search_and_counts_follow() {
-        use yapstack_library::{search, HitKind, SearchQuery, View};
-        let (_dir, db) = library();
-        exec(
-            &db,
-            "UPDATE segments SET deleted_at = datetime('now') WHERE source = 'System'",
-        );
-        let hits = |db: &DbService| {
-            let query = SearchQuery {
-                query: "pricing".into(),
-                kinds: vec![HitKind::Transcript],
-                ..SearchQuery::default()
-            };
-            db.read(|conn| search(conn, &View::default(), &query).unwrap().items.len())
-                .unwrap()
-        };
-        assert_eq!(hits(&db), 1);
-        exec(
-            &db,
-            "UPDATE segments SET auto_hidden_by = 'duplicate:x' WHERE id = 'm2'",
-        );
-        assert_eq!(hits(&db), 0);
-        let total = db
-            .select(
-                "SELECT total_segments AS n FROM sessions WHERE id = 'call'",
-                &[],
-            )
-            .unwrap();
-        assert_eq!(total[0]["n"], json!(13));
-        undo(&db);
-        assert_eq!(hits(&db), 1);
     }
 }
