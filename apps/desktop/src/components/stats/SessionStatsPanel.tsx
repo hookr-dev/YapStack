@@ -25,7 +25,14 @@ const WITHOUT: Record<WithoutStats, [why: string, needs?: string]> = {
   ],
   short: ["Stats need a call of 10 minutes or more."],
   littleSpeech: ["Stats need 5 minutes of speech or more."],
-  copiedLines: ["Some lines marked as yours came from the speakers."],
+  copiedLines: [
+    "Some lines marked as yours came from the speakers.",
+    "Your share isn't shown until they're hidden.",
+  ],
+  partlyCopied: [
+    "Some lines marked as yours came from the speakers.",
+    "Your share can't be worked out.",
+  ],
 };
 
 /// Worked out again whenever the lines change: hiding one, or a synced edit, can
@@ -181,7 +188,7 @@ function Talk({
               type="button"
               className="rounded-sm underline decoration-border underline-offset-4 outline-none transition-colors hover:decoration-current focus-visible:ring-[3px] focus-visible:ring-ring/50"
               onClick={() => {
-                setListFilter({ type: "stats", focus: "calls" });
+                setListFilter({ type: "stats", focus: "usualShare" });
                 navigateTo("note-list");
               }}
             >

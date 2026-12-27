@@ -1488,7 +1488,8 @@ usual: UsualShare | null;
  */
 usualCalls: number;
 /**
- * The calls of the last four weeks, newest first.
+ * The recordings of the last four weeks that have a share, or will once their
+ * copied lines are hidden. Newest first.
  */
 calls: StatsCall[] }
 /**
@@ -2111,9 +2112,9 @@ export type StagedQuestionDto = { number: string; name: string; email: string; r
  * The address the account is saved under, for "Forget that account".
  */
 serverUrl: string }
-export type StatsCall = { id: string; title: string; date: string;
+export type StatsCall = { id: string;
 /**
- * Null when copied lines would make it wrong.
+ * Null until its copied lines are hidden.
  */
 share: number | null }
 export type StatsDay = { date: string; dictations: number; words: number;
@@ -2319,9 +2320,14 @@ export type WithoutStats = "notRecorded" | "nothingSaid" |
  */
 "oneTrack" | "onlyYou" | "onlyOthers" | "short" | "littleSpeech" |
 /**
- * Words shown as the person's came in through the speakers.
+ * Words shown as the person's came in through the speakers. Hiding those
+ * lines brings the stats back.
  */
-"copiedLines"
+"copiedLines" |
+/**
+ * The same, in lines that can't be hidden.
+ */
+"partlyCopied"
 
 /** tauri-specta globals **/
 

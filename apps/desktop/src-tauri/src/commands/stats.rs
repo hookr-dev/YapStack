@@ -162,8 +162,11 @@ pub enum WithoutStats {
     OnlyOthers,
     Short,
     LittleSpeech,
-    /// Words shown as the person's came in through the speakers.
+    /// Words shown as the person's came in through the speakers. Hiding those
+    /// lines brings the stats back.
     CopiedLines,
+    /// The same, in lines that can't be hidden.
+    PartlyCopied,
 }
 
 #[derive(Clone, Debug, Serialize, Type)]
@@ -173,7 +176,8 @@ pub struct CallStats {
     pub usual: Option<UsualShare>,
     /// How many calls `usual` covers, or would.
     pub usual_calls: u32,
-    /// The calls of the last four weeks, newest first.
+    /// The recordings of the last four weeks that have a share, or will once their
+    /// copied lines are hidden. Newest first.
     pub calls: Vec<StatsCall>,
 }
 
@@ -189,9 +193,7 @@ pub struct UsualShare {
 #[serde(rename_all = "camelCase")]
 pub struct StatsCall {
     pub id: String,
-    pub title: String,
-    pub date: String,
-    /// Null when copied lines would make it wrong.
+    /// Null until its copied lines are hidden.
     pub share: Option<f64>,
 }
 
@@ -219,6 +221,7 @@ impl From<Result<conversation::Talk, conversation::Without>> for SessionStats {
             Err(W::Short) => WithoutStats::Short,
             Err(W::LittleSpeech) => WithoutStats::LittleSpeech,
             Err(W::CopiedLines) => WithoutStats::CopiedLines,
+            Err(W::PartlyCopied) => WithoutStats::PartlyCopied,
         };
         SessionStats::Without { reason }
     }
@@ -234,8 +237,6 @@ impl From<conversation::Calls> for CallStats {
                 .into_iter()
                 .map(|c| StatsCall {
                     id: c.id,
-                    title: c.title,
-                    date: c.date.to_string(),
                     share: c.share,
                 })
                 .collect(),

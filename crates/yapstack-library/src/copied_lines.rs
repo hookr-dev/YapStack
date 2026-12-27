@@ -56,9 +56,20 @@ pub struct CopiedLines {
     pub offered: bool,
     /// How many more lines are partly copied. They are never hidden.
     pub partly_copied: u32,
-    /// Whether so many of the words shown as the user's are someone else's that
-    /// their share of the talking would be wrong.
-    pub skews_share: bool,
+    /// Whether they put the user's share of the talking wrong.
+    pub skew: Skew,
+}
+
+/// What copied words among the user's own do to their share of the talking.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Skew {
+    /// Too few to matter.
+    #[default]
+    None,
+    /// Hiding the copies puts it right.
+    UntilHidden,
+    /// Too many are in lines that can't be hidden.
+    Lasting,
 }
 
 /// Nothing for a session that is still recording, here or on another device: its
@@ -102,20 +113,22 @@ pub(crate) fn find(lines: &[Line]) -> CopiedLines {
     let results = match_lines(&mic_heard, &system, &settings);
     let mut found = CopiedLines::default();
     let mut open = Vec::new();
-    let mut shown = Vec::new();
+    let (mut shown, mut left) = (Vec::new(), Vec::new());
     for (line, result) in mic.into_iter().zip(results) {
         // A line the user kept is their own, whatever it resembles.
+        let settled = line.edited || line.kept || line.marked;
         if line.visible {
-            shown.push(if line.kept {
-                LineMatch {
-                    verdict: Verdict::NotCopy,
-                    ..result
-                }
-            } else {
-                result
-            });
+            let verdict = match line.kept {
+                true => Verdict::NotCopy,
+                false => result.verdict,
+            };
+            let result = LineMatch { verdict, ..result };
+            shown.push(result);
+            if settled || verdict != Verdict::Copy {
+                left.push(result);
+            }
         }
-        if line.edited || line.kept || line.marked {
+        if settled {
             continue;
         }
         open.push(result);
@@ -126,7 +139,13 @@ pub(crate) fn find(lines: &[Line]) -> CopiedLines {
         }
     }
     found.offered = settings.worth_offering(&open);
-    found.skews_share = found.offered || skews(&shown, &settings);
+    found.skew = if skews(&left, &settings) {
+        Skew::Lasting
+    } else if found.offered || skews(&shown, &settings) {
+        Skew::UntilHidden
+    } else {
+        Skew::None
+    };
     found
 }
 

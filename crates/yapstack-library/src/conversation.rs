@@ -8,10 +8,10 @@
 //! than a share of the words. Very short replies have next to no length there, so
 //! how often the user spoke goes by words.
 
-use chrono::{DateTime, Duration, NaiveDate, TimeZone};
+use chrono::{DateTime, Duration, TimeZone};
 use rusqlite::{Connection, OptionalExtension};
 
-use crate::copied_lines::{find, lines, Line};
+use crate::copied_lines::{find, lines, Line, Skew};
 use crate::stats::{first_day, recordings_since, word_count};
 use crate::time::{at, db_time, parse_db};
 use crate::Result;
@@ -72,8 +72,12 @@ pub enum Without {
     OnlyOthers,
     Short,
     LittleSpeech,
-    /// Words shown as the user's came in through the speakers.
+    /// Words shown as the user's came in through the speakers. Hiding those lines
+    /// brings the stats back.
     CopiedLines,
+    /// The same, in lines that also hold the user's own words, so they can't be
+    /// hidden.
+    PartlyCopied,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -143,10 +147,11 @@ fn share(lines: &[Line], seconds: f64) -> std::result::Result<f64, Without> {
     if you + others < MIN_SPEECH_SECONDS {
         return Err(Without::LittleSpeech);
     }
-    if find(lines).skews_share {
-        return Err(Without::CopiedLines);
+    match find(lines).skew {
+        Skew::None => Ok(you / (you + others)),
+        Skew::UntilHidden => Err(Without::CopiedLines),
+        Skew::Lasting => Err(Without::PartlyCopied),
     }
-    Ok(you / (you + others))
 }
 
 fn talk(lines: &[Line], seconds: f64) -> std::result::Result<Talk, Without> {
@@ -273,13 +278,11 @@ pub struct Usual {
     pub calls: u32,
 }
 
-/// A recording long enough to have a share, with both sides in it.
+/// A recording with a share, or one that will have it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Call {
     pub id: String,
-    pub title: String,
-    pub date: NaiveDate,
-    /// `None` when copied lines would make it wrong.
+    /// `None` until its copied lines are hidden.
     pub share: Option<f64>,
 }
 
@@ -294,7 +297,6 @@ pub fn calls<Tz: TimeZone>(conn: &Connection, now: &DateTime<Tz>) -> Result<Call
     let recordings = recordings_since(&since).rows(conn, |r| {
         Ok((
             r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
             r.get::<_, String>(2)?,
             r.get::<_, Option<f64>>(3)?,
         ))
@@ -302,7 +304,7 @@ pub fn calls<Tz: TimeZone>(conn: &Connection, now: &DateTime<Tz>) -> Result<Call
 
     let mut calls = Vec::new();
     let mut shares = Vec::new();
-    for (id, title, created_at, seconds) in recordings {
+    for (id, created_at, seconds) in recordings {
         let Some(date) = parse_db(&created_at)
             .map(|t| t.with_timezone(&tz).date_naive())
             .filter(|date| *date <= today)
@@ -324,12 +326,7 @@ pub fn calls<Tz: TimeZone>(conn: &Connection, now: &DateTime<Tz>) -> Result<Call
         };
         shares.extend(share.filter(|_| shares.len() < USUAL_CALLS));
         if listed {
-            calls.push(Call {
-                id,
-                title,
-                date,
-                share,
-            });
+            calls.push(Call { id, share });
         }
     }
     Ok(Calls {

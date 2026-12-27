@@ -53,9 +53,10 @@ const FULL = personalStats(
 const CALLS: CallStats = {
   usual: { low: 0.18, high: 0.34 },
   usualCalls: 14,
-  calls: [1, 2, 3, 4, 5]
-    .map((n) => ({ id: `c${n}`, title: `Call ${n}`, date: "2026-12-22", share: n / 10 }))
-    .concat({ id: "c6", title: "Call 6", date: "2026-12-02", share: 0.6 }),
+  calls: [
+    { id: "r1", share: 0.1 },
+    { id: "r2", share: null },
+  ],
 };
 
 const openSession = vi.fn();
@@ -194,65 +195,65 @@ describe("StatsPage", () => {
   });
 });
 
-describe("Calls on the Stats page", () => {
-  const section = async () => {
+describe("shares on the Stats page", () => {
+  const sessions = async () => {
     render(<StatsPage />, { wrapper: TooltipProvider });
-    const calls = within(await screen.findByRole("region", { name: "Calls" }));
-    await calls.findByText("Your usual share");
-    return calls;
+    const section = within(await screen.findByRole("region", { name: "Sessions" }));
+    await section.findByText("Your usual share");
+    return section;
   };
 
-  it("shows the usual share and each call's, and opens a call with its stats", async () => {
-    const calls = await section();
-    calls.getByText("Your last 14 calls");
-    calls.getByText("18–34%");
-    expect(calls.getAllByRole("listitem")).toHaveLength(5);
-    await userEvent.click(calls.getByRole("button", { name: /Call 1.*You spoke ?10%/ }));
-    expect(openSession).toHaveBeenCalledWith("c1");
-    expect(useAppStore.getState().sessionStatsFor).toBe("c1");
-    await userEvent.click(calls.getByRole("button", { name: /Show all 6 ?calls/ }));
-    expect(calls.getAllByRole("listitem")).toHaveLength(6);
+  it("shows the usual share, and each session's beside its length", async () => {
+    const section = await sessions();
+    await section.findByText("18–34%");
+    section.getByText(/your last 14 calls of 10 minutes or more with both sides recorded/);
+    expect(screen.queryByRole("region", { name: "Calls" })).toBeNull();
+    await userEvent.click(section.getByRole("button", { name: /Recording 1.*30 min ?You 10%/ }));
+    expect(openSession).toHaveBeenCalledWith("r1");
+    expect(useAppStore.getState().sessionStatsFor).toBe("r1");
   });
 
-  it("lists this week's calls, with the same usual share", async () => {
-    useAppStore.setState({ listFilter: { type: "stats", period: "thisWeek" } });
-    const calls = await section();
-    expect(calls.getAllByRole("listitem")).toHaveLength(5);
-    expect(calls.queryByRole("button", { name: /Show all/ })).toBeNull();
-    calls.getByText("18–34%");
+  it("names copied lines, which can be hidden, and leaves other sessions blank", async () => {
+    const section = await sessions();
+    await section.findByRole("button", { name: /Recording 2.*Copied lines/ });
+    const blank = section.getByRole("button", { name: /Recording 3.*30 min$/ });
+    await userEvent.click(blank);
+    expect(openSession).toHaveBeenCalledWith("r3");
+    expect(useAppStore.getState().sessionStatsFor).toBeNull();
   });
 
   it("holds the usual share back until there are ten calls", async () => {
     getCallStats.mockResolvedValue({ ...CALLS, usual: null, usualCalls: 6 });
-    const calls = await section();
-    calls.getByText("Shown after 10 calls");
-    calls.getByText("Not yet");
+    const section = await sessions();
+    await section.findByText("Not yet");
+    section.getByText(/Shown after 10 calls of 10 minutes or more/);
   });
 
-  it("names a call with copied lines instead of giving it a share", async () => {
-    getCallStats.mockResolvedValue({ ...CALLS, calls: [{ ...CALLS.calls[0], share: null }] });
-    const calls = await section();
-    calls.getByRole("button", { name: /Call 1.*Copied lines/ });
-    expect(calls.queryByText(/You spoke/)).toBeNull();
+  it("keeps the usual share in a week without recordings", async () => {
+    getPersonalStats.mockResolvedValue({
+      ...FULL,
+      thisWeek: { ...FULL.thisWeek, recordings: 0 },
+    });
+    useAppStore.setState({ listFilter: { type: "stats", period: "thisWeek" } });
+    const section = await sessions();
+    section.getByText("No recordings this week");
+    await section.findByText("18–34%");
   });
 
-  it("says when there are no calls, and when they can't be read", async () => {
-    getCallStats.mockResolvedValue({ usual: null, usualCalls: 0, calls: [] });
-    (await section()).getByText("No calls in the last 4 weeks");
-    cleanup();
-    useAppStore.setState({ callStats: null });
-    getCallStats.mockRejectedValue("disk I/O error");
-    render(<StatsPage />, { wrapper: TooltipProvider });
-    await screen.findByText("Couldn't load your calls");
-    // The rest of the page is there.
-    screen.getByText("142 words per minute");
+  it("lists the sessions when their shares can't be read, and tries again", async () => {
+    getCallStats.mockRejectedValueOnce("disk I/O error");
+    const section = await sessions();
+    await section.findByText("Couldn't work it out");
+    expect(section.getAllByRole("listitem")).toHaveLength(5);
+    await userEvent.click(section.getByRole("button", { name: "Try again" }));
+    await section.findByText("18–34%");
   });
 
-  it("is left out before the first recording", async () => {
+  it("has no usual share before the first recording", async () => {
     getPersonalStats.mockResolvedValue(personalStats({ "2026-12-23": [4, 640, 2] }));
     render(<StatsPage />, { wrapper: TooltipProvider });
     await screen.findByText("No recordings yet");
-    expect(screen.queryByRole("region", { name: "Calls" })).toBeNull();
+    expect(screen.queryByText("Your usual share")).toBeNull();
   });
 });
 
@@ -270,10 +271,10 @@ describe("where the keyboard lands on the Stats page", () => {
     expect(filter()).toEqual({ type: "stats" });
   });
 
-  it("starts at Calls when asked to", async () => {
-    useAppStore.setState({ listFilter: { type: "stats", focus: "calls" } });
+  it("starts at the usual share when asked to", async () => {
+    useAppStore.setState({ listFilter: { type: "stats", focus: "usualShare" } });
     render(<StatsPage />, { wrapper: TooltipProvider });
-    await waitFor(() => expect(document.activeElement?.textContent).toBe("Calls"));
+    await waitFor(() => expect(document.activeElement?.textContent).toBe("Your usual share"));
     expect(filter()).toEqual({ type: "stats" });
   });
 });

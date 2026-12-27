@@ -107,6 +107,7 @@ export const SESSION_STATS_STATES: GalleryState[] = [
   state("session-stats-open", "Open", TALK),
   state("session-stats-narrow", "Narrowest window", TALK, narrow),
   state("session-stats-copied-lines", "Copied lines", "copiedLines"),
+  state("session-stats-partly-copied", "Copied lines that can't be hidden", "partlyCopied"),
   state("session-stats-iphone", "iPhone recording", "oneTrack", { mine: true }),
   state("session-stats-one-side", "Only your side", "onlyYou", { mine: true }),
   state("session-stats-short", "Too short", "short", narrow),

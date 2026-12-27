@@ -98,10 +98,10 @@ describe("SessionStatsPanel", () => {
     await screen.findByText("You >99%");
   });
 
-  it("leads from the usual share to Stats at Calls", async () => {
+  it("leads from the usual share to its row in Stats", async () => {
     open();
     await userEvent.click(await screen.findByRole("button", { name: "Your usual is 18–34%" }));
-    expect(useAppStore.getState().listFilter).toEqual({ type: "stats", focus: "calls" });
+    expect(useAppStore.getState().listFilter).toEqual({ type: "stats", focus: "usualShare" });
     expect(useAppStore.getState().currentView).toBe("note-list");
   });
 
@@ -154,8 +154,16 @@ describe("SessionStatsPanel", () => {
     getSessionStats.mockResolvedValue(without("copiedLines"));
     open({ onReview });
     await screen.findByText("Some lines marked as yours came from the speakers.");
+    screen.getByText("Your share isn't shown until they're hidden.");
     await userEvent.click(screen.getByRole("button", { name: "Review copied lines" }));
     expect(onReview).toHaveBeenCalledOnce();
+  });
+
+  it("says when hiding lines wouldn't bring the share back", async () => {
+    getSessionStats.mockResolvedValue(without("partlyCopied"));
+    open({ onReview });
+    await screen.findByText("Your share can't be worked out.");
+    expect(screen.queryByRole("button", { name: "Review copied lines" })).toBeNull();
   });
 
   it("works the stats out again when the lines change", async () => {

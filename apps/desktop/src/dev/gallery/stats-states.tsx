@@ -90,10 +90,8 @@ const early = () => sampleStats((ago) => (ago < 2 ? 2 - ago : 0), [], null);
 export const CALLS: CallStats = {
   usual: { low: 0.18, high: 0.34 },
   usualCalls: 14,
-  calls: [0.27, 0.08, 0.41, null, 0.22, 0.31, 0.19].map((share, i) => ({
+  calls: [0.27, 0.08, undefined, null, 0.22, 0.31, 0.19].flatMap((share, i) => share === undefined ? [] : ({
     id: `ses-stats-${i}`,
-    title: TITLES[i % TITLES.length],
-    date: isoDay(new Date(Date.now() - i * 1.5 * DAY)),
     share,
   })),
 };
@@ -165,20 +163,20 @@ const none = { library: () => EMPTY_LIBRARY, store: () => ({ listFilter: { type:
 
 export const STATS_STATES: GalleryState[] = [
   state("stats-four-weeks", "Last 4 weeks", full),
-  state("stats-calls", "Calls", full, { type: "stats", focus: "calls" }),
+  state("stats-share", "Usual share", full, { type: "stats", focus: "usualShare" }),
   state(
-    "stats-calls-early",
+    "stats-share-early",
     "Fewer than ten calls",
     full,
-    { type: "stats", focus: "calls" },
+    { type: "stats", focus: "usualShare" },
     {},
     { usual: null, usualCalls: 2, calls: CALLS.calls.slice(0, 2) },
   ),
   state(
-    "stats-calls-failed",
-    "Calls couldn't load",
+    "stats-share-failed",
+    "Shares couldn't load",
     full,
-    { type: "stats", focus: "calls" },
+    { type: "stats", focus: "usualShare" },
     {},
     new Error("disk I/O error"),
   ),
@@ -189,10 +187,10 @@ export const STATS_STATES: GalleryState[] = [
   state("stats-failed", "Couldn't load", () => Promise.reject("disk I/O error"), undefined, none),
   state("stats-narrow", "Narrowest window", full, undefined, { width: 800, height: 600 }),
   state(
-    "stats-calls-narrow",
-    "Calls in the narrowest window",
+    "stats-share-narrow",
+    "Shares in the narrowest window",
     full,
-    { type: "stats", focus: "calls" },
+    { type: "stats", focus: "usualShare", allRecordings: true },
     { width: 800, height: 600 },
   ),
   state("stats-history", "Dictation history with this week", full, { type: "dictation" }),

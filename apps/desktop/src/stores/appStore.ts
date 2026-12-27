@@ -503,9 +503,8 @@ export interface ListFilter {
   /** What the Stats page shows, kept here so Back returns to it as it was. */
   period?: StatsPeriodKey;
   allRecordings?: boolean;
-  allCalls?: boolean;
-  /** Where the keyboard starts on the Stats page: at Calls, or at a day of its
-   *  grid by date. Cleared once it is there. */
+  /** Where the keyboard starts on the Stats page: at the usual share,
+   *  or at a day of its grid by date. Cleared once it is there. */
   focus?: string;
 }
 

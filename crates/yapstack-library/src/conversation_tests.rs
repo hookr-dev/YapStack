@@ -271,7 +271,25 @@ fn partly_copied_lines_leave_no_share_when_they_are_many() {
     (4..8).for_each(half);
     let found = crate::copied_lines::copied_lines(fx.conn(), "call").unwrap();
     assert_eq!((found.offered, found.partly_copied), (false, 8));
+    assert_eq!(read(&fx, "call"), Err(Without::PartlyCopied));
+    // Nothing to do about it, so the list doesn't name it.
+    assert!(calls(fx.conn(), &now()).unwrap().calls.is_empty());
+}
+
+#[test]
+fn hiding_the_copies_is_only_offered_as_the_way_when_it_is_enough() {
+    let fx = Fixture::new();
+    call(&fx, "call", "2026-12-01");
+    let heard = |n: usize, words: &str| {
+        line(&fx, "call", "Mic", n as f64 * 10.0 + 0.2, 10.0, words);
+    };
+    (0..6).for_each(|n| heard(n, &say(n * 10, 8)));
     assert_eq!(read(&fx, "call"), Err(Without::CopiedLines));
+    for n in 10..18 {
+        let copied: Vec<String> = say(n * 10, 8).split(' ').map(String::from).collect();
+        heard(n, &format!("{} {}", copied[..4].join(" "), say(500 + n, 4)));
+    }
+    assert_eq!(read(&fx, "call"), Err(Without::PartlyCopied));
 }
 
 #[test]

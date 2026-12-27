@@ -953,10 +953,10 @@ The Stats page (`ListFilter { type: "stats" }`) and Dictation History's "This we
   - *Share*: the user's speech over all speech, in time, with overlapping lines of one side counted once. A line's length is its first word to its last. Windows and Intel Macs lose the last word's length, on both sides alike, so a share of time is nearer the truth than a share of words.
   - *Times spoken*: runs of the user's lines with pauses under 2 seconds and three words or more. *Parts*: which five minutes have 5 seconds of their speech. *Longest stretch*: no pause of 2 seconds and nobody else speaking for a second.
   - *Usual share*: the median of the newest 20 calls within 90 days, and one typical deviation either side, worked out as log-odds. Shown from 10 calls.
-  - *No share* for an iPhone recording (one line holds everyone), a one-sided one, or one where copied lines are 10% of the user's words. Partly copied lines count toward that for the words that are copied, and lines the user chose to keep don't.
+  - *No share* for an iPhone recording (one line holds everyone), a one-sided one, or one where copied lines are 10% of the user's words. Partly copied lines count toward that for the words that are copied, and lines the user chose to keep don't. The panel says whether hiding the copies would bring the share back.
   - `get_session_stats` works out one session. `get_call_stats` reads the calls of the four weeks, and older ones only until it has 20. The session list never asks for either, so it isn't slowed.
 - **Refresh**: `usePersonalStats` reloads while mounted when the dictation list, the session list, `syncAppliedSeq`, the local date or the time zone changes. `loadPersonalStats` runs one load at a time, and once more for changes during it. `useCallStats` does the same for calls, separately, because it reads transcripts. The session panel works its figures out again whenever the session's lines change.
-- **UI**: `components/stats/`. `DayGrid` shades a day in thirds of the four weeks' busiest day. `SessionStatsPanel` sits in `NoteDetailView`, open for the session in `sessionStatsFor`. `ListFilter.focus` says where the keyboard starts on the page: at Calls, or at the day Back came from.
+- **UI**: `components/stats/`. `DayGrid` shades a day in thirds of the four weeks' busiest day. `SessionStatsPanel` sits in `NoteDetailView`, open for the session in `sessionStatsFor`. `ListFilter.focus` says where the keyboard starts on the page: at the usual share, or at the day Back came from.
 
 ### Dynamic Slots
 
