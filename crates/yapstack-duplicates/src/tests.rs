@@ -144,13 +144,15 @@ fn a_word_heard_differently_is_still_a_copy() {
 #[test]
 fn one_line_can_cover_two_and_two_can_cover_one() {
     let both = "we should move the launch to May and tell the others about it today";
-    let parts = [
-        line(0.0, 2.6, "We should move the launch to May."),
-        line(2.7, 2.6, "And tell the others about it today."),
-    ];
+    let parts = |at: f64| {
+        [
+            line(at, 2.6, "We should move the launch to May."),
+            line(at + 2.7, 2.6, "And tell the others about it today."),
+        ]
+    };
     let whole = [line(0.1, 5.2, both)];
-    assert_eq!(verdicts(&whole, &parts), [Copy]);
-    assert_eq!(verdicts(&parts, &whole), [Copy, Copy]);
+    assert_eq!(verdicts(&whole, &parts(0.0)), [Copy]);
+    assert_eq!(verdicts(&parts(0.2), &whole), [Copy, Copy]);
 }
 
 #[test]
@@ -387,6 +389,23 @@ fn the_users_voice_coming_back_is_not_a_copy() {
         assert_eq!(call([-delay; 6]), [NotCopy; 6], "{delay}");
     }
     assert_eq!(call([-0.2, -0.8, -0.4, 0.1, -0.6, -0.3]), [NotCopy; 6]);
+}
+
+/// It can come back within a few hundredths of a second, with word times
+/// further out than that.
+#[test]
+fn a_voice_that_comes_back_almost_at_once_is_not_a_copy() {
+    for delay in [0.01, 0.02, 0.035] {
+        assert_eq!(call([-delay; 6]), [NotCopy; 6], "{delay}");
+    }
+    assert_eq!(call([-0.02, 0.09, -0.12, 0.04, -0.03, -0.06]), [NotCopy; 6]);
+}
+
+/// Speakers close to the microphone add next to nothing.
+#[test]
+fn a_copy_heard_almost_at_once_is_found() {
+    assert_eq!(call([0.01; 6]), [Copy; 6]);
+    assert_eq!(call([0.02, -0.09, 0.12, -0.04, 0.03, 0.06]), [Copy; 6]);
 }
 
 /// Recognisers place the same speech a little differently, so single lines of a

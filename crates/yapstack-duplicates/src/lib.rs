@@ -77,8 +77,8 @@ pub struct Settings {
     /// wrong. More are the user's own.
     pub max_misheard: f64,
     /// Least typical delay, in seconds, of the microphone's clear matches behind
-    /// the system audio. Below it the session has no copies: the call sent the
-    /// user's voice back. Not zero, because word times are estimates.
+    /// the system audio. Below it the session has no copies: speakers can only
+    /// be heard after they play, so the call may have sent the user's voice back.
     pub min_session_delay: f64,
     /// The same for one line, in a session that has copies.
     pub min_line_delay: f64,
@@ -105,7 +105,7 @@ impl Default for Settings {
             partial_share: 0.3,
             max_own_words: 0,
             max_misheard: 1.0,
-            min_session_delay: -0.05,
+            min_session_delay: 0.0,
             min_line_delay: -0.5,
             run_gap: 10.0,
             max_line_seconds: 60.0,
