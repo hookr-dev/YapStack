@@ -1070,7 +1070,7 @@ async function deleteDictationsWithAudio(id: string | null): Promise<void> {
     {
       id: "dictation-audio-cleanup",
       duration: 15_000,
-      // The way out when the audio is on a disk that is gone for good.
+      // The way out when the audio can never be deleted here.
       action: {
         label: "Delete text only",
         onClick: () =>
