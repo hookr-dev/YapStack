@@ -122,7 +122,8 @@ impl SileroVad {
             // Don't crash the live loop on a transient inference error —
             // the next poll tick will retry with fresh audio.
             warn!("silero inference failed: {e}");
-            self.note_unchecked(resampled.len() as f32 / TARGET_SAMPLE_RATE_HZ as f32);
+            // Always loses a frame, even on a short read that completed one.
+            self.missed_audio = true;
             return Vec::new();
         }
         self.note_scores(&probs);
