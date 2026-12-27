@@ -574,13 +574,13 @@ Every `check_*` reads status without prompting; only `request_screen_capture_per
 | Command | Args | Returns |
 |---------|------|---------|
 | `delete_session_wav` | `session_id, audio_save_location?` | `()` |
-| `delete_audio_files` | `files: Vec<RecordingFile>` (`{ owner_id, path }`) | `()` (or `Err(CommandError)` whose message lists every path that failed) |
+| `delete_audio_files` | `files: Vec<RecordingFile>` (`{ owner_id, path }`) | `Vec<String>`, the path of every recording that wasn't deleted |
 
 `delete_session_wav` is the legacy session-glob cleanup path used by `clearAllSessions` and for sessions that pre-date the v15 `session_audio_parts` migration. Real per-part cleanup goes through `delete_audio_files`.
 
 The session lifecycle (start, finalize, export) is owned by `start_live_transcription` / `stop_live_transcription` — there is no separate "instant capture" or `start_session` / `end_session` Tauri surface anymore. Audio finalization is driven by the live loop's streaming `SessionWavWriter` and the `session-part-ready` event; `session_audio_parts` is the durable source of truth.
 
-`delete_audio_files` deletes a file only if it is directly in a `TrustedAudioDirs` folder and named after `owner_id`, the session or dictation it belongs to. A path that leads to no recording here is skipped, because the note was recorded elsewhere. The error lists every recording left behind, and the app says so.
+`delete_audio_files` deletes a file only if it is directly in a `TrustedAudioDirs` folder and named after `owner_id`, the session or dictation it belongs to. A path that leads to no recording here is skipped, because the note was recorded elsewhere. The result lists every recording left behind, and the app says so. A dictation whose audio is left behind stays in the history, so deleting can be tried again.
 
 ### Transcription Commands (`commands/transcription.rs`)
 | Command | Args | Returns |
@@ -1328,9 +1328,8 @@ These replace raw strings in `DbSession.status` and `DbSession.session_type` res
 |----------|-----------|-------------|
 | `insertDictationHistory` | `(entry: DbDictationHistory) → Promise<void>` | Insert new dictation history entry |
 | `listDictationHistory` | `(limit?: number) → Promise<DbDictationHistory[]>` | List entries ordered by created_at DESC |
-| `getDictationHistory` | `(id: string) → Promise<DbDictationHistory \| null>` | Get single entry by ID |
-| `deleteDictationHistory` | `(id: string) → Promise<void>` | Delete single entry |
-| `clearDictationHistory` | `() → Promise<void>` | Delete all entries |
+| `deleteDictations` | `(ids: string[]) → Promise<void>` | Delete these entries. The store deletes their audio first |
+| `listDictationAudio` | `(id: string \| null) → Promise<{ id, path }[]>` | One entry, or with null all, with the audio file to delete along with each |
 | `updateDictationHistorySessionId` | `(id: string, sessionId: string) → Promise<void>` | Correlate entry with a session (for WAV linkage) |
 
 ---
