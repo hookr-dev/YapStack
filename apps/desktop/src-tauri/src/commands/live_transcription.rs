@@ -190,10 +190,11 @@ pub enum LiveTranscriptionPhase {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum SpeechOutcome {
-    /// The speech detector checked all of the audio and heard none, and
-    /// nothing was sent to the engine.
+    /// The speech detector checked all of the audio and heard nothing that
+    /// could be speech, and nothing was sent to the engine.
     NoSpeech,
-    /// The detector heard speech or a chunk was sent, and nothing failed.
+    /// The detector heard something that could be speech, or a chunk was sent,
+    /// and nothing failed.
     Heard,
     /// Some audio couldn't be checked, or a chunk failed, timed out or was
     /// cancelled.
@@ -539,10 +540,10 @@ struct SessionCounters {
 }
 
 impl SessionCounters {
-    fn speech_outcome(&self, audio_unchecked: bool, heard_speech: bool) -> SpeechOutcome {
+    fn speech_outcome(&self, audio_unchecked: bool, possible_speech: bool) -> SpeechOutcome {
         if self.unfinished_chunks > 0 || audio_unchecked {
             SpeechOutcome::Incomplete
-        } else if self.sent_chunks > 0 || heard_speech {
+        } else if self.sent_chunks > 0 || possible_speech {
             SpeechOutcome::Heard
         } else {
             SpeechOutcome::NoSpeech
@@ -4281,7 +4282,10 @@ async fn live_transcription_loop(
             s.live_drain_backlog_seconds,
             lag,
             s.total_wall_ms,
-            s.speech_outcome(audio_unchecked || silero.failed(), silero.heard_speech()),
+            s.speech_outcome(
+                audio_unchecked || silero.failed(),
+                silero.heard_possible_speech(),
+            ),
         )
     };
 
@@ -7332,8 +7336,11 @@ mod tests {
     }
 
     /// The outcome of a recording that was all checked for speech.
-    fn outcome(counters: &StdMutex<SessionCounters>, heard_speech: bool) -> SpeechOutcome {
-        counters.lock().unwrap().speech_outcome(false, heard_speech)
+    fn outcome(counters: &StdMutex<SessionCounters>, possible_speech: bool) -> SpeechOutcome {
+        counters
+            .lock()
+            .unwrap()
+            .speech_outcome(false, possible_speech)
     }
 
     /// The engine returned no error and no words, as it does for some real
@@ -7368,7 +7375,7 @@ mod tests {
         assert_eq!(outcome(&counters, false), SpeechOutcome::Heard);
     }
 
-    /// A sound too short to send, or one scored just as the recording stopped.
+    /// A sound too faint or too short to send, or one scored just as the recording stopped.
     #[test]
     fn speech_heard_but_never_sent_is_not_no_speech() {
         assert_eq!(outcome(&counters(), true), SpeechOutcome::Heard);

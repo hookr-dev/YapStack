@@ -949,7 +949,7 @@ idle → recording → transcribing → processing → done → idle
 
 1. **recording**: Key pressed → validate (dictation enabled, engine ready, not in active recording) → start a live transcription against a synthetic per-dictation session id (reuses the live VAD / chunk / streaming-WAV pipeline) → show bubble, start timing
 2. **transcribing**: Key released → `stopLiveTranscription()` finalizes the part → wait up to 1.5 s for the loop's `session-part-ready` event → collect the live segments accumulated during recording into the dictation transcript
-   - **No words**: the `Stopped` status's `speech_outcome` decides. `no_speech`: show "Didn't catch that" and delete the audio. `heard`: show "Didn't catch that" and keep the audio, since the engine can return no text for real words. `incomplete`, or no status within 5 s: show "Dictation failed" and keep the audio, adding "audio kept" once the file is saved.
+   - **No words**: the `Stopped` status's `speech_outcome` decides. `no_speech`: show "Didn't catch that" and delete the audio. `heard`, which includes sounds too faint to transcribe: show "Didn't catch that" and keep the audio, since the engine can return no text for real words. `incomplete`, or no status within 5 s: show "Dictation failed" and keep the audio, adding "audio kept" once the file is saved.
    - **Quick tap**: the backend refuses a stop until the start is through, so `handleStop` waits for the start before it stops, for up to 5 s.
 3. **processing**: If `slot.aiEnabled && slot.prompt` → call AI API with transcription + system prompt
 4. **done**: Route output based on `slot.outputAction`:

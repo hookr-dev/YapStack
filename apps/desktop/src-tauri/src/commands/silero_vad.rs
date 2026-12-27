@@ -29,6 +29,11 @@ pub(super) const SPEECH_THRESHOLD: f32 = 0.5;
 /// hysteresis and prevent flapping between states on short dips.
 pub(super) const SILENCE_THRESHOLD: f32 = 0.35;
 
+/// A frame at or above this may be speech, so the audio is kept. Lower than
+/// `SPEECH_THRESHOLD` because quiet and whispered sentences can stay under
+/// that one, and deleted audio can't be brought back.
+const POSSIBLE_SPEECH_THRESHOLD: f32 = 0.1;
+
 /// Target sample rate for Silero VAD. The model only supports 8 kHz and
 /// 16 kHz; we use 16 kHz for better accuracy.
 const TARGET_SAMPLE_RATE_HZ: u32 = 16_000;
@@ -39,7 +44,7 @@ const TARGET_SAMPLE_RATE_HZ: u32 = 16_000;
 pub(super) struct SileroVad {
     session: Session,
     failed: bool,
-    heard_speech: bool,
+    heard_possible_speech: bool,
 }
 
 impl SileroVad {
@@ -51,7 +56,7 @@ impl SileroVad {
         Ok(Self {
             session,
             failed: false,
-            heard_speech: false,
+            heard_possible_speech: false,
         })
     }
 
@@ -60,13 +65,14 @@ impl SileroVad {
         self.failed
     }
 
-    /// Whether any frame `score_stream` scored was speech.
-    pub(super) fn heard_speech(&self) -> bool {
-        self.heard_speech
+    /// Whether any frame `score_stream` scored may have been speech. Only for
+    /// deciding whether audio may be deleted, not for what is transcribed.
+    pub(super) fn heard_possible_speech(&self) -> bool {
+        self.heard_possible_speech
     }
 
     fn note_scores(&mut self, probs: &[f32]) {
-        self.heard_speech |= probs.iter().any(|&p| p >= SPEECH_THRESHOLD);
+        self.heard_possible_speech |= probs.iter().any(|&p| p >= POSSIBLE_SPEECH_THRESHOLD);
     }
 
     /// A read shorter than a frame resamples to nothing, which is an error to
@@ -289,14 +295,23 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_at_the_cutoff_is_possible_speech() {
+        for (prob, possible) in [(0.099, false), (0.1, true), (0.3, true)] {
+            let mut vad = SileroVad::new().unwrap();
+            vad.note_scores(&[0.0, prob, 0.0]);
+            assert_eq!(vad.heard_possible_speech(), possible, "{prob}");
+        }
+    }
+
+    #[test]
     fn speech_heard_once_is_remembered() {
         let mut vad = SileroVad::new().unwrap();
         let mut stream = StreamState::new(SampleRate::Rate16k);
         vad.score_stream(&mut stream, &[0.0; 4800], 48_000);
-        assert!(!vad.heard_speech());
+        assert!(!vad.heard_possible_speech());
         vad.note_scores(&[0.1, SPEECH_THRESHOLD, 0.1]);
         vad.score_stream(&mut stream, &[0.0; 4800], 48_000);
-        assert!(vad.heard_speech());
+        assert!(vad.heard_possible_speech());
     }
 
     /// 12 s of steady speech with one quiet frame at ~9.2 s: the lowest

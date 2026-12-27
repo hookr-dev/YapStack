@@ -1974,12 +1974,13 @@ export type SortformerVariantDto = "V2_1"
  */
 export type SpeechOutcome =
 /**
- * The speech detector checked all of the audio and heard none, and
- * nothing was sent to the engine.
+ * The speech detector checked all of the audio and heard nothing that
+ * could be speech, and nothing was sent to the engine.
  */
 "no_speech" |
 /**
- * The detector heard speech or a chunk was sent, and nothing failed.
+ * The detector heard something that could be speech, or a chunk was sent,
+ * and nothing failed.
  */
 "heard" |
 /**
