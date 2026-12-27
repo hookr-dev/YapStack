@@ -187,46 +187,11 @@ pub struct AudioRangeSnapshot {
 
 ### Capture times (`capture_times.rs`)
 
-```rust
-pub struct CaptureTimes { /* owned copy of one buffer's position → capture time map */ }
-
-pub struct MatchedStretch {
-    pub range: Range<usize>,     // interleaved positions, on whole frames
-    pub uncertainty: Duration,   // timestamp jitter; excludes delays the device doesn't report
-}
-
-pub enum NoMatch {
-    NoTimes,      // not captured (yet), no longer held, or implausible timestamps
-    Interrupted,  // the stretch crosses a gap, restart or clock jump
-}
-
-/// What `to` captured while `from` captured `range`. Pure.
-pub fn matching_stretch(from: &CaptureTimes, range: Range<usize>, to: &CaptureTimes)
-    -> Result<MatchedStretch, NoMatch>;
-```
+`matching_stretch(from, range, to)` takes two buffers' `capture_times()` and returns the positions, on whole frames, that `to` captured while `from` captured `range`, with how far off the timestamps' jitter may put them. It returns `NoMatch::Interrupted` when the stretch crosses a gap, restart or clock jump, and `NoMatch::NoTimes` when either side has no usable times for it. Delays the device doesn't report are not in the uncertainty.
 
 ### Echo estimate (`echo_estimate.rs`)
 
-```rust
-/// Mono samples of the same stretch of time. Offline: allocates and runs FFTs.
-pub fn check_for_echo(mic: &[f32], mic_rate: u32, system: &[f32]) -> EchoCheck;
-
-pub enum EchoCheck {
-    NotEnoughSystemAudio,
-    NoneDetected,  // not proof of no echo: faint ones under the user's voice are often missed
-    // The system track carries the user's own voice (mic monitoring, a call that sends it back).
-    // Leave the mic alone. Reported when the system audio trails the mic by more than 2 ms.
-    MicInSystemAudio { lag_seconds: f32, clarity: f32 },
-    Echo(Echo),
-}
-
-pub struct Echo {
-    pub delay_seconds: f32,  // -0.002 to +0.5; just below zero is timestamp jitter
-    pub mic_share: f32,      // part of the mic's power that is system audio, 0..1
-    pub leak_gain: f32,      // system audio's power in the mic over its own
-    pub clarity: f32,        // how far the delay stands out from the others
-}
-```
+`check_for_echo(mic, mic_rate, system)` takes mono samples of the same stretch of time and says whether the system audio is in the mic, how late and how loud. Offline only: it allocates and runs FFTs. `MicInSystemAudio` means the system track carries the user's own voice, so the mic must be left alone. `NoneDetected` doesn't prove there is no echo.
 
 ### AudioManager (`manager.rs`)
 

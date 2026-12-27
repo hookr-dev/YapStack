@@ -105,7 +105,7 @@ The `yapstack-mcp` stdio MCP server (ADR 0009). It ships as a second `externalBi
 All audio capture and processing. Core of the application.
 - `ring_buffer.rs` — Lock-free SPSC ring buffer for real-time audio. `UnsafeCell` + atomics. Producer API is zero-alloc (safe for audio callbacks). Consumer API allocates snapshots, including bounded `snapshot_range()` reads for hard stop boundaries.
 - `capture_times.rs` — Keeps the capture time of each buffer's audio and finds what one track captured during a stretch of the other (see [Ring Buffer Design](#ring-buffer-design)).
-- `echo_estimate.rs` — Offline check for system audio in the mic: its delay and share. It tells an echo from the user's own voice coming back in the system audio by which came first; a return quicker than a delay the mic doesn't report still looks like an echo. Finding none doesn't prove there is none. Nothing calls it yet.
+- `echo_estimate.rs` — Offline check for system audio in the mic. It tells an echo from the user's own voice coming back in the system audio by which came first, so a return quicker than a delay the mic doesn't report still looks like an echo. Nothing calls it yet.
 - `device.rs` — Device enumeration via `cpal`
 - `mic.rs` — Microphone capture stream management. `stream_error: Arc<AtomicBool>` for cpal error propagation.
 - `system/` — System audio capture (macOS via cpal loopback on default output device, Windows stub, fallback `Unavailable`)
