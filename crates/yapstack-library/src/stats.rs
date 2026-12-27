@@ -568,7 +568,9 @@ mod tests {
                 dictations: 100
             }
         );
-        fx.exec("UPDATE dictation_history SET wav_duration_seconds = 6 WHERE wav_duration_seconds = 3");
+        fx.exec(
+            "UPDATE dictation_history SET wav_duration_seconds = 6 WHERE wav_duration_seconds = 3",
+        );
         assert_eq!(pace().words_per_minute, Some(50));
     }
 
