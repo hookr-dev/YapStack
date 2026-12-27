@@ -211,10 +211,17 @@ pub fn matching_stretch(from: &CaptureTimes, range: Range<usize>, to: &CaptureTi
 /// Mono samples of the same stretch of time. Offline: allocates and runs FFTs.
 pub fn check_for_echo(mic: &[f32], mic_rate: u32, system: &[f32]) -> EchoCheck;
 
-pub enum EchoCheck { NotEnoughSystemAudio, NoEcho, Echo(Echo) }
+pub enum EchoCheck {
+    NotEnoughSystemAudio,
+    NoneDetected,  // not proof of no echo: faint ones under the user's voice are often missed
+    // The system track carries the user's own voice (mic monitoring, a call that sends it back).
+    // Leave the mic alone. Reported when the system audio trails the mic by more than 2 ms.
+    MicInSystemAudio { lag_seconds: f32, clarity: f32 },
+    Echo(Echo),
+}
 
 pub struct Echo {
-    pub delay_seconds: f32,  // searched from -0.2 to +0.5
+    pub delay_seconds: f32,  // -0.002 to +0.5; just below zero is timestamp jitter
     pub mic_share: f32,      // part of the mic's power that is system audio, 0..1
     pub leak_gain: f32,      // system audio's power in the mic over its own
     pub clarity: f32,        // how far the delay stands out from the others

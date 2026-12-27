@@ -8,12 +8,20 @@ use realfft::RealFftPlanner;
 /// Both tracks are compared at this rate. Speech and laptop speakers have
 /// little above 8 kHz.
 const RATE: usize = 16_000;
-/// Delays looked for. Negative ones happen when a device reports its capture
-/// times late.
+/// Delays looked for. Negative ones are the user's own voice coming back in the
+/// system audio.
 const MIN_DELAY: isize = -(RATE as isize) / 5;
 const MAX_DELAY: isize = RATE as isize / 2;
 /// Hum, rumble and what little is left near half the rate are ignored.
 const BAND_HZ: std::ops::Range<usize> = 150..7_500;
+
+/// Sound can't reach the mic before it is played, so an echo's true delay is
+/// above zero. This much below zero still counts as one, because the capture
+/// times it is measured from may be off: 1 ms of jitter in each track. That is
+/// an expected figure, not yet measured on devices. A larger error turns a very
+/// short echo into [`EchoCheck::MicInSystemAudio`], which leaves the user's
+/// audio alone.
+const NEGATIVE_MARGIN_SECONDS: f32 = 0.002;
 
 /// Long enough to keep two thirds of a frame shared at the largest delay.
 const SEARCH_FRAME: usize = 16_384;
@@ -25,15 +33,31 @@ const MIN_ACTIVE_FRAMES: usize = 3;
 
 /// How far the best delay must stand out from the others. Over 60 synthetic
 /// pairs of each kind, unrelated tracks reached 6 when the user spoke and 10 when
-/// both held music; an echo 26 dB under the user's voice reached 13.
+/// both held music.
 const MIN_CLARITY: f32 = 12.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum EchoCheck {
     /// Too little system audio to tell; needs about 3 s of it.
     NotEnoughSystemAudio,
-    /// The system audio isn't in the mic at any one delay.
-    NoEcho,
+    /// No delay stood out. Not proof that there is no echo: under the user's own
+    /// voice, 10 s of recorded speech gave away 62 of 100 echoes at -20 dB.
+    /// Longer stretches find more (98 of 100 in 60 s), with no more false ones.
+    NoneDetected,
+    /// The strongest match is system audio that comes *after* the mic: the system
+    /// track is carrying the user's own voice, as with mic monitoring or a call
+    /// that sends it back. Taking the system audio out of the mic would take the
+    /// user out.
+    ///
+    /// Only the measured delay tells this from an echo. A return within
+    /// [`NEGATIVE_MARGIN_SECONDS`] looks like an echo, and so does any return
+    /// that is quicker than a delay the mic doesn't report.
+    MicInSystemAudio {
+        /// How much later than the mic the system track has the user's voice.
+        lag_seconds: f32,
+        /// As [`Echo::clarity`].
+        clarity: f32,
+    },
     Echo(Echo),
 }
 
@@ -64,11 +88,18 @@ pub fn check_for_echo(mic: &[f32], mic_rate: u32, system: &[f32]) -> EchoCheck {
         return EchoCheck::NotEnoughSystemAudio;
     };
     if clarity < MIN_CLARITY {
-        return EchoCheck::NoEcho;
+        return EchoCheck::NoneDetected;
+    }
+    let delay_seconds = delay as f32 / RATE as f32;
+    if delay_seconds < -NEGATIVE_MARGIN_SECONDS {
+        return EchoCheck::MicInSystemAudio {
+            lag_seconds: -delay_seconds,
+            clarity,
+        };
     }
     let (mic_share, leak_gain) = measure_share(&mic, &system, delay);
     EchoCheck::Echo(Echo {
-        delay_seconds: delay as f32 / RATE as f32,
+        delay_seconds,
         mic_share,
         leak_gain,
         clarity,
@@ -384,7 +415,7 @@ mod tests {
         let mut worst = 0.0f32;
         let mut least_clear = f32::MAX;
         for (name, system) in [("speech", speech(1, R, 10)), ("music", music(1, R, 10))] {
-            for delay_ms in [-200.0, -90.0, 0.0, 12.0, 28.0, 125.0, 300.0, 500.0] {
+            for delay_ms in [-1.0, 0.0, 12.0, 28.0, 125.0, 300.0, 500.0] {
                 let mic = add(
                     &through_room(&system, R, delay_ms, 0.1),
                     &room_noise(system.len()),
@@ -401,7 +432,24 @@ mod tests {
     }
 
     #[test]
-    fn hears_no_echo_on_headphones() {
+    fn the_users_own_voice_coming_back_is_not_an_echo() {
+        const R: usize = 16_000;
+        let user = add(&speech(9, R, 10), &room_noise(R * 10));
+        let other = speech(31, R, 10);
+        for lag_ms in [3.0, 10.0, 100.0, 187.0, 200.0] {
+            let returned = through_room(&user, R, lag_ms, 0.5);
+            for system in [&returned, &add(&returned, &other)] {
+                let check = check_for_echo(&user, R as u32, system);
+                let EchoCheck::MicInSystemAudio { lag_seconds, .. } = check else {
+                    panic!("{lag_ms} ms: {check:?}");
+                };
+                assert!((lag_seconds * 1e3 - lag_ms).abs() < 1.0, "{check:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn finds_none_on_headphones() {
         const R: usize = 16_000;
         let mut clearest = [0.0f32; 3];
         for seed in 1..=8 {
@@ -417,7 +465,7 @@ mod tests {
                 let check = check_for_echo(mic, R as u32, system);
                 assert_eq!(
                     check,
-                    EchoCheck::NoEcho,
+                    EchoCheck::NoneDetected,
                     "case {case} seed {seed}: {clarity}"
                 );
             }
@@ -496,6 +544,6 @@ mod tests {
             .collect();
         let check = check_for_echo(&through_room(&tone, R, 40.0, 0.5), R as u32, &tone);
         println!("{check:?}");
-        assert_eq!(check, EchoCheck::NoEcho);
+        assert_eq!(check, EchoCheck::NoneDetected);
     }
 }
