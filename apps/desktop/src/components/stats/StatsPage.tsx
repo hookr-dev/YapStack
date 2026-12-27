@@ -293,9 +293,6 @@ function Sessions({ stats, period }: { stats: PersonalStats; period: StatsPeriod
   );
 }
 
-/** Which sessions have a share at all. */
-const COUNTED = "calls of 10 minutes or more with both sides recorded";
-
 function UsualShare({ stats, error, reload }: ReturnType<typeof useCallStats>) {
   const label = (
     <span tabIndex={-1} data-focus="usualShare" className="outline-none">
@@ -319,9 +316,11 @@ function UsualShare({ stats, error, reload }: ReturnType<typeof useCallStats>) {
     <SettingRow
       label={label}
       description={
-        stats?.usual
-          ? `Your speech in all speech, in your last ${stats.usualCalls} ${COUNTED}`
-          : `Your speech in all speech. Shown after 10 ${COUNTED}.`
+        !stats
+          ? "How much of the talking was you"
+          : stats.usual
+            ? `How much of the talking was you, across ${stats.usualCalls} recent calls`
+            : `${stats.usualCalls} of the 10 calls it needs. Calls count if they're from the last 90 days, 10 minutes or longer, with both sides talking and no copied lines.`
       }
       control={
         stats?.usual ? (

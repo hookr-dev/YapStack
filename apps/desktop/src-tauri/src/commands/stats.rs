@@ -141,6 +141,8 @@ pub struct SessionTalk {
     /// How long the last part is, as a share of five minutes.
     pub last_part: f64,
     pub longest: Option<LongestStretch>,
+    /// Their usual share in their other calls. Null until there are enough.
+    pub usual: Option<UsualShare>,
 }
 
 /// In seconds; `start` from the start of the recording.
@@ -158,15 +160,20 @@ pub enum WithoutStats {
     NothingSaid,
     /// Recorded on an iPhone, with everyone in one line.
     OneTrack,
+    /// Only the microphone was recorded.
     OnlyYou,
+    /// Only the system audio was recorded.
     OnlyOthers,
+    /// Both were recorded, but no line shown is the person's.
+    NoneFromYou,
+    NoneFromOthers,
     Short,
     LittleSpeech,
     /// Words shown as the person's came in through the speakers. Hiding those
     /// lines brings the stats back.
     CopiedLines,
-    /// The same, in lines that can't be hidden.
-    PartlyCopied,
+    /// The same, but hiding what can be hidden wouldn't bring them back.
+    CopiesWithoutShare,
 }
 
 #[derive(Clone, Debug, Serialize, Type)]
@@ -182,7 +189,7 @@ pub struct CallStats {
 }
 
 /// From 0 to 1.
-#[derive(Clone, Debug, Serialize, Type)]
+#[derive(Clone, Debug, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UsualShare {
     pub low: f64,
@@ -197,40 +204,51 @@ pub struct StatsCall {
     pub share: Option<f64>,
 }
 
-impl From<Result<conversation::Talk, conversation::Without>> for SessionStats {
-    fn from(found: Result<conversation::Talk, conversation::Without>) -> Self {
+impl SessionTalk {
+    fn new(talk: conversation::Talk, usual: conversation::Usual) -> Self {
+        SessionTalk {
+            share: talk.share,
+            times_spoken: talk.times_spoken,
+            parts: talk.parts,
+            last_part: talk.last_part,
+            longest: talk.longest.map(|s| LongestStretch {
+                start: s.start,
+                seconds: s.seconds,
+            }),
+            usual: usual.range.map(Into::into),
+        }
+    }
+}
+
+impl From<(f64, f64)> for UsualShare {
+    fn from((low, high): (f64, f64)) -> Self {
+        UsualShare { low, high }
+    }
+}
+
+impl From<conversation::Without> for WithoutStats {
+    fn from(why: conversation::Without) -> Self {
         use conversation::Without as W;
-        let reason = match found {
-            Ok(talk) => {
-                return SessionStats::Talk(SessionTalk {
-                    share: talk.share,
-                    times_spoken: talk.times_spoken,
-                    parts: talk.parts,
-                    last_part: talk.last_part,
-                    longest: talk.longest.map(|s| LongestStretch {
-                        start: s.start,
-                        seconds: s.seconds,
-                    }),
-                })
-            }
-            Err(W::NotRecorded) => WithoutStats::NotRecorded,
-            Err(W::NothingSaid) => WithoutStats::NothingSaid,
-            Err(W::OneTrack) => WithoutStats::OneTrack,
-            Err(W::OnlyYou) => WithoutStats::OnlyYou,
-            Err(W::OnlyOthers) => WithoutStats::OnlyOthers,
-            Err(W::Short) => WithoutStats::Short,
-            Err(W::LittleSpeech) => WithoutStats::LittleSpeech,
-            Err(W::CopiedLines) => WithoutStats::CopiedLines,
-            Err(W::PartlyCopied) => WithoutStats::PartlyCopied,
-        };
-        SessionStats::Without { reason }
+        match why {
+            W::NotRecorded => WithoutStats::NotRecorded,
+            W::NothingSaid => WithoutStats::NothingSaid,
+            W::OneTrack => WithoutStats::OneTrack,
+            W::OnlyYou => WithoutStats::OnlyYou,
+            W::OnlyOthers => WithoutStats::OnlyOthers,
+            W::NoneFromYou => WithoutStats::NoneFromYou,
+            W::NoneFromOthers => WithoutStats::NoneFromOthers,
+            W::Short => WithoutStats::Short,
+            W::LittleSpeech => WithoutStats::LittleSpeech,
+            W::CopiedLines => WithoutStats::CopiedLines,
+            W::CopiesWithoutShare => WithoutStats::CopiesWithoutShare,
+        }
     }
 }
 
 impl From<conversation::Calls> for CallStats {
     fn from(c: conversation::Calls) -> Self {
         CallStats {
-            usual: c.usual.range.map(|(low, high)| UsualShare { low, high }),
+            usual: c.usual.range.map(Into::into),
             usual_calls: c.usual.calls,
             calls: c
                 .calls
@@ -259,7 +277,15 @@ fn personal(db: &DbService) -> Result<PersonalStats, String> {
 }
 
 fn session(db: &DbService, id: &str) -> Result<SessionStats, String> {
-    read(db, |conn| conversation::conversation(conn, id)).map(Into::into)
+    read(db, |conn| {
+        Ok(match conversation::conversation(conn, id)? {
+            Ok(talk) => {
+                let usual = conversation::usual_in_others(conn, &chrono::Local::now(), id)?;
+                SessionStats::Talk(SessionTalk::new(talk, usual))
+            }
+            Err(why) => SessionStats::Without { reason: why.into() },
+        })
+    })
 }
 
 fn calls(db: &DbService) -> Result<CallStats, String> {
@@ -335,8 +361,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = DbService::open(&dir.path().join("yapstack.db")).unwrap();
         db.execute(
-            "INSERT INTO sessions (id, title, status, duration_seconds) \
-             VALUES ('s', 'Monday', 'completed', 900)",
+            "INSERT INTO sessions (id, title, source, status, duration_seconds) \
+             VALUES ('s', 'Monday', 'MicOnly', 'completed', 900)",
             &[],
         )
         .unwrap();

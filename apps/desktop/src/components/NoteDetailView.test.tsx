@@ -1190,6 +1190,14 @@ describe("the session stats panel", () => {
     expect(document.activeElement).toBe(button());
   });
 
+  it("keeps the chat bar where the panel takes the notes' place", () => {
+    open();
+    act(() => useAppStore.setState({ sessionStatsFor: "s-remote" }));
+    const hidden = (el: Element) => el.closest(".hidden");
+    expect(hidden(document.querySelector(".ProseMirror")!)).toBeTruthy();
+    expect(hidden(screen.getByRole("button", { name: "Set up AI" }))).toBeNull();
+  });
+
   it("is open when the session was opened from Calls, and not for the next one", () => {
     open();
     act(() => useAppStore.setState({ sessionStatsFor: "s-remote" }));

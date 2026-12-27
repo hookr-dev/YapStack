@@ -209,8 +209,8 @@ fn dictations_since(since: &str) -> Sql {
 pub(crate) fn recordings_since(since: &str) -> Sql {
     let mut sql = Sql::new(
         "SELECT s.id, s.title, s.created_at, COALESCE(NULLIF(s.duration_seconds, 0), \
-         (SELECT SUM(p.duration_seconds) FROM session_audio_parts p WHERE p.session_id = s.id)) \
-         FROM sessions s",
+         (SELECT SUM(p.duration_seconds) FROM session_audio_parts p WHERE p.session_id = s.id)), \
+         s.source FROM sessions s",
     );
     sql.bind(" WHERE s.created_at >= ?", since.to_owned()).push(
         " AND s.session_type = 'transcription' AND s.status = 'completed' \

@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Pause, Play, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { useCallStats } from "@/hooks/usePersonalStats";
 import { getSessionStats, type DbSegment } from "@/lib/db";
 import type { LongestStretch, SessionStats, SessionTalk, WithoutStats } from "@/lib/types";
 import { cn, formatDuration, formatTime } from "@/lib/utils";
@@ -13,7 +12,7 @@ import { Mark, ShareBar } from "./marks";
 /// Why there are no stats, and what they need where that isn't plain from it.
 const WITHOUT: Record<WithoutStats, [why: string, needs?: string]> = {
   notRecorded: ["Stats are for finished recordings."],
-  nothingSaid: ["Nothing was said in this recording."],
+  nothingSaid: ["The transcript shows no speech."],
   oneTrack: [
     "This was recorded on an iPhone, which keeps everyone's voice in one track.",
     "Stats need your voice and the other side recorded separately.",
@@ -23,13 +22,22 @@ const WITHOUT: Record<WithoutStats, [why: string, needs?: string]> = {
     "Only the other side was recorded.",
     "Stats compare your side with everyone else's.",
   ],
+  // Not "you didn't speak": they may have hidden or deleted what they said.
+  noneFromYou: [
+    "The transcript shows no speech from you.",
+    "Stats compare your side with everyone else's.",
+  ],
+  noneFromOthers: [
+    "The transcript shows no speech from anyone else.",
+    "Stats compare your side with everyone else's.",
+  ],
   short: ["Stats need a call of 10 minutes or more."],
   littleSpeech: ["Stats need 5 minutes of speech or more."],
   copiedLines: [
     "Some lines marked as yours came from the speakers.",
     "Your share isn't shown until they're hidden.",
   ],
-  partlyCopied: [
+  copiesWithoutShare: [
     "Some lines marked as yours came from the speakers.",
     "Your share can't be worked out.",
   ],
@@ -169,8 +177,6 @@ function Talk({
 }) {
   const setListFilter = useAppStore((s) => s.setListFilter);
   const navigateTo = useAppStore((s) => s.navigateTo);
-  // Nothing in the panel is wrong without it, so a failure isn't worth a line.
-  const usual = useCallStats().stats?.usual;
   const spokeIn = talk.parts.filter(Boolean).length;
   return (
     <div className="flex flex-col gap-6">
@@ -182,7 +188,7 @@ function Talk({
           <span>Everyone else</span>
         </p>
         <ShareBar share={talk.share} className="h-3" />
-        {usual && (
+        {talk.usual && (
           <p className="mt-2 text-xs">
             <button
               type="button"
@@ -192,7 +198,7 @@ function Talk({
                 navigateTo("note-list");
               }}
             >
-              Your usual is {usualRange(usual)}
+              Your usual in other calls is {usualRange(talk.usual)}
             </button>
           </p>
         )}

@@ -1008,7 +1008,7 @@ export function NoteDetailView() {
           <ResizablePanel defaultSize="60%" minSize="25%">
             {/* The stats sit beside the notes where both fit, and take their place
                 where they don't. The notes stay mounted, so nothing typed is lost. */}
-            <div className="@container flex h-full min-h-0">
+            <div className="@container relative flex h-full min-h-0">
               <div
                 className={cn(
                   "relative min-h-0 min-w-0 flex-1 flex-col pb-24",
@@ -1016,6 +1016,14 @@ export function NoteDetailView() {
                 )}
               >
                 <NoteEditor sessionId={session.id} refreshKey={noteRefreshCounter} onSeekTime={audioPlayable ? handleSeek : undefined} />
+              </div>
+              {/* Under the notes, or under the stats while they have the notes' place. */}
+              <div
+                className={cn(
+                  "absolute inset-x-0 bottom-0 z-10",
+                  statsOpen && "@min-[34rem]:right-66",
+                )}
+              >
                 {chatBar}
               </div>
               {statsOpen && (
@@ -1028,7 +1036,7 @@ export function NoteDetailView() {
                   onPlay={audioPlayable ? handleSeek : undefined}
                   onPause={() => sessionAudio()?.pausePlayback?.()}
                   onClose={closeStats}
-                  className="flex-1 @min-[34rem]:w-66 @min-[34rem]:flex-none @min-[34rem]:border-l"
+                  className="flex-1 pb-24 @min-[34rem]:w-66 @min-[34rem]:flex-none @min-[34rem]:border-l @min-[34rem]:pb-0"
                 />
               )}
             </div>

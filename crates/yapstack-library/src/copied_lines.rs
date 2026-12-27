@@ -8,7 +8,7 @@ use yapstack_schema::VISIBLE_SEGMENT;
 /// A session's lines, except those the user deleted or hid.
 #[derive(Clone, Debug)]
 pub(crate) struct Line {
-    id: String,
+    pub id: String,
     pub mic: bool,
     /// What was heard, not what an edit made of it.
     pub text: String,

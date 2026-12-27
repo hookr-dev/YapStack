@@ -1,5 +1,5 @@
 import { DndContext } from "@dnd-kit/core";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -86,7 +86,7 @@ describe("Dictation History's week line", () => {
     render(<DictationHistoryList />, { wrapper: TooltipProvider });
     await screen.findByText("This week: no dictations");
     getPersonalStats.mockRejectedValue("disk I/O error");
-    useAppStore.setState({ syncAppliedSeq: useAppStore.getState().syncAppliedSeq + 1 });
+    act(() => useAppStore.setState((s) => ({ dictationHistory: [...s.dictationHistory] })));
     await screen.findByText("Couldn't load this week's stats");
   });
 

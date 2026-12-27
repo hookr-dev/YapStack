@@ -4,7 +4,7 @@ import type { DbSegment } from "@/lib/db";
 import type { SessionStats, WithoutStats } from "@/lib/types";
 import { seededLibrary, type Library } from "./library";
 import type { GalleryState } from "./states";
-import { CALLS, appWindow } from "./stats-states";
+import { appWindow } from "./stats-states";
 
 const SESSION = "ses-standup";
 const STRETCH_AT = 1_104;
@@ -26,12 +26,13 @@ const TALK: SessionStats = {
   parts: [false, true, false, true, true, false, false, true, false],
   lastPart: 0.64,
   longest: { start: STRETCH_AT, seconds: 48 },
+  usual: { low: 0.18, high: 0.34 },
 };
 
-function library(now: number, mine: boolean): Library {
+function library(now: number, only?: DbSegment["source"]): Library {
   const seeded = seededLibrary(now);
   const base = seeded.segments[0];
-  const said = mine ? SAID.filter(([source]) => source === "Mic") : SAID;
+  const said = SAID.filter(([source]) => !only || source === only);
   return {
     ...seeded,
     sessions: seeded.sessions.map((s) =>
@@ -52,7 +53,7 @@ function state(
   id: string,
   label: string,
   stats: SessionStats | WithoutStats | Error | (() => Promise<never>),
-  { open = true, mine = false, ...over }: Partial<GalleryState> & { open?: boolean; mine?: boolean } = {},
+  { open = true, only, ...over }: Partial<GalleryState> & { open?: boolean; only?: DbSegment["source"] } = {},
 ): GalleryState {
   const answer = typeof stats === "string" ? { kind: "without", reason: stats } : stats;
   return {
@@ -60,11 +61,10 @@ function state(
     label,
     width: 1_280,
     height: 800,
-    library: (now) => library(now, mine),
+    library: (now) => library(now, only),
     commands: () => ({
       backend_ready: true,
       get_session_stats: answer,
-      get_call_stats: CALLS,
       find_duplicate_lines: {
         copies: stats === "copiedLines" ? ["said-1", "said-2"] : [],
         offered: false,
@@ -72,7 +72,7 @@ function state(
       },
     }),
     store: () => {
-      const { sessions, segments } = library(Date.now(), mine);
+      const { sessions, segments } = library(Date.now(), only);
       return {
         enginePhase: "ready",
         currentView: "note-detail",
@@ -107,9 +107,10 @@ export const SESSION_STATS_STATES: GalleryState[] = [
   state("session-stats-open", "Open", TALK),
   state("session-stats-narrow", "Narrowest window", TALK, narrow),
   state("session-stats-copied-lines", "Copied lines", "copiedLines"),
-  state("session-stats-partly-copied", "Copied lines that can't be hidden", "partlyCopied"),
-  state("session-stats-iphone", "iPhone recording", "oneTrack", { mine: true }),
-  state("session-stats-one-side", "Only your side", "onlyYou", { mine: true }),
+  state("session-stats-partly-copied", "Copied lines that can't be hidden", "copiesWithoutShare"),
+  state("session-stats-iphone", "iPhone recording", "oneTrack", { only: "Mic" }),
+  state("session-stats-one-side", "Only your side", "onlyYou", { only: "Mic" }),
+  state("session-stats-listened", "Only listened", "noneFromYou", { only: "System" }),
   state("session-stats-short", "Too short", "short", narrow),
   state("session-stats-loading", "Loading", () => new Promise<never>(() => {})),
   state("session-stats-failed", "Couldn't load", new Error("disk I/O error")),

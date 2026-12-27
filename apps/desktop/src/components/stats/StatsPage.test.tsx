@@ -11,9 +11,10 @@ import {
   tauriCommandsMock,
 } from "@/test/tauri-mocks";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { makeSession } from "@/test/helpers";
 import { personalStats } from "@/test/personal-stats";
 import type { CallStats } from "@/lib/types";
-import type { DbDictationHistory, DbSession } from "@/lib/db";
+import type { DbDictationHistory } from "@/lib/db";
 import { useAppStore } from "@/stores/appStore";
 import { StatsPage } from "./StatsPage";
 
@@ -182,8 +183,7 @@ describe("StatsPage", () => {
 
   it.each([
     ["a dictation", () => ({ dictationHistory: [] as DbDictationHistory[] })],
-    ["a recording", () => ({ sessions: [] as DbSession[] })],
-    ["a sync batch", () => ({ syncAppliedSeq: useAppStore.getState().syncAppliedSeq + 1 })],
+    ["a recording", () => ({ sessions: [makeSession()] })],
   ])("reloads after %s changes, and otherwise stays quiet", async (_, change) => {
     render(<StatsPage />, { wrapper: TooltipProvider });
     await screen.findByText("142 words per minute");
@@ -192,6 +192,67 @@ describe("StatsPage", () => {
     expect(getPersonalStats).toHaveBeenCalledTimes(1);
     act(() => useAppStore.setState(change()));
     await waitFor(() => expect(getPersonalStats).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe("how often the Stats page works its numbers out", () => {
+  const finished = makeSession({ id: "done" });
+  const recorded = makeSession({ id: "live", status: "recording" });
+  const reads = () => [getPersonalStats.mock.calls.length, getCallStats.mock.calls.length];
+  const change = (state: Partial<ReturnType<typeof useAppStore.getState>>) =>
+    act(async () => useAppStore.setState(state));
+  const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    useAppStore.setState({ sessions: [recorded, finished] });
+    render(<StatsPage />, { wrapper: TooltipProvider });
+    await wait(0);
+    expect(reads()).toEqual([1, 1]);
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("ignores new lines in the session being recorded, and reads once when it stops", async () => {
+    for (let n = 1; n <= 10; n++) {
+      await change({ sessions: [{ ...recorded, shown_segments: n }, finished] });
+      await wait(1000);
+    }
+    expect(reads()).toEqual([1, 1]);
+    await change({ sessions: [{ ...recorded, status: "completed" }, finished] });
+    expect(reads()).toEqual([2, 2]);
+  });
+
+  it("reads at once when a finished session changes or goes", async () => {
+    await change({ sessions: [recorded, { ...finished, shown_segments: 9 }] });
+    expect(reads()).toEqual([2, 2]);
+    await change({ sessions: [recorded] });
+    expect(reads()).toEqual([3, 3]);
+  });
+
+  it("reads once for sync batches that arrive together, whatever they change", async () => {
+    const seq = useAppStore.getState().syncAppliedSeq;
+    for (let n = 1; n <= 4; n++) {
+      await change({
+        sessions: [recorded, { ...finished, shown_segments: n }],
+        syncAppliedSeq: seq + n,
+      });
+      await wait(1000);
+    }
+    await wait(5000);
+    expect(reads()).toEqual([2, 2]);
+  });
+
+  it("reads for a sync batch that only changes lines", async () => {
+    await change({ syncAppliedSeq: useAppStore.getState().syncAppliedSeq + 1 });
+    await wait(5000);
+    expect(reads()).toEqual([2, 2]);
+  });
+
+  it("reads nothing more once closed", async () => {
+    await change({ syncAppliedSeq: useAppStore.getState().syncAppliedSeq + 1 });
+    cleanup();
+    await wait(5000);
+    expect(reads()).toEqual([1, 1]);
   });
 });
 
@@ -206,7 +267,7 @@ describe("shares on the Stats page", () => {
   it("shows the usual share, and each session's beside its length", async () => {
     const section = await sessions();
     await section.findByText("18–34%");
-    section.getByText(/your last 14 calls of 10 minutes or more with both sides recorded/);
+    section.getByText("How much of the talking was you, across 14 recent calls");
     expect(screen.queryByRole("region", { name: "Calls" })).toBeNull();
     await userEvent.click(section.getByRole("button", { name: /Recording 1.*30 min ?You 10%/ }));
     expect(openSession).toHaveBeenCalledWith("r1");
@@ -226,7 +287,9 @@ describe("shares on the Stats page", () => {
     getCallStats.mockResolvedValue({ ...CALLS, usual: null, usualCalls: 6 });
     const section = await sessions();
     await section.findByText("Not yet");
-    section.getByText(/Shown after 10 calls of 10 minutes or more/);
+    section.getByText(
+      "6 of the 10 calls it needs. Calls count if they're from the last 90 days, 10 minutes or longer, with both sides talking and no copied lines.",
+    );
   });
 
   it("keeps the usual share in a week without recordings", async () => {

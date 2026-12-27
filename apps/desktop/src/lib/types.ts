@@ -2077,7 +2077,11 @@ parts: boolean[];
 /**
  * How long the last part is, as a share of five minutes.
  */
-lastPart: number; longest: LongestStretch | null }
+lastPart: number; longest: LongestStretch | null;
+/**
+ * Their usual share in their other calls. Null until there are enough.
+ */
+usual: UsualShare | null }
 export type ShellPresence = {
 /**
  * Increases by one on every emitted change. A window keeps the value
@@ -2318,16 +2322,28 @@ export type WithoutStats = "notRecorded" | "nothingSaid" |
 /**
  * Recorded on an iPhone, with everyone in one line.
  */
-"oneTrack" | "onlyYou" | "onlyOthers" | "short" | "littleSpeech" |
+"oneTrack" |
+/**
+ * Only the microphone was recorded.
+ */
+"onlyYou" |
+/**
+ * Only the system audio was recorded.
+ */
+"onlyOthers" |
+/**
+ * Both were recorded, but no line shown is the person's.
+ */
+"noneFromYou" | "noneFromOthers" | "short" | "littleSpeech" |
 /**
  * Words shown as the person's came in through the speakers. Hiding those
  * lines brings the stats back.
  */
 "copiedLines" |
 /**
- * The same, in lines that can't be hidden.
+ * The same, but hiding what can be hidden wouldn't bring them back.
  */
-"partlyCopied"
+"copiesWithoutShare"
 
 /** tauri-specta globals **/
 

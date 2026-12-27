@@ -8,7 +8,7 @@
 //! than a share of the words. Very short replies have next to no length there, so
 //! how often the user spoke goes by words.
 
-use chrono::{DateTime, Duration, TimeZone};
+use chrono::{DateTime, Duration, NaiveDate, TimeZone};
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::copied_lines::{find, lines, Line, Skew};
@@ -68,16 +68,22 @@ pub enum Without {
     NothingSaid,
     /// Recorded on an iPhone, with everyone in one line.
     OneTrack,
+    /// Only the microphone was recorded.
     OnlyYou,
+    /// Only the system audio was recorded.
     OnlyOthers,
+    /// Both were recorded, and no line shown is the user's. They may have said
+    /// something: they can hide or delete lines.
+    NoneFromYou,
+    NoneFromOthers,
     Short,
     LittleSpeech,
     /// Words shown as the user's came in through the speakers. Hiding those lines
     /// brings the stats back.
     CopiedLines,
-    /// The same, in lines that also hold the user's own words, so they can't be
-    /// hidden.
-    PartlyCopied,
+    /// The same, but hiding what can be hidden wouldn't bring them back: copied
+    /// words remain in lines with the user's own, or too little is left.
+    CopiesWithoutShare,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -123,9 +129,46 @@ fn total(runs: &[Run]) -> f64 {
     runs.iter().map(Run::seconds).sum()
 }
 
-/// The user's share, or why there is none. `seconds` is the recording's length.
-/// The copied lines are looked for last, being the only slow part.
-fn share(lines: &[Line], seconds: f64) -> std::result::Result<f64, Without> {
+/// What a session was recorded with, and for how long.
+struct Recorded {
+    source: String,
+    /// Null when none was saved.
+    seconds: Option<f64>,
+}
+
+impl Recorded {
+    /// The recording's length, or where its last line ends.
+    fn length(&self, lines: &[Line]) -> f64 {
+        self.seconds.unwrap_or_else(|| {
+            lines
+                .iter()
+                .map(|l| l.start + l.seconds)
+                .fold(0.0, f64::max)
+        })
+    }
+}
+
+/// The user's share, or why there is none.
+fn share(lines: &[Line], recorded: &Recorded) -> std::result::Result<f64, Without> {
+    let share = share_as_shown(lines, recorded)?;
+    // Last, being the only slow part.
+    let found = find(lines);
+    match found.skew {
+        Skew::None => Ok(share),
+        Skew::Lasting => Err(Without::CopiesWithoutShare),
+        Skew::UntilHidden => {
+            let mut left = lines.to_vec();
+            left.retain(|l| !found.copies.contains(&l.id));
+            Err(match share_as_shown(&left, recorded) {
+                Ok(_) => Without::CopiedLines,
+                Err(_) => Without::CopiesWithoutShare,
+            })
+        }
+    }
+}
+
+/// The user's share if every visible line is whose it says.
+fn share_as_shown(lines: &[Line], recorded: &Recorded) -> std::result::Result<f64, Without> {
     let mut visible = lines.iter().filter(|l| l.visible).peekable();
     if visible.peek().is_none() {
         return Err(Without::NothingSaid);
@@ -135,27 +178,30 @@ fn share(lines: &[Line], seconds: f64) -> std::result::Result<f64, Without> {
     }
     let (you, others) = (runs(lines, true, 0.0), runs(lines, false, 0.0));
     if others.is_empty() {
-        return Err(Without::OnlyYou);
+        return Err(match recorded.source.as_str() {
+            "MicOnly" => Without::OnlyYou,
+            _ => Without::NoneFromOthers,
+        });
     }
     if you.is_empty() {
-        return Err(Without::OnlyOthers);
+        return Err(match recorded.source.as_str() {
+            "SystemOnly" => Without::OnlyOthers,
+            _ => Without::NoneFromYou,
+        });
     }
-    if seconds < MIN_SECONDS {
+    if recorded.length(lines) < MIN_SECONDS {
         return Err(Without::Short);
     }
     let (you, others) = (total(&you), total(&others));
     if you + others < MIN_SPEECH_SECONDS {
         return Err(Without::LittleSpeech);
     }
-    match find(lines).skew {
-        Skew::None => Ok(you / (you + others)),
-        Skew::UntilHidden => Err(Without::CopiedLines),
-        Skew::Lasting => Err(Without::PartlyCopied),
-    }
+    Ok(you / (you + others))
 }
 
-fn talk(lines: &[Line], seconds: f64) -> std::result::Result<Talk, Without> {
-    let share = share(lines, seconds)?;
+fn talk(lines: &[Line], recorded: &Recorded) -> std::result::Result<Talk, Without> {
+    let share = share(lines, recorded)?;
+    let seconds = recorded.length(lines);
     let speech = runs(lines, true, 0.0);
 
     let mut count = (seconds / PART_SECONDS).ceil().max(1.0) as usize;
@@ -236,30 +282,24 @@ pub fn conversation(
     conn: &Connection,
     session_id: &str,
 ) -> Result<std::result::Result<Talk, Without>> {
-    let seconds: Option<Option<f64>> = conn
+    let recorded = conn
         .query_row(
             "SELECT COALESCE(NULLIF(s.duration_seconds, 0), (SELECT SUM(p.duration_seconds) \
-             FROM session_audio_parts p WHERE p.session_id = s.id)) FROM sessions s \
+             FROM session_audio_parts p WHERE p.session_id = s.id)), s.source FROM sessions s \
              WHERE s.id = ?1 AND s.session_type = 'transcription' AND s.status = 'completed'",
             [session_id],
-            |r| r.get(0),
+            |r| {
+                Ok(Recorded {
+                    seconds: r.get(0)?,
+                    source: r.get(1)?,
+                })
+            },
         )
         .optional()?;
-    let Some(seconds) = seconds else {
+    let Some(recorded) = recorded else {
         return Ok(Err(Without::NotRecorded));
     };
-    let lines = lines(conn, session_id)?;
-    Ok(talk(&lines, length(seconds, &lines)))
-}
-
-/// The recording's length, or where its last line ends when none was saved.
-fn length(seconds: Option<f64>, lines: &[Line]) -> f64 {
-    seconds.unwrap_or_else(|| {
-        lines
-            .iter()
-            .map(|l| l.start + l.seconds)
-            .fold(0.0, f64::max)
-    })
+    Ok(talk(&lines(conn, session_id)?, &recorded))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -290,21 +330,45 @@ pub struct Call {
 /// and no others: those of the last four weeks, and older ones until there are
 /// enough for the usual range.
 pub fn calls<Tz: TimeZone>(conn: &Connection, now: &DateTime<Tz>) -> Result<Calls> {
+    recent(conn, now, first_day(now.date_naive()), None)
+}
+
+/// The user's usual share in their other calls, to set one call against.
+pub fn usual_in_others<Tz: TimeZone>(
+    conn: &Connection,
+    now: &DateTime<Tz>,
+    session_id: &str,
+) -> Result<Usual> {
+    let list_none = now.date_naive() + Duration::days(1);
+    Ok(recent(conn, now, list_none, Some(session_id))?.usual)
+}
+
+fn recent<Tz: TimeZone>(
+    conn: &Connection,
+    now: &DateTime<Tz>,
+    listed_from: NaiveDate,
+    except: Option<&str>,
+) -> Result<Calls> {
     let tz = now.timezone();
     let today = now.date_naive();
-    let listed_from = first_day(today);
     let since = db_time(&at(&tz, today - Duration::days(USUAL_DAYS), 0));
     let recordings = recordings_since(&since).rows(conn, |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, String>(2)?,
-            r.get::<_, Option<f64>>(3)?,
+            Recorded {
+                seconds: r.get(3)?,
+                source: r.get(4)?,
+            },
         ))
     })?;
 
     let mut calls = Vec::new();
     let mut shares = Vec::new();
-    for (id, created_at, seconds) in recordings {
+    for (id, created_at, recorded) in recordings {
+        if except == Some(id.as_str()) {
+            continue;
+        }
         let Some(date) = parse_db(&created_at)
             .map(|t| t.with_timezone(&tz).date_naive())
             .filter(|date| *date <= today)
@@ -315,11 +379,11 @@ pub fn calls<Tz: TimeZone>(conn: &Connection, now: &DateTime<Tz>) -> Result<Call
         if !listed && shares.len() >= USUAL_CALLS {
             break;
         }
-        if seconds.is_some_and(|s| s < MIN_SECONDS) {
+        if recorded.seconds.is_some_and(|s| s < MIN_SECONDS) {
             continue;
         }
         let lines = lines(conn, &id)?;
-        let share = match share(&lines, length(seconds, &lines)) {
+        let share = match share(&lines, &recorded) {
             Ok(share) => Some(share),
             Err(Without::CopiedLines) => None,
             Err(_) => continue,

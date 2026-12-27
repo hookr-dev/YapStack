@@ -195,12 +195,21 @@ fn sessions_without_stats_say_why() {
     line(&fx, "phone", "Mic", 0.0, 1200.0, &say(1, 500));
     assert_eq!(read(&fx, "phone"), Err(Without::OneTrack));
 
+    let source = |id: &str, source: &str| {
+        fx.exec(&format!(
+            "UPDATE sessions SET source = '{source}' WHERE id = '{id}'"
+        ));
+    };
     new("you", 1200.0);
     speak(&fx, "you", "Mic", 0.0, 400.0);
+    assert_eq!(read(&fx, "you"), Err(Without::NoneFromOthers));
+    source("you", "MicOnly");
     assert_eq!(read(&fx, "you"), Err(Without::OnlyYou));
 
     new("others", 1200.0);
     speak(&fx, "others", "System", 0.0, 400.0);
+    assert_eq!(read(&fx, "others"), Err(Without::NoneFromYou));
+    source("others", "SystemOnly");
     assert_eq!(read(&fx, "others"), Err(Without::OnlyOthers));
 
     new("short", 599.0);
@@ -271,7 +280,7 @@ fn partly_copied_lines_leave_no_share_when_they_are_many() {
     (4..8).for_each(half);
     let found = crate::copied_lines::copied_lines(fx.conn(), "call").unwrap();
     assert_eq!((found.offered, found.partly_copied), (false, 8));
-    assert_eq!(read(&fx, "call"), Err(Without::PartlyCopied));
+    assert_eq!(read(&fx, "call"), Err(Without::CopiesWithoutShare));
     // Nothing to do about it, so the list doesn't name it.
     assert!(calls(fx.conn(), &now()).unwrap().calls.is_empty());
 }
@@ -289,7 +298,51 @@ fn hiding_the_copies_is_only_offered_as_the_way_when_it_is_enough() {
         let copied: Vec<String> = say(n * 10, 8).split(' ').map(String::from).collect();
         heard(n, &format!("{} {}", copied[..4].join(" "), say(500 + n, 4)));
     }
-    assert_eq!(read(&fx, "call"), Err(Without::PartlyCopied));
+    assert_eq!(read(&fx, "call"), Err(Without::CopiesWithoutShare));
+}
+
+#[test]
+fn hiding_isnt_offered_as_the_way_when_nothing_of_the_users_is_left() {
+    let fx = Fixture::new();
+    fx.recorded("call", "call", "2026-12-01 09:00:00", 1200.0);
+    speak(&fx, "call", "System", 0.0, 400.0);
+    for n in 0..6 {
+        let at = f64::from(n) * 10.0;
+        line(&fx, "call", "Mic", at + 0.2, 10.0, &say(at as usize, 8));
+    }
+    assert_eq!(read(&fx, "call"), Err(Without::CopiesWithoutShare));
+    assert!(calls(fx.conn(), &now()).unwrap().calls.is_empty());
+    fx.exec("UPDATE segments SET auto_hidden_by = 'duplicate:1' WHERE source = 'Mic'");
+    assert_eq!(read(&fx, "call"), Err(Without::NoneFromYou));
+}
+
+#[test]
+fn a_call_isnt_part_of_the_usual_it_is_set_against() {
+    let fx = Fixture::new();
+    for n in 0..10 {
+        call(&fx, &format!("c{n}"), &format!("2026-11-{:02}", n + 10));
+    }
+    let others = |id: &str| usual_in_others(fx.conn(), &now(), id).unwrap();
+    assert_eq!(
+        others("c3"),
+        Usual {
+            range: None,
+            calls: 9
+        }
+    );
+    assert_eq!(calls(fx.conn(), &now()).unwrap().usual.calls, 10);
+    // An eleventh call, all the user's, moves the usual of every call but its own.
+    call(&fx, "loud", "2026-11-25");
+    speak(&fx, "loud", "Mic", 800.0, 300.0);
+    assert_eq!(others("loud").calls, 10);
+    assert_eq!(others("loud"), calls_without_loud(&fx));
+}
+
+fn calls_without_loud(fx: &Fixture) -> Usual {
+    fx.exec("UPDATE sessions SET status = 'recording' WHERE id = 'loud'");
+    let usual = calls(fx.conn(), &now()).unwrap().usual;
+    fx.exec("UPDATE sessions SET status = 'completed' WHERE id = 'loud'");
+    usual
 }
 
 #[test]
@@ -429,6 +482,9 @@ fn calls_timing() {
             found.usual.calls
         );
         time("calls", &|| drop(calls(fx.conn(), &Utc::now()).unwrap()));
+        time("usual in others", &|| {
+            usual_in_others(fx.conn(), &Utc::now(), "s0003").unwrap();
+        });
         time("one session", &|| {
             drop(conversation(fx.conn(), "s0003").unwrap())
         });

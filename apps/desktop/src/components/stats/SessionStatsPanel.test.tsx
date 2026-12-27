@@ -10,13 +10,12 @@ import {
   tauriSqlMock,
   tauriCommandsMock,
 } from "@/test/tauri-mocks";
-import type { CallStats, SessionStats, WithoutStats } from "@/lib/types";
+import type { SessionStats, WithoutStats } from "@/lib/types";
 import { useAppStore } from "@/stores/appStore";
 import { SessionStatsPanel } from "./SessionStatsPanel";
 
-const { getSessionStats, getCallStats } = vi.hoisted(() => ({
+const { getSessionStats } = vi.hoisted(() => ({
   getSessionStats: vi.fn(),
-  getCallStats: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => tauriCoreMock());
@@ -29,7 +28,6 @@ vi.mock("@/lib/tauri", () => tauriCommandsMock());
 vi.mock("@/lib/db", async (original) => ({
   ...(await original<typeof import("@/lib/db")>()),
   getSessionStats,
-  getCallStats,
 }));
 
 const TALK: SessionStats = {
@@ -39,14 +37,9 @@ const TALK: SessionStats = {
   parts: [false, true, false, true, true, false, false, true, false],
   lastPart: 0.64,
   longest: { start: 1104.2, seconds: 48.4 },
+  usual: { low: 0.178, high: 0.341 },
 };
 const without = (reason: WithoutStats): SessionStats => ({ kind: "without", reason });
-const calls = (over: Partial<CallStats> = {}): CallStats => ({
-  usual: { low: 0.178, high: 0.341 },
-  usualCalls: 14,
-  calls: [],
-  ...over,
-});
 
 const onPlay = vi.fn();
 const onPause = vi.fn();
@@ -69,9 +62,8 @@ function open(over: Partial<Parameters<typeof SessionStatsPanel>[0]> = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  useAppStore.setState({ callStats: null, callStatsError: null, isPlaying: false, playbackTime: 0 });
+  useAppStore.setState({ isPlaying: false, playbackTime: 0 });
   getSessionStats.mockResolvedValue(TALK);
-  getCallStats.mockResolvedValue(calls());
 });
 afterEach(cleanup);
 
@@ -100,18 +92,15 @@ describe("SessionStatsPanel", () => {
 
   it("leads from the usual share to its row in Stats", async () => {
     open();
-    await userEvent.click(await screen.findByRole("button", { name: "Your usual is 18–34%" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Your usual in other calls is 18–34%" }),
+    );
     expect(useAppStore.getState().listFilter).toEqual({ type: "stats", focus: "usualShare" });
     expect(useAppStore.getState().currentView).toBe("note-list");
   });
 
-  it("leaves the usual share out until there is one, or when it can't be read", async () => {
-    getCallStats.mockResolvedValue(calls({ usual: null, usualCalls: 3 }));
-    open();
-    await screen.findByText("You 8%");
-    expect(screen.queryByText(/Your usual/)).toBeNull();
-    cleanup();
-    getCallStats.mockRejectedValue("disk I/O error");
+  it("leaves the usual share out until there is one", async () => {
+    getSessionStats.mockResolvedValue({ ...TALK, usual: null });
     open();
     await screen.findByText("You 8%");
     expect(screen.queryByText(/Your usual/)).toBeNull();
@@ -141,7 +130,9 @@ describe("SessionStatsPanel", () => {
     ["onlyOthers", "Only the other side was recorded."],
     ["short", "Stats need a call of 10 minutes or more."],
     ["littleSpeech", "Stats need 5 minutes of speech or more."],
-    ["nothingSaid", "Nothing was said in this recording."],
+    ["nothingSaid", "The transcript shows no speech."],
+    ["noneFromYou", "The transcript shows no speech from you."],
+    ["noneFromOthers", "The transcript shows no speech from anyone else."],
   ])("says why there are none: %s", async (reason, line) => {
     getSessionStats.mockResolvedValue(without(reason));
     open();
@@ -160,7 +151,7 @@ describe("SessionStatsPanel", () => {
   });
 
   it("says when hiding lines wouldn't bring the share back", async () => {
-    getSessionStats.mockResolvedValue(without("partlyCopied"));
+    getSessionStats.mockResolvedValue(without("copiesWithoutShare"));
     open({ onReview });
     await screen.findByText("Your share can't be worked out.");
     expect(screen.queryByRole("button", { name: "Review copied lines" })).toBeNull();
