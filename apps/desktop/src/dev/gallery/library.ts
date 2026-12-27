@@ -23,7 +23,7 @@ export const EMPTY_LIBRARY: Library = {
 };
 
 export const MINUTE = 60_000;
-export const HOUR = 60 * MINUTE;
+const HOUR = 60 * MINUTE;
 export const DAY = 24 * HOUR;
 
 /** SQLite `datetime('now')` shape: UTC, space separator, no zone suffix. */

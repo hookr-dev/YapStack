@@ -5,8 +5,9 @@ import { NoteCardList } from "@/components/NoteCardList";
 import { SearchCommand } from "@/components/SearchCommand";
 import { TitleBar } from "@/components/TitleBar";
 import type { DbDictationHistory, DbSession } from "@/lib/db";
-import type { CallStats, PersonalStats, StatsDay, StatsPeriod } from "@/lib/types";
+import type { CallStats, PersonalStats, StatsDay } from "@/lib/types";
 import type { ListFilter } from "@/stores/appStore";
+import { isoDay, statsFor } from "@/test/personal-stats";
 import { DAY, EMPTY_LIBRARY, MINUTE, dbTime, dictation, session, type Library } from "./library";
 import type { GalleryState } from "./states";
 
@@ -18,11 +19,6 @@ const SAID = [
 ];
 
 const TITLES = ["Quarterly planning", "Support handover", "Onboarding notes", "Roadmap review", "Interview: design lead", "Release check", "Pricing workshop with the whole team and two guests"];
-
-function isoDay(date: Date): string {
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
 
 /** Four weeks up to today with `per(daysAgo)` dictations of 90 words each. */
 function sampleStats(
@@ -47,28 +43,9 @@ function sampleStats(
   }
   const busiest = Math.max(...days.map((d) => d.words), 1);
   for (const d of days) d.level = Math.ceil((d.words * 3) / busiest);
-  const period = (from: number): StatsPeriod => {
-    const span = days.slice(from);
-    const recorded = recordings.filter((r) => r.date >= span[0].date);
-    return {
-      start: span[0].date,
-      days: span.length,
-      dictations: span.reduce((n, d) => n + d.dictations, 0),
-      words: span.reduce((n, d) => n + d.words, 0),
-      activeDays: span.filter((d) => d.dictations > 0).length,
-      recordings: recorded.length,
-      recordedSeconds: recorded.reduce((n, r) => n + r.seconds, 0),
-    };
-  };
-  const fourWeeks = period(0);
   return {
-    hasDictations: fourWeeks.dictations > 0,
-    hasRecordings: recordings.length > 0,
-    thisWeek: period(21),
-    fourWeeks,
-    days,
+    ...statsFor(days, recordings),
     pace: { wordsPerMinute, dictations: wordsPerMinute === null ? 3 : 100 },
-    recordings,
   };
 }
 

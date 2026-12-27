@@ -21,7 +21,7 @@ const WEEKS: i64 = 4;
 const PACE_MIN_SECONDS: f64 = 3.0;
 const PACE_MIN_WORDS: u32 = 5;
 const PACE_SAMPLE: u32 = 100;
-/// Below either of these, pace swings too much to show.
+/// Below either of these, pace swings too much to show. The Stats page names both.
 const PACE_SHOWN_FROM_DICTATIONS: u32 = 10;
 const PACE_SHOWN_FROM_WORDS: u32 = 200;
 
@@ -107,7 +107,6 @@ pub fn stats<Tz: TimeZone>(conn: &Connection, now: &DateTime<Tz>) -> Result<Stat
     let monday = monday_of(today);
     let first = first_day(today);
     let midnight = |date| db_time(&at(&tz, date, 0));
-    let local_date = |db: &str| parse_db(db).map(|t| t.with_timezone(&tz).date_naive());
 
     let mut days: Vec<Day> = first
         .iter_days()
@@ -123,47 +122,9 @@ pub fn stats<Tz: TimeZone>(conn: &Connection, now: &DateTime<Tz>) -> Result<Stat
         .collect();
 
     let since = midnight(first);
-    for (created_at, text) in dictations_since(&since).rows(conn, |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-    })? {
-        if text.trim().is_empty() {
-            continue;
-        }
-        // A clock ahead of this one can put a row after today; it shows then.
-        let day = local_date(&created_at)
-            .and_then(|date| usize::try_from((date - first).num_days()).ok())
-            .and_then(|i| days.get_mut(i));
-        if let Some(day) = day {
-            day.dictations += 1;
-            day.words += word_count(&text);
-        }
-    }
-    let busiest = days.iter().map(|d| d.words).max().unwrap_or(0);
-    for day in days.iter_mut().filter(|d| d.dictations > 0) {
-        day.level = (day.words * SHADES)
-            .div_ceil(busiest.max(1))
-            .clamp(1, SHADES) as u8;
-    }
-
-    let recordings: Vec<Recording> = recordings_since(&since)
-        .rows(conn, |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, Option<f64>>(3)?,
-            ))
-        })?
-        .into_iter()
-        .filter_map(|(id, title, created_at, seconds)| {
-            Some(Recording {
-                id,
-                title,
-                date: local_date(&created_at).filter(|date| *date <= today)?,
-                seconds: seconds.unwrap_or(0.0),
-            })
-        })
-        .collect();
+    add_dictations(conn, &tz, &since, &mut days)?;
+    shade(&mut days);
+    let recordings = recordings(conn, &tz, &since, today)?;
 
     let exists = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, bool>(0));
     Ok(Stats {
@@ -178,6 +139,72 @@ pub fn stats<Tz: TimeZone>(conn: &Connection, now: &DateTime<Tz>) -> Result<Stat
         days,
         recordings,
     })
+}
+
+fn local_date<Tz: TimeZone>(tz: &Tz, db: &str) -> Option<NaiveDate> {
+    parse_db(db).map(|t| t.with_timezone(tz).date_naive())
+}
+
+/// Counts each dictation from `since`, when `days` begin, on its day.
+fn add_dictations<Tz: TimeZone>(
+    conn: &Connection,
+    tz: &Tz,
+    since: &str,
+    days: &mut [Day],
+) -> Result<()> {
+    let first = days[0].date;
+    for (created_at, text) in dictations_since(since).rows(conn, |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })? {
+        if text.trim().is_empty() {
+            continue;
+        }
+        // A clock ahead of this one can put a row after today; it shows then.
+        let day = local_date(tz, &created_at)
+            .and_then(|date| usize::try_from((date - first).num_days()).ok())
+            .and_then(|i| days.get_mut(i));
+        if let Some(day) = day {
+            day.dictations += 1;
+            day.words += word_count(&text);
+        }
+    }
+    Ok(())
+}
+
+fn shade(days: &mut [Day]) {
+    let busiest = days.iter().map(|d| d.words).max().unwrap_or(0);
+    for day in days.iter_mut().filter(|d| d.dictations > 0) {
+        day.level = (day.words * SHADES)
+            .div_ceil(busiest.max(1))
+            .clamp(1, SHADES) as u8;
+    }
+}
+
+fn recordings<Tz: TimeZone>(
+    conn: &Connection,
+    tz: &Tz,
+    since: &str,
+    today: NaiveDate,
+) -> Result<Vec<Recording>> {
+    let rows = recordings_since(since).rows(conn, |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, Option<f64>>(3)?,
+        ))
+    })?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(id, title, created_at, seconds)| {
+            Some(Recording {
+                id,
+                title,
+                date: local_date(tz, &created_at).filter(|date| *date <= today)?,
+                seconds: seconds.unwrap_or(0.0),
+            })
+        })
+        .collect())
 }
 
 fn period(start: NaiveDate, days: &[Day], recordings: &[Recording]) -> Period {
@@ -245,9 +272,9 @@ fn pace(conn: &Connection) -> Result<Pace> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::{seed_large, Fixture};
+    use crate::fixture::Fixture;
     use crate::sql::assert_no_full_scan;
-    use chrono::{FixedOffset, NaiveDateTime, Offset, Utc};
+    use chrono::{FixedOffset, NaiveDateTime, Offset};
     use rusqlite::params;
 
     /// A zone whose clocks change once, at `change` UTC.
@@ -592,6 +619,8 @@ mod tests {
         fx.recorded("stranded", "Recovered", "2026-12-02 10:00:00", 0.0);
         fx.recorded("live", "Now", "2026-12-03 14:00:00", 60.0);
         fx.recorded("unknown", "No length", "2026-12-03 09:00:00", 0.0);
+        // Another device's clock runs a day ahead.
+        fx.recorded("ahead", "Tomorrow", "2026-12-04 09:00:00", 60.0);
         fx.note_only("note", "Typed", "2026-12-01 11:00:00");
         fx.exec(
             "UPDATE sessions SET status = 'recording' WHERE id = 'live'; \
@@ -652,47 +681,5 @@ mod tests {
         ] {
             assert_no_full_scan(&sql.plan(fx.conn()));
         }
-    }
-
-    /// `cargo test --release -p yapstack-library -- --ignored --nocapture stats_timing`
-    #[test]
-    #[ignore]
-    fn stats_timing() {
-        let fx = Fixture::new();
-        seed_large(&fx, 4_900, 1_000);
-        fx.exec("DELETE FROM dictation_history");
-        let text = say(120);
-        let tx = fx.conn().unchecked_transaction().unwrap();
-        for i in 0..3_000 {
-            tx.execute(
-                "INSERT INTO dictation_history (id, slot_id, slot_name, input_text, output_text, \
-                 output_action, wav_duration_seconds, created_at) \
-                 VALUES ('t' || ?1, 's', 'Quick', ?2, ?2, 'paste', 40, datetime('now', ?3))",
-                params![i, text, format!("-{} minutes", i * 9)],
-            )
-            .unwrap();
-        }
-        tx.commit().unwrap();
-        let count = |table: &str| -> i64 {
-            fx.conn()
-                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
-                .unwrap()
-        };
-        let mut took: Vec<_> = (0..21)
-            .map(|_| {
-                let start = std::time::Instant::now();
-                stats(fx.conn(), &Utc::now()).unwrap();
-                start.elapsed()
-            })
-            .collect();
-        let first = took[0];
-        took.sort();
-        println!(
-            "{} segments, {} dictations of 120 words: first {first:?}, median {:?}, slowest {:?}",
-            count("segments"),
-            count("dictation_history"),
-            took[10],
-            took[20]
-        );
     }
 }
