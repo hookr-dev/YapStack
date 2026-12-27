@@ -1328,9 +1328,8 @@ These replace raw strings in `DbSession.status` and `DbSession.session_type` res
 |----------|-----------|-------------|
 | `insertDictationHistory` | `(entry: DbDictationHistory) → Promise<void>` | Insert new dictation history entry |
 | `listDictationHistory` | `(limit?: number) → Promise<DbDictationHistory[]>` | List entries ordered by created_at DESC |
-| `getDictationHistory` | `(id: string) → Promise<DbDictationHistory \| null>` | Get single entry by ID |
 | `deleteDictations` | `(ids: string[]) → Promise<void>` | Delete these entries. The store deletes their audio first |
-| `listDictationAudio` | `(id?) → Promise<{ id, path }[]>` | One entry or all, with the audio file to delete along with each |
+| `listDictationAudio` | `(id: string \| null) → Promise<{ id, path }[]>` | One entry, or with null all, with the audio file to delete along with each |
 | `updateDictationHistorySessionId` | `(id: string, sessionId: string) → Promise<void>` | Correlate entry with a session (for WAV linkage) |
 
 ---

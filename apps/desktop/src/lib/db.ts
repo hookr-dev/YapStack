@@ -1234,22 +1234,11 @@ export async function listDictationHistory(
   );
 }
 
-export async function getDictationHistoryEntry(
-  id: string,
-): Promise<DbDictationHistory | null> {
-  const db = await getDb();
-  const rows = await db.select<DbDictationHistory[]>(
-    "SELECT * FROM dictation_history WHERE id = $1",
-    [id],
-  );
-  return rows[0] ?? null;
-}
-
 /** One dictation, or all of them however many the app has loaded, each with the
  *  audio file to delete along with it. `path` is null without audio, and for a
  *  file that a session, or a dictation not listed here, still uses. */
 export async function listDictationAudio(
-  id: string | null = null,
+  id: string | null,
 ): Promise<{ id: string; path: string | null }[]> {
   const db = await getReadyDb();
   return await db.select(

@@ -1054,14 +1054,13 @@ async function recordingsLeftAfterDelete(files: RecordingFile[]): Promise<string
  */
 async function deleteDictationsWithAudio(id: string | null): Promise<void> {
   const dictations = await listDictationAudio(id);
-  const left = new Set(
+  const left = new Set<string | null>(
     await recordingsLeftAfterDelete(
       dictations.flatMap((d) => (d.path ? [{ owner_id: d.id, path: d.path }] : [])),
     ),
   );
-  const kept = dictations.filter((d) => d.path && left.has(d.path)).map((d) => d.id);
-  const keptIds = new Set(kept);
-  await removeDictationRows(dictations.map((d) => d.id).filter((d) => !keptIds.has(d)));
+  const kept = dictations.filter((d) => left.has(d.path)).map((d) => d.id);
+  await removeDictationRows(dictations.filter((d) => !left.has(d.path)).map((d) => d.id));
   if (kept.length === 0) return;
   toast.error(
     kept.length === 1
