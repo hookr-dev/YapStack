@@ -19,6 +19,7 @@ on:
       - crates/yapstack-polish/**
       - crates/yapstack-schema/**
       - crates/yapstack-library/**
+      - crates/yapstack-duplicates/**
       - scripts/build-ios-ffi.sh
       - Cargo.toml
       - Cargo.lock
