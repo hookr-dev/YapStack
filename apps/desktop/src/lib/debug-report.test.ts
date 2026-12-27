@@ -80,7 +80,7 @@ const LIVE_SESSION: DebugReportInput = {
     live_drain_backlog_chunks: 2,
     live_drain_backlog_seconds: 3.5,
     source_kind: "session",
-    transcription_complete: null,
+    speech_outcome: null,
   },
 };
 

@@ -37,7 +37,7 @@ ADR 0007 names `session_jobs` and `recording_runs`. Neither exists in code yet.
 - **Boundary.** Commands `start_live_transcription` with `source_kind: dictation`, `stop_live_transcription("dictation")`, `apply_volume_duck`, `restore_volume`, `clipboard_paste`, `show_overlay_panel`, `hide_overlay_panel`. `dictation:state` goes from the renderer to the overlay window only.
 - **Rules.**
   - Each run has a fresh id. Listeners filter on `source_kind` and that id.
-  - If the run left `recording` before the start resolved, the renderer stops the orphaned Rust run.
+  - A stop that comes before the start resolved waits for it, then stops as usual. After a cancel, the renderer stops the orphaned Rust run once the start resolves.
   - Volume duck and restore are ordered. A restore never runs before its duck.
   - Dictation segments never enter the session tables (`dictationSessionId`).
   - A session start clears a stale dictation mic flag only when the dictation slot is `Idle`.

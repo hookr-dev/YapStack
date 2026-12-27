@@ -39,6 +39,7 @@ const TARGET_SAMPLE_RATE_HZ: u32 = 16_000;
 pub(super) struct SileroVad {
     session: Session,
     failed: bool,
+    heard_speech: bool,
 }
 
 impl SileroVad {
@@ -50,12 +51,22 @@ impl SileroVad {
         Ok(Self {
             session,
             failed: false,
+            heard_speech: false,
         })
     }
 
     /// Whether `score_stream` ever failed, leaving audio unscored.
     pub(super) fn failed(&self) -> bool {
         self.failed
+    }
+
+    /// Whether any frame `score_stream` scored was speech.
+    pub(super) fn heard_speech(&self) -> bool {
+        self.heard_speech
+    }
+
+    fn note_scores(&mut self, probs: &[f32]) {
+        self.heard_speech |= probs.iter().any(|&p| p >= SPEECH_THRESHOLD);
     }
 
     /// A read shorter than a frame resamples to nothing, which is an error to
@@ -107,6 +118,7 @@ impl SileroVad {
             self.note_failure(resampled.len() as f32 / TARGET_SAMPLE_RATE_HZ as f32);
             return Vec::new();
         }
+        self.note_scores(&probs);
         probs
     }
 
@@ -274,6 +286,17 @@ mod tests {
         vad.note_failure(0.1);
         vad.score_stream(&mut stream, &[0.0; 4800], 48_000);
         assert!(vad.failed());
+    }
+
+    #[test]
+    fn speech_heard_once_is_remembered() {
+        let mut vad = SileroVad::new().unwrap();
+        let mut stream = StreamState::new(SampleRate::Rate16k);
+        vad.score_stream(&mut stream, &[0.0; 4800], 48_000);
+        assert!(!vad.heard_speech());
+        vad.note_scores(&[0.1, SPEECH_THRESHOLD, 0.1]);
+        vad.score_stream(&mut stream, &[0.0; 4800], 48_000);
+        assert!(vad.heard_speech());
     }
 
     /// 12 s of steady speech with one quiet frame at ~9.2 s: the lowest

@@ -3,8 +3,9 @@ import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { currentMonitor } from "@tauri-apps/api/window";
 import { PhysicalPosition } from "@tauri-apps/api/dpi";
 import { register as registerGlobalShortcut, unregister as unregisterGlobalShortcut } from "@tauri-apps/plugin-global-shortcut";
-import { useAppStore, type DictationSlot } from "@/stores/appStore";
+import { useAppStore, type DictationSlot, type Settings } from "@/stores/appStore";
 import { commands } from "@/lib/tauri";
+import type { SpeechOutcome } from "@/lib/types";
 import {
   EVENTS,
   WINDOWS,
@@ -15,6 +16,7 @@ import {
   type Delivery,
   type DictationIssueFlash,
   type DictationPhase,
+  type DictationStateEvent,
   type ScreensChanged,
 } from "@/lib/events";
 import { formatGlobalShortcutDisplay, isMac } from "@/lib/utils";
@@ -82,12 +84,15 @@ async function emitNotchPhase(state: DictationPhase, slot?: DictationSlot) {
   }).catch(() => {});
 }
 
-async function toastIssue(issue: DictationIssueFlash["issue"], slot: DictationSlot, reason?: string) {
+/** What the failure state adds to its own words. */
+type FailureInfo = Pick<DictationStateEvent, "reason" | "audioKept">;
+
+async function toastIssue(issue: DictationIssueFlash["issue"], slot: DictationSlot, info?: FailureInfo) {
   await emitEventTo(WINDOWS.AMBIENT, EVENTS.AMBIENT_FLASH, {
     kind: "dictation-issue",
     issue,
     retry: issue === "no-input" ? null : (retryShortcut(slot) ?? null),
-    reason,
+    ...info,
   }).catch(() => {});
 }
 
@@ -141,14 +146,14 @@ async function emitBubbleState(
   state: BubbleState,
   slot: DictationSlot,
   surface: DictationSurface,
-  reason?: string,
+  info?: FailureInfo,
 ) {
   if (surface === "pill") {
     await emitEvent(EVENTS.DICTATION_STATE, {
       state,
       slotName: slot.name,
       shortcut: retryShortcut(slot),
-      reason,
+      ...info,
     }).catch(() => {});
     return;
   }
@@ -162,7 +167,7 @@ async function emitBubbleState(
     case "no-speech":
     case "error":
       await emitNotchPhase("idle");
-      return toastIssue(state, slot, reason);
+      return toastIssue(state, slot, info);
     case "cancelled":
       return emitNotchPhase("idle");
   }
@@ -260,8 +265,10 @@ export function useDictation() {
   const unlistenStatusRef = useRef<(() => void) | null>(null);
   const unlistenWavRef = useRef<(() => void) | null>(null);
   const unlistenWarningRef = useRef<(() => void) | null>(null);
-  // Resolves with whether every part of the audio was transcribed.
-  const stoppedDeferredRef = useRef<{ promise: Promise<boolean>; resolve: (complete: boolean) => void } | null>(null);
+  // Settles once the backend has taken or refused the start. It refuses a
+  // stop until then.
+  const startingRef = useRef<Promise<void>>(Promise.resolve());
+  const stoppedDeferredRef = useRef<{ promise: Promise<SpeechOutcome>; resolve: (outcome: SpeechOutcome) => void } | null>(null);
   const missedAudioRef = useRef<string | null>(null);
   // Cancelled dictations whose audio isn't finished yet, with the listener
   // that waits for each.
@@ -288,9 +295,9 @@ export function useDictation() {
     // can compare against "cancelling".
     const phase = (): DictationState => stateRef.current;
     let shown: { state: BubbleState; slot: DictationSlot } | null = null;
-    const bubble = (state: BubbleState, slot: DictationSlot, reason?: string) => {
+    const bubble = (state: BubbleState, slot: DictationSlot, info?: FailureInfo) => {
       shown = { state, slot };
-      return surfaceRef.current.then((surface) => emitBubbleState(state, slot, surface, reason));
+      return surfaceRef.current.then((surface) => emitBubbleState(state, slot, surface, info));
     };
     const show = () => surfaceRef.current.then(showBubble);
     const hide = () => surfaceRef.current.then(hideBubble);
@@ -422,6 +429,12 @@ export function useDictation() {
         output_action: slot.outputAction ?? "paste",
       });
 
+      const run = startRun(slot, s.settings);
+      startingRef.current = run.catch(() => {});
+      await run;
+    }
+
+    async function startRun(slot: DictationSlot, settings: Settings) {
       // Set up event listeners before starting live transcription. The
       // backend emits segment + status events with `source_kind`; we filter
       // by both `source_kind === "dictation"` AND matching dictation
@@ -479,8 +492,8 @@ export function useDictation() {
         },
       );
 
-      let resolveStop!: (complete: boolean) => void;
-      const stoppedPromise = new Promise<boolean>((r) => { resolveStop = r; });
+      let resolveStop!: (outcome: SpeechOutcome) => void;
+      const stoppedPromise = new Promise<SpeechOutcome>((r) => { resolveStop = r; });
       stoppedDeferredRef.current = { promise: stoppedPromise, resolve: resolveStop };
 
       const statusUnlisten = await listenEvent(
@@ -493,7 +506,7 @@ export function useDictation() {
           if (payload.session_id !== currentDictId) return;
           if (payload.phase === "Stopped" || payload.phase === "Error") {
             stoppedDeferredRef.current?.resolve(
-              payload.phase === "Stopped" && payload.transcription_complete === true,
+              (payload.phase === "Stopped" && payload.speech_outcome) || "incomplete",
             );
           }
         },
@@ -501,7 +514,7 @@ export function useDictation() {
       unlistenStatusRef.current = statusUnlisten;
 
       // Start live transcription (pass dictation ID for WAV saving)
-      const { language } = s.settings;
+      const { language } = settings;
       const result = await commands.startLiveTranscription({
         backfill_seconds: 0,
         source: "MicOnly",
@@ -514,9 +527,9 @@ export function useDictation() {
         // (see the session-part-ready listener below).
         persist_audio_part: false,
         audio_save_location: null,
-        audio_export_format: s.settings.audioExportFormat,
-        mp3_bitrate: s.settings.audioExportFormat === "mp3" ? s.settings.mp3Bitrate : null,
-        diarization: s.settings.diarizationEnabled,
+        audio_export_format: settings.audioExportFormat,
+        mp3_bitrate: settings.audioExportFormat === "mp3" ? settings.mp3Bitrate : null,
+        diarization: settings.diarizationEnabled,
         source_kind: "dictation",
       });
 
@@ -525,6 +538,8 @@ export function useDictation() {
         // Awaited before setIdle so a rapid retry can't start a new duck
         // while this restore is still in flight.
         await safeRestoreVolume();
+        // Already stopped, so the notch says it is transcribing.
+        if (stateRef.current !== "recording") hide();
         setIdle();
         toast.error(`Dictation failed: ${result.error.message}`);
         trackDictationFailed({
@@ -534,10 +549,16 @@ export function useDictation() {
         return;
       }
 
-      // Guard: if handleStop or handleCancel fired while startLiveTranscription was
-      // in-flight, stateRef will no longer be "recording" — tear down the ghost
-      // transcription. Cancel owns its own cleanup; only run cleanup here when
-      // we're in the handleStop ghost case.
+      // Stopped while starting, as by a quick tap: handleStop waits for the
+      // start and carries on from here, with a pill that wasn't shown yet.
+      if (stateRef.current === "transcribing") {
+        show();
+        return;
+      }
+
+      // Guard: if handleCancel fired while startLiveTranscription was
+      // in-flight, tear down the ghost transcription. Cancel owns its own
+      // cleanup.
       if (stateRef.current !== "recording") {
         await commands.stopLiveTranscription("dictation").catch(() => {});
         if (stateRef.current !== "cancelling") cleanupListeners();
@@ -612,14 +633,20 @@ export function useDictation() {
         // it ample time to land before setIdle.
         safeRestoreVolume();
 
+        await startingRef.current;
+        // Cancelled, or the start failed and said so.
+        if (phase() !== "transcribing") return;
+
         await commands.stopLiveTranscription("dictation");
         if (phase() === "cancelling") return;
 
         // Wait for "Stopped" event (final chunks will have been emitted)
-        let transcriptionComplete = false;
+        let speechOutcome: SpeechOutcome = "incomplete";
         if (stoppedDeferredRef.current) {
-          const timeout = new Promise<boolean>((resolve) => setTimeout(resolve, 5000, false));
-          transcriptionComplete = await Promise.race([stoppedDeferredRef.current.promise, timeout]);
+          const timeout = new Promise<SpeechOutcome>((resolve) =>
+            setTimeout(resolve, 5000, "incomplete"),
+          );
+          speechOutcome = await Promise.race([stoppedDeferredRef.current.promise, timeout]);
         }
         if (phase() === "cancelling") return;
 
@@ -629,10 +656,14 @@ export function useDictation() {
 
         if (polished.kind === "nonActionable") {
           stateRef.current = "done";
-          // No words means no speech only when all of the audio was
-          // transcribed. Otherwise it failed, and the audio is kept.
-          bubble(transcriptionComplete ? "no-speech" : "error", slot);
-          if (transcriptionComplete && !inputText && wavInfoRef.current) {
+          if (speechOutcome === "incomplete") {
+            bubble("error", slot, { audioKept: !!wavInfoRef.current });
+          } else {
+            bubble("no-speech", slot);
+          }
+          // The engine can return no text for real words, so only audio in
+          // which no speech was heard is deleted.
+          if (speechOutcome === "no_speech" && !inputText && wavInfoRef.current) {
             void deleteUnusedAudio(dictationIdRef.current, wavInfoRef.current.path);
           }
           holdOutcome(await failureHold());
@@ -750,7 +781,7 @@ export function useDictation() {
         // Open provider when the AI rewrite failed; a failed paste keeps the
         // pill up with the way to try again.
         if (resultState === "error") {
-          bubble("error", slot, aiFailureReason ?? undefined);
+          bubble("error", slot, { reason: aiFailureReason ?? undefined });
           await show();
         } else {
           await announceDelivery(await surfaceRef.current, resultState, aiFailureReason);
@@ -811,11 +842,14 @@ export function useDictation() {
           error_reason: err instanceof Error ? err.message : String(err),
         });
         stateRef.current = "done";
-        bubble("error", slot);
+        bubble("error", slot, { audioKept: !!wavInfoRef.current });
         holdOutcome(await failureHold());
       } finally {
-        cleanupListeners();
-        abortRef.current = null;
+        // A cancel cleans up after itself: its audio may still be coming.
+        if (phase() !== "cancelling") {
+          cleanupListeners();
+          abortRef.current = null;
+        }
       }
     }
 
@@ -870,7 +904,7 @@ export function useDictation() {
 
       abortRef.current?.abort();
       // Unblock handleStop's wait on the Stopped/Error status event.
-      stoppedDeferredRef.current?.resolve(false);
+      stoppedDeferredRef.current?.resolve("incomplete");
 
       const slot = useAppStore
         .getState()

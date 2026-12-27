@@ -1702,12 +1702,9 @@ live_drain_backlog_seconds: number;
  */
 source_kind: LiveSourceKind;
 /**
- * Set on `Stopped` only: whether every chunk of audio was checked for
- * speech and transcribed. `false` after a timeout, a cancellation, a
- * file error or an engine error, so "no text" then doesn't mean "no
- * speech". `None` means not known.
+ * Set on `Stopped` only. `None` means not known.
  */
-transcription_complete: boolean | null }
+speech_outcome: SpeechOutcome | null }
 /**
  * One log line visible to the frontend. `ts_ms` is unix-epoch milliseconds.
  */
@@ -1971,6 +1968,25 @@ export type SnippetPart = { text: string;
 matched: boolean }
 export type SortformerModelInfoDto = { variant: SortformerVariantDto; downloaded: boolean; display_name: string; approximate_size_bytes: number }
 export type SortformerVariantDto = "V2_1"
+/**
+ * What became of the speech in a recording. It says nothing about the text:
+ * the engine can return none for real words.
+ */
+export type SpeechOutcome =
+/**
+ * The speech detector checked all of the audio and heard none, and
+ * nothing was sent to the engine.
+ */
+"no_speech" |
+/**
+ * The detector heard speech or a chunk was sent, and nothing failed.
+ */
+"heard" |
+/**
+ * Some audio couldn't be checked, or a chunk failed, timed out or was
+ * cancelled.
+ */
+"incomplete"
 /**
  * The question in step 14, for the screen.
  */
