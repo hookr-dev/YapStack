@@ -1245,16 +1245,31 @@ export async function getDictationHistoryEntry(
   return rows[0] ?? null;
 }
 
-export async function deleteDictationHistoryEntry(
-  id: string,
-): Promise<void> {
+/** One dictation, or all of them however many the app has loaded, each with the
+ *  audio file to delete along with it. `path` is null without audio, and for a
+ *  file that a session, or a dictation not listed here, still uses. */
+export async function listDictationAudio(
+  id: string | null = null,
+): Promise<{ id: string; path: string | null }[]> {
   const db = await getReadyDb();
-  await db.execute("DELETE FROM dictation_history WHERE id = $1", [id]);
+  return await db.select(
+    `SELECT id, CASE
+       WHEN wav_file_path IN (SELECT file_path FROM session_audio_parts)
+         OR wav_file_path IN (SELECT wav_file_path FROM sessions WHERE wav_file_path IS NOT NULL)
+         OR ($1 IS NOT NULL AND wav_file_path IN
+           (SELECT wav_file_path FROM dictation_history WHERE id <> $1 AND wav_file_path IS NOT NULL))
+       THEN NULL ELSE NULLIF(wav_file_path, '') END AS path
+     FROM dictation_history WHERE $1 IS NULL OR id = $1`,
+    [id],
+  );
 }
 
-export async function clearDictationHistory(): Promise<void> {
+export async function deleteDictations(ids: string[]): Promise<void> {
   const db = await getReadyDb();
-  await db.execute("DELETE FROM dictation_history");
+  await db.execute(
+    "DELETE FROM dictation_history WHERE id IN (SELECT value FROM json_each($1))",
+    [JSON.stringify(ids)],
+  );
 }
 
 export async function updateDictationHistorySessionId(

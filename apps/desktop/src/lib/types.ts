@@ -124,10 +124,11 @@ async deleteSessionWav(sessionId: string, audioSaveLocation: string | null) : Pr
  * after its owner.
  *
  * A path that leads to no recording here is skipped: the note was recorded
- * elsewhere. Returns `Err(CommandError)` listing every recording that is
- * still here, or may be on a disk that isn't connected, so the caller can say so.
+ * elsewhere. Returns the path of every recording that is still here, or may be
+ * on a disk that isn't connected, so the caller can say so and keep what it
+ * needs to try again.
  */
-async deleteAudioFiles(files: RecordingFile[]) : Promise<Result<null, CommandError>> {
+async deleteAudioFiles(files: RecordingFile[]) : Promise<Result<string[], CommandError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("delete_audio_files", { files }) };
 } catch (e) {

@@ -228,7 +228,7 @@ export const tauriCommandsMock = () => ({
     openPrivacySettings: vi.fn().mockResolvedValue({ status: "ok", data: null }),
     deleteAudioFiles: vi
       .fn()
-      .mockResolvedValue({ status: "ok", data: null }),
+      .mockResolvedValue({ status: "ok", data: [] }),
     deleteSessionWav: vi
       .fn()
       .mockResolvedValue({ status: "ok", data: null }),

@@ -128,37 +128,44 @@ pub struct RecordingFile {
 /// after its owner.
 ///
 /// A path that leads to no recording here is skipped: the note was recorded
-/// elsewhere. Returns `Err(CommandError)` listing every recording that is
-/// still here, or may be on a disk that isn't connected, so the caller can say so.
+/// elsewhere. Returns the path of every recording that is still here, or may be
+/// on a disk that isn't connected, so the caller can say so and keep what it
+/// needs to try again.
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_audio_files(
     app_handle: tauri::AppHandle,
     files: Vec<RecordingFile>,
-) -> Result<(), CommandError> {
+) -> Result<Vec<String>, CommandError> {
     let saved = app_handle
         .try_state::<crate::DbPath>()
         .map(|db| crate::db::saved_audio_locations(db.as_path()))
         .unwrap_or_default();
-    let failures = delete_recordings(&trusted_audio_dirs(&app_handle), &saved, &files);
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(CommandError::Internal {
-            message: format!(
-                "failed to delete {} audio file(s): {}",
-                failures.len(),
-                failures.join("; ")
-            ),
-        })
+    let left = delete_recordings(&trusted_audio_dirs(&app_handle), &saved, &files);
+    for Left { path, reason } in &left {
+        tracing::warn!("recording not deleted: {path}: {reason}");
     }
+    Ok(left.into_iter().map(|l| l.path).collect())
+}
+
+/// A recording that wasn't deleted.
+#[derive(Debug)]
+struct Left {
+    path: String,
+    reason: String,
 }
 
 /// `saved` are the folders of `audio_save_locations`. One that can't be reached (an unplugged
 /// disk) is reported, so a recording isn't left behind unnoticed; the app's own audio folder
 /// isn't, since a device that has never recorded has none yet.
-fn delete_recordings(dirs: &[PathBuf], saved: &[PathBuf], files: &[RecordingFile]) -> Vec<String> {
-    let mut failures = Vec::new();
+fn delete_recordings(dirs: &[PathBuf], saved: &[PathBuf], files: &[RecordingFile]) -> Vec<Left> {
+    let mut left = Vec::new();
+    let mut keep = |path: &str, reason: String| {
+        left.push(Left {
+            path: path.to_owned(),
+            reason,
+        });
+    };
     for RecordingFile { owner_id, path } in files {
         let abs = Path::new(path);
         let Some(dir) = abs.parent() else { continue };
@@ -171,19 +178,19 @@ fn delete_recordings(dirs: &[PathBuf], saved: &[PathBuf], files: &[RecordingFile
                 .iter()
                 .any(|folder| own_audio::names_folder(folder, dir))
             {
-                failures.push(format!("{path} (its folder isn't available)"));
+                keep(path, "its folder isn't available".into());
             } else if own_audio::locate(dirs, abs) == Place::Elsewhere {
-                failures.push(format!("{path} (this device doesn't record there)"));
+                keep(path, "this device doesn't record there".into());
             }
             continue;
         }
         match std::fs::remove_file(abs) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => failures.push(format!("{path}: {e}")),
+            Err(e) => keep(path, e.to_string()),
         }
     }
-    failures
+    left
 }
 
 /// Pure core of [`audio_files_exist`]. For each input path returns `true` iff
@@ -337,7 +344,7 @@ mod tests {
         let files = kept.clone().map(file);
         let failures = delete_recordings(&dirs, &[], &files);
         assert_eq!(failures.len(), 1, "a recording is left: {failures:?}");
-        assert!(failures[0].starts_with(recording.to_str().unwrap()));
+        assert_eq!(failures[0].path, recording.to_str().unwrap());
         for path in kept {
             assert!(path.exists(), "{}", path.display());
         }
