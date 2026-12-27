@@ -33,7 +33,7 @@ ADR 0007 names `session_jobs` and `recording_runs`. Neither exists in code yet.
 ## Dictation
 
 - **Owner.** Split. The renderer owns the run: `hooks/useDictation.ts`, started by the `yapstack:dictation-start|stop|cancel|idle` window events from `hooks/useGlobalShortcuts.ts`. Rust owns the `dictation` slot in `LiveTranscriptionSlots` and the dictation mic window (`DictationOwnsMic`, `MicOwnershipGuard` in `commands/transcription.rs`).
-- **States.** Renderer ref `DictationState`: `idle → recording → transcribing → processing → delivering → done`, or `cancelling`. Rust slot uses the same `RuntimeSlot` as sessions. The overlay shows `BubbleState`.
+- **States.** Renderer: each run has its own `RunState`, `recording → transcribing → processing → delivering → done`, or `cancelling`. No current run means idle. Rust slot uses the same `RuntimeSlot` as sessions. The overlay shows `BubbleState`.
 - **Boundary.** Commands `start_live_transcription` with `source_kind: dictation`, `stop_live_transcription("dictation")`, `apply_volume_duck`, `restore_volume`, `clipboard_paste`, `show_overlay_panel`, `hide_overlay_panel`. `dictation:state` goes from the renderer to the overlay window only.
 - **Rules.**
   - Each run has a fresh id. Listeners filter on `source_kind` and that id.

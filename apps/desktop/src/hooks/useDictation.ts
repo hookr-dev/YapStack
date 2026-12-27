@@ -35,7 +35,56 @@ import {
 import { trackDictationStarted, trackDictationCompleted, trackDictationFailed, trackDictationCancelled } from "@/lib/analytics";
 
 // "delivering": the words are on their way out, so the run can't be cancelled.
-type DictationState = "idle" | "recording" | "transcribing" | "processing" | "delivering" | "cancelling" | "done";
+// "done": nothing is left but to show the outcome.
+type RunState = "recording" | "transcribing" | "processing" | "delivering" | "cancelling" | "done";
+
+/** One dictation, from the key press on. A run that was given up keeps its own
+ *  state and listeners, so what still comes for it can't reach the next one. */
+interface DictationRun {
+  readonly id: string;
+  readonly slotId: string;
+  readonly startedAt: number;
+  readonly abort: AbortController;
+  state: RunState;
+  text: string;
+  part: { path: string; duration: number } | null;
+  /** The backend's warning that a stretch wasn't transcribed. */
+  missedAudio: string | null;
+  /** Settles when the backend has stopped, or on a cancel. */
+  readonly stopped: Promise<SpeechOutcome>;
+  readonly resolveStopped: (outcome: SpeechOutcome) => void;
+  noInputShown: boolean;
+  energyTimer: ReturnType<typeof setTimeout> | undefined;
+  unlisten: (() => void)[];
+  unlistenPart: (() => void) | null;
+}
+
+function newRun(slotId: string): DictationRun {
+  let resolveStopped!: (outcome: SpeechOutcome) => void;
+  const stopped = new Promise<SpeechOutcome>((r) => { resolveStopped = r; });
+  return {
+    id: crypto.randomUUID(),
+    slotId,
+    startedAt: Date.now(),
+    abort: new AbortController(),
+    state: "recording",
+    text: "",
+    part: null,
+    missedAudio: null,
+    stopped,
+    resolveStopped,
+    noInputShown: false,
+    energyTimer: undefined,
+    unlisten: [],
+    unlistenPart: null,
+  };
+}
+
+/** Whether the run still waits to record or to be transcribed, not cancelled
+ *  or given up. */
+const awaitsStart = (run: DictationRun) => run.state === "recording" || run.state === "transcribing";
+
+const isCancelling = (run: DictationRun) => run.state === "cancelling";
 
 // How long the pill shows a cancel or a failure before hiding. A new
 // dictation replaces a failure at once. A delivery closes the pill at once.
@@ -259,32 +308,15 @@ async function deleteUnusedAudio(id: string, path: string): Promise<void> {
 
 /** Manages hold-to-talk dictation lifecycle: start, capture, transcribe, AI, output. Mounted in App.tsx. */
 export function useDictation() {
-  const stateRef = useRef<DictationState>("idle");
-  const startTimeRef = useRef<number>(0);
-  const slotIdRef = useRef<string>("");
-  const dictationIdRef = useRef<string>("");
-  const abortRef = useRef<AbortController | null>(null);
-  const accumulatedTextRef = useRef<string>("");
-  const unlistenSegmentRef = useRef<(() => void) | null>(null);
-  const unlistenStatusRef = useRef<(() => void) | null>(null);
-  const unlistenWavRef = useRef<(() => void) | null>(null);
-  const unlistenWarningRef = useRef<(() => void) | null>(null);
+  // Null while idle.
+  const runRef = useRef<DictationRun | null>(null);
   // Settles once the backend has taken or refused the start. It refuses a
   // stop until then.
   const startingRef = useRef<Promise<void>>(Promise.resolve());
-  const stoppedDeferredRef = useRef<{ promise: Promise<SpeechOutcome>; resolve: (outcome: SpeechOutcome) => void } | null>(null);
-  const missedAudioRef = useRef<string | null>(null);
-  // Cancelled dictations whose audio isn't finished yet, with the listener
-  // that waits for each.
-  const lateAudioRef = useRef(new Map<string, () => void>());
-  const wavInfoRef = useRef<{ path: string; duration: number } | null>(null);
-  const energyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const outcomeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Where this dictation shows, decided as it starts. Every state goes out
   // through it, in order, once the choice is known.
   const surfaceRef = useRef<Promise<DictationSurface>>(Promise.resolve("pill"));
-  const silentPollCountRef = useRef(0);
-  const noInputShownRef = useRef(false);
   // Tauri command tasks have no inter-task ordering guarantee, so a fast
   // tap can land the duck and restore commands out of order on the backend.
   // These refs let restore-then-duck and stop-then-start cycles serialize:
@@ -294,10 +326,9 @@ export function useDictation() {
   const pendingRestoreRef = useRef<Promise<void> | null>(null);
 
   useEffect(() => {
-    // Typed read defeats TS control-flow narrowing of stateRef.current after
-    // intermediate assignments (e.g. = "transcribing"), so cancel bail-points
-    // can compare against "cancelling".
-    const phase = (): DictationState => stateRef.current;
+    // Cancelled runs whose audio isn't finished yet. Their part listener stays
+    // on to delete it.
+    const awaitingLatePart = new Set<DictationRun>();
     let shown: { state: BubbleState; slot: DictationSlot } | null = null;
     const bubble = (state: BubbleState, slot: DictationSlot, info?: FailureInfo) => {
       shown = { state, slot };
@@ -336,20 +367,13 @@ export function useDictation() {
       return promise;
     }
 
-    function cleanupListeners() {
-      unlistenSegmentRef.current?.();
-      unlistenSegmentRef.current = null;
-      unlistenStatusRef.current?.();
-      unlistenStatusRef.current = null;
-      unlistenWavRef.current?.();
-      unlistenWavRef.current = null;
-      unlistenWarningRef.current?.();
-      unlistenWarningRef.current = null;
-      stoppedDeferredRef.current = null;
-      if (energyTimerRef.current) {
-        clearTimeout(energyTimerRef.current);
-        energyTimerRef.current = null;
+    function cleanupRun(run: DictationRun) {
+      for (const off of run.unlisten.splice(0)) off();
+      if (!awaitingLatePart.has(run)) {
+        run.unlistenPart?.();
+        run.unlistenPart = null;
       }
+      clearTimeout(run.energyTimer);
     }
 
     async function handleStart(e: Event) {
@@ -358,7 +382,7 @@ export function useDictation() {
         endOutcome();
         setIdle();
       }
-      if (stateRef.current !== "idle") return;
+      if (runRef.current) return;
 
       const s = useAppStore.getState();
       const { dictation } = s.settings;
@@ -386,15 +410,11 @@ export function useDictation() {
         return;
       }
 
-      // Set state before async work to prevent re-entry
-      stateRef.current = "recording";
+      // Set the run before async work to prevent re-entry
+      const run = newRun(slot.id);
+      runRef.current = run;
       surfaceRef.current = chooseDictationSurface();
       shown = null;
-      startTimeRef.current = Date.now();
-      slotIdRef.current = detail.slotId;
-      dictationIdRef.current = crypto.randomUUID();
-      accumulatedTextRef.current = "";
-      wavInfoRef.current = null;
 
       // Chain the apply behind any pending restore so a stale restore from
       // a prior cycle can't land on the backend after our snapshot is taken
@@ -422,8 +442,8 @@ export function useDictation() {
       // `onLiveSegment` can skip DB persistence for it (dictation session
       // isn't in the `sessions` table, and the FK would fail the insert).
       useAppStore.getState().setLiveDictation({
-        sessionId: dictationIdRef.current,
-        slotId: detail.slotId,
+        sessionId: run.id,
+        slotId: slot.id,
       });
 
       trackDictationStarted({
@@ -436,98 +456,80 @@ export function useDictation() {
       // One start at a time: a start still unanswered belongs to a run that
       // was given up. It has to be stopped and its listeners taken off first,
       // because the backend's stop doesn't say which run it means.
-      const runId = dictationIdRef.current;
-      const run = startingRef.current.then(() => startRun(runId, slot, s.settings));
-      startingRef.current = run.catch(() => {});
-      await run;
+      const starting = startingRef.current.then(() => startRun(run, slot, s.settings));
+      startingRef.current = starting.catch(() => {});
+      await starting;
     }
 
-    /** Whether `runId` still waits to record or to be transcribed. Not once it
-     *  was cancelled or timed out, or another run has begun. */
-    function awaitsStart(runId: string) {
-      const live = stateRef.current === "recording" || stateRef.current === "transcribing";
-      return live && dictationIdRef.current === runId;
-    }
-
-    async function startRun(currentDictId: string, slot: DictationSlot, settings: Settings) {
-      if (!awaitsStart(currentDictId)) return;
+    async function startRun(run: DictationRun, slot: DictationSlot, settings: Settings) {
+      if (!awaitsStart(run)) return;
 
       // Set up event listeners before starting live transcription. The
       // backend emits segment + status events with `source_kind`; we filter
       // by both `source_kind === "dictation"` AND matching dictation
       // session_id so a concurrent session's events never leak into this
       // dictation's accumulator.
-      const segmentUnlisten = await listenEvent(
+      run.unlisten.push(await listenEvent(
         EVENTS.LIVE_TRANSCRIPTION_SEGMENT,
         (payload) => {
           if (payload.source_kind !== "dictation") return;
-          if (payload.session_id !== currentDictId) return;
+          if (payload.session_id !== run.id) return;
           for (const seg of payload.segments) {
             const text = seg.text.trim();
             if (text) {
-              const isFirstText = !accumulatedTextRef.current.trim();
-              accumulatedTextRef.current += (accumulatedTextRef.current ? " " : "") + text;
+              const isFirstText = !run.text;
+              run.text += (isFirstText ? "" : " ") + text;
               // Always restore bubble on first text (belt-and-suspenders with energy polling)
-              if (isFirstText && stateRef.current === "recording") {
-                noInputShownRef.current = false;
+              if (isFirstText && run.state === "recording") {
+                run.noInputShown = false;
                 bubble("recording", slot);
               }
             }
           }
         },
-      );
-      unlistenSegmentRef.current = segmentUnlisten;
+      ));
 
       // Listen for the part-ready event for this dictation. Dictation always
       // produces a single part per recording, so we just stash the file
       // path/duration for the dictation_history insert below.
-      const wavUnlisten = await listenEvent(
+      run.unlistenPart = await listenEvent(
         EVENTS.SESSION_PART_READY,
         (payload) => {
-          if (payload.session_id !== currentDictId) return;
-          const stopWaiting = lateAudioRef.current.get(currentDictId);
-          if (stopWaiting) {
-            lateAudioRef.current.delete(currentDictId);
-            stopWaiting();
-            void deleteUnusedAudio(currentDictId, payload.file_path);
+          if (payload.session_id !== run.id) return;
+          if (awaitingLatePart.delete(run)) {
+            cleanupRun(run);
+            void deleteUnusedAudio(run.id, payload.file_path);
             return;
           }
-          wavInfoRef.current = {
+          run.part = {
             path: payload.file_path,
             duration: payload.duration_seconds,
           };
         },
       );
-      unlistenWavRef.current = wavUnlisten;
 
-      missedAudioRef.current = null;
-      unlistenWarningRef.current = await listenEvent(
+      run.unlisten.push(await listenEvent(
         EVENTS.LIVE_TRANSCRIPTION_WARNING,
         (payload) => {
-          if (payload.session_id === currentDictId) missedAudioRef.current = payload.message;
+          if (payload.session_id === run.id) run.missedAudio = payload.message;
         },
-      );
+      ));
 
-      let resolveStop!: (outcome: SpeechOutcome) => void;
-      const stoppedPromise = new Promise<SpeechOutcome>((r) => { resolveStop = r; });
-      stoppedDeferredRef.current = { promise: stoppedPromise, resolve: resolveStop };
-
-      const statusUnlisten = await listenEvent(
+      run.unlisten.push(await listenEvent(
         EVENTS.LIVE_TRANSCRIPTION_STATUS,
         (payload) => {
           // Filter: only resolve `stopped` when the *dictation* status flips
           // — without this, a concurrent session's `Stopped`/`Error` could
           // resolve our wait early. Two-prong: kind + matching session_id.
           if (payload.source_kind !== "dictation") return;
-          if (payload.session_id !== currentDictId) return;
+          if (payload.session_id !== run.id) return;
           if (payload.phase === "Stopped" || payload.phase === "Error") {
-            stoppedDeferredRef.current?.resolve(
+            run.resolveStopped(
               (payload.phase === "Stopped" && payload.speech_outcome) || "incomplete",
             );
           }
         },
-      );
-      unlistenStatusRef.current = statusUnlisten;
+      ));
 
       // Start live transcription (pass dictation ID for WAV saving)
       const { language } = settings;
@@ -536,7 +538,7 @@ export function useDictation() {
         source: "MicOnly",
         mix_config: null,
         language: language,
-        session_id: currentDictId,
+        session_id: run.id,
         // Dictations are not sessions — the synthetic id has no row in
         // `sessions`, so don't insert into `session_audio_parts`. The
         // finalized path is recorded against `dictation_history` instead
@@ -549,31 +551,28 @@ export function useDictation() {
         source_kind: "dictation",
       });
 
-      if (!awaitsStart(currentDictId)) {
+      if (!awaitsStart(run)) {
         if (result.status === "error") {
           console.warn("A dictation that was given up failed to start late:", result.error.message);
         } else {
           await commands.stopLiveTranscription("dictation").catch(() => {});
         }
-        // A cancel of this run cleans up after itself. The next run has no
-        // listeners yet.
-        if (stateRef.current !== "cancelling" || dictationIdRef.current !== currentDictId) {
-          cleanupListeners();
-        }
+        // A cancel still under way cleans up after itself.
+        if (!isCancelling(run)) cleanupRun(run);
         return;
       }
 
       if (result.status === "error") {
-        cleanupListeners();
+        cleanupRun(run);
         // Awaited before setIdle so a rapid retry can't start a new duck
         // while this restore is still in flight.
         await safeRestoreVolume();
         // Already stopped, so the notch says it is transcribing.
-        if (stateRef.current !== "recording") hide();
+        if (run.state !== "recording") hide();
         setIdle();
         toast.error(`Dictation failed: ${result.error.message}`);
         trackDictationFailed({
-          slot_id: slotIdRef.current,
+          slot_id: run.slotId,
           error_reason: result.error.message,
         });
         return;
@@ -581,7 +580,7 @@ export function useDictation() {
 
       // Stopped while starting, as by a quick tap: handleStop waits for the
       // start and carries on from here, with a pill that wasn't shown yet.
-      if (stateRef.current === "transcribing") {
+      if (run.state === "transcribing") {
         show();
         return;
       }
@@ -590,11 +589,9 @@ export function useDictation() {
       show();
 
       // Start energy-based no-input detection (setTimeout chain to avoid overlap)
-      silentPollCountRef.current = 0;
-      noInputShownRef.current = false;
-      const pollSlot = slot;
+      let silentPolls = 0;
       async function pollEnergy() {
-        if (stateRef.current !== "recording") return;
+        if (run.state !== "recording") return;
         try {
           const result = await commands.peekCaptureEnergy(ENERGY_WINDOW_SECS);
           if (result.status === "error") return;
@@ -602,52 +599,49 @@ export function useDictation() {
           const hasEnergy = (energy.mic_rms ?? 0) > ENERGY_SILENCE_THRESHOLD
                          || (energy.system_rms ?? 0) > ENERGY_SILENCE_THRESHOLD;
           if (hasEnergy) {
-            silentPollCountRef.current = 0;
-            if (noInputShownRef.current) {
-              noInputShownRef.current = false;
-              bubble("recording", pollSlot);
+            silentPolls = 0;
+            if (run.noInputShown) {
+              run.noInputShown = false;
+              bubble("recording", slot);
             }
           } else {
-            silentPollCountRef.current++;
-            if (silentPollCountRef.current >= SILENT_POLLS_FOR_NO_INPUT && !accumulatedTextRef.current.trim() && !noInputShownRef.current) {
-              noInputShownRef.current = true;
-              bubble("no-input", pollSlot);
+            silentPolls++;
+            if (silentPolls >= SILENT_POLLS_FOR_NO_INPUT && !run.text && !run.noInputShown) {
+              run.noInputShown = true;
+              bubble("no-input", slot);
             }
           }
         } catch (err) {
-          if (stateRef.current === "recording") {
+          if (run.state === "recording") {
             console.debug("Energy poll failed:", err);
           }
         }
-        if (stateRef.current === "recording") {
-          energyTimerRef.current = setTimeout(pollEnergy, ENERGY_POLL_MS);
+        if (run.state === "recording") {
+          run.energyTimer = setTimeout(pollEnergy, ENERGY_POLL_MS);
         }
       }
-      energyTimerRef.current = setTimeout(pollEnergy, ENERGY_POLL_MS);
+      run.energyTimer = setTimeout(pollEnergy, ENERGY_POLL_MS);
     }
 
     async function handleStop() {
-      if (stateRef.current !== "recording") return;
+      const run = runRef.current;
+      if (run?.state !== "recording") return;
 
       const s = useAppStore.getState();
-      const slot = s.settings.dictation.slots.find((sl) => sl.id === slotIdRef.current);
+      const slot = s.settings.dictation.slots.find((sl) => sl.id === run.slotId);
       if (!slot) {
         // Slot disappeared mid-recording (deleted from settings while the
         // hotkey was held). Awaited before setIdle to block a rapid re-press.
         await safeRestoreVolume();
         setIdle();
-        cleanupListeners();
+        cleanupRun(run);
         hide();
         return;
       }
 
-      const abort = new AbortController();
-      abortRef.current = abort;
-      const runId = dictationIdRef.current;
-
       try {
         // Signal stop — the loop will force-transcribe remaining audio
-        stateRef.current = "transcribing";
+        run.state = "transcribing";
         bubble("transcribing", slot);
         // Release the duck the moment we leave "recording" so the user's
         // normal volume is back before transcription / AI / output work
@@ -660,45 +654,42 @@ export function useDictation() {
           new Promise<boolean>((resolve) => setTimeout(resolve, START_WAIT_MS, false)),
         ]);
         // Cancelled, or the start failed and said so.
-        if (phase() !== "transcribing" || dictationIdRef.current !== runId) return;
+        if (!awaitsStart(run)) return;
         if (!answered) {
           show();
           throw new Error("the start didn't answer");
         }
 
         await commands.stopLiveTranscription("dictation");
-        if (phase() === "cancelling") return;
+        if (isCancelling(run)) return;
 
         // Wait for "Stopped" event (final chunks will have been emitted)
-        let speechOutcome: SpeechOutcome = "incomplete";
-        if (stoppedDeferredRef.current) {
-          const timeout = new Promise<SpeechOutcome>((resolve) =>
-            setTimeout(resolve, 5000, "incomplete"),
-          );
-          speechOutcome = await Promise.race([stoppedDeferredRef.current.promise, timeout]);
-        }
-        if (phase() === "cancelling") return;
+        const speechOutcome = await Promise.race([
+          run.stopped,
+          new Promise<SpeechOutcome>((resolve) => setTimeout(resolve, 5000, "incomplete")),
+        ]);
+        if (isCancelling(run)) return;
 
-        const inputText = accumulatedTextRef.current.trim();
+        const inputText = run.text;
         const polished = await commands.polishText(inputText, slot.style);
-        if (phase() === "cancelling") return;
+        if (isCancelling(run)) return;
 
         if (polished.kind === "nonActionable") {
           if (speechOutcome === "incomplete") {
             // An error can come before the file is saved.
-            await waitForPart();
-            if (phase() === "cancelling") return;
+            await waitForPart(run);
+            if (isCancelling(run)) return;
           }
-          stateRef.current = "done";
+          run.state = "done";
           if (speechOutcome === "incomplete") {
-            bubble("error", slot, { audioKept: !!wavInfoRef.current });
+            bubble("error", slot, { audioKept: !!run.part });
           } else {
             bubble("no-speech", slot);
           }
           // The engine can return no text for real words, so only audio in
           // which no speech was heard is deleted.
-          if (speechOutcome === "no_speech" && !inputText && wavInfoRef.current) {
-            void deleteUnusedAudio(dictationIdRef.current, wavInfoRef.current.path);
+          if (speechOutcome === "no_speech" && !inputText && run.part) {
+            void deleteUnusedAudio(run.id, run.part.path);
           }
           holdOutcome(await failureHold());
           return;
@@ -716,7 +707,7 @@ export function useDictation() {
           choice: slot.model,
         });
         if (rewriteModel.status !== "off" && slot.prompt.trim()) {
-          stateRef.current = "processing";
+          run.state = "processing";
           bubble("processing", slot);
 
           if (rewriteModel.status === "unavailable") {
@@ -732,7 +723,7 @@ export function useDictation() {
                     { role: "user", content: text },
                   ],
                 },
-                { signal: abort.signal },
+                { signal: run.abort.signal },
               );
               const processed = response.choices[0]?.message?.content;
               if (processed?.trim()) {
@@ -741,16 +732,16 @@ export function useDictation() {
                 aiFailureReason = "The model returned no text.";
               }
             } catch (aiErr) {
-              if (abort.signal.aborted) return;
+              if (run.abort.signal.aborted) return;
               aiFailureReason = describeAIRequestError(aiErr);
               console.error("AI rewrite failed, delivering polished text:", aiFailureReason);
             }
           }
         }
 
-        if (phase() === "cancelling") return;
+        if (isCancelling(run)) return;
 
-        stateRef.current = "delivering";
+        run.state = "delivering";
 
         // Output based on slot action
         const action = slot.outputAction ?? "paste";
@@ -820,27 +811,27 @@ export function useDictation() {
         } else {
           await announceDelivery(await surfaceRef.current, resultState, aiFailureReason);
         }
-        if (missedAudioRef.current) {
-          toast.warning(missedAudioRef.current, { id: "transcription-warning" });
+        if (run.missedAudio) {
+          toast.warning(run.missedAudio, { id: "transcription-warning" });
         }
 
         trackDictationCompleted({
-          slot_id: slotIdRef.current,
-          duration_ms: Date.now() - startTimeRef.current,
+          slot_id: run.slotId,
+          duration_ms: Date.now() - run.startedAt,
           transcription_length: text.length,
           ai_processed: aiRewritten ? 1 : 0,
           output_action: action,
         });
 
         // Allow WAV finalization
-        if (!wavInfoRef.current) {
+        if (!run.part) {
           await new Promise((r) => setTimeout(r, 500));
         }
 
         // Persist dictation history (awaited so refresh sees the new entry)
         try {
           await insertDictationHistory({
-            id: dictationIdRef.current,
+            id: run.id,
             slot_id: slot.id,
             slot_name: slot.name,
             input_text: inputText,
@@ -848,15 +839,15 @@ export function useDictation() {
             ai_enabled: aiRewritten ? 1 : 0,
             ai_prompt: slot.model !== "off" ? slot.prompt : null,
             output_action: action,
-            wav_file_path: wavInfoRef.current?.path ?? null,
-            wav_duration_seconds: wavInfoRef.current?.duration ?? null,
+            wav_file_path: run.part?.path ?? null,
+            wav_duration_seconds: run.part?.duration ?? null,
             session_id: noteSessionId,
           });
         } catch (e) {
           console.error("Failed to save dictation history:", e);
         }
 
-        stateRef.current = "done";
+        run.state = "done";
         if (pasteBlocked) {
           toast.error(PASTE_BLOCKED_TITLE, {
             description: PASTE_BLOCKED_BODY,
@@ -867,27 +858,24 @@ export function useDictation() {
         if (resultState === "error") holdOutcome(await failureHold());
         else setIdle();
       } catch (err) {
-        if (abort.signal.aborted) return;
+        if (run.abort.signal.aborted) return;
         console.error("Dictation failed:", err);
         trackDictationFailed({
-          slot_id: slotIdRef.current,
+          slot_id: run.slotId,
           error_reason: err instanceof Error ? err.message : String(err),
         });
-        stateRef.current = "done";
-        bubble("error", slot, { audioKept: !!wavInfoRef.current });
+        run.state = "done";
+        bubble("error", slot, { audioKept: !!run.part });
         holdOutcome(await failureHold());
       } finally {
         // A cancel cleans up after itself: its audio may still be coming.
-        if (phase() !== "cancelling" && dictationIdRef.current === runId) {
-          cleanupListeners();
-          abortRef.current = null;
-        }
+        if (!isCancelling(run)) cleanupRun(run);
       }
     }
 
-    async function waitForPart() {
+    async function waitForPart(run: DictationRun) {
       const deadline = Date.now() + PART_GRACE_MS;
-      while (!wavInfoRef.current && Date.now() < deadline) {
+      while (!run.part && Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 100));
       }
     }
@@ -910,7 +898,8 @@ export function useDictation() {
     }
 
     function setIdle() {
-      stateRef.current = "idle";
+      if (runRef.current) runRef.current.state = "done";
+      runRef.current = null;
       useAppStore.getState().setLiveDictation(null);
       unregisterCancelHotkey();
       // Notify toggle mode that dictation is done (clears toggle state)
@@ -918,10 +907,10 @@ export function useDictation() {
     }
 
     async function handleCancel() {
-      const startPhase = phase();
-
+      const run = runRef.current;
       // Nothing to cancel.
-      if (startPhase === "idle" || startPhase === "cancelling") return;
+      if (!run || run.state === "cancelling") return;
+      const startPhase = run.state;
 
       // Post-success / post-error display window: just dismiss the bubble fast.
       // No teardown work remains.
@@ -942,25 +931,25 @@ export function useDictation() {
       // Take ownership of the lifecycle. Any in-flight handleStart guard or
       // handleStop bail-point will see "cancelling" and exit without running
       // its own teardown.
-      stateRef.current = "cancelling";
+      run.state = "cancelling";
       // Mirror handleStop: release the duck on exit from "recording".
       // Restore runs in the background; the awaits below give it time
       // to land before setIdle.
       safeRestoreVolume();
 
-      abortRef.current?.abort();
+      run.abort.abort();
       // Unblock handleStop's wait on the Stopped/Error status event.
-      stoppedDeferredRef.current?.resolve("incomplete");
+      run.resolveStopped("incomplete");
 
       const slot = useAppStore
         .getState()
-        .settings.dictation.slots.find((sl) => sl.id === slotIdRef.current);
+        .settings.dictation.slots.find((sl) => sl.id === run.slotId);
       if (slot) bubble("cancelled", slot);
 
       trackDictationCancelled({
-        slot_id: slotIdRef.current,
+        slot_id: run.slotId,
         phase: startPhase,
-        duration_ms: Date.now() - startTimeRef.current,
+        duration_ms: Date.now() - run.startedAt,
       });
 
       // Stop live transcription — finalizes the session part (WAV or MP3 per
@@ -969,21 +958,18 @@ export function useDictation() {
       await commands.stopLiveTranscription("dictation").catch(() => {});
 
       // Wait briefly for the part to finalize so we can delete it.
-      // wavInfoRef populates from the session-part-ready listener, which is
+      // run.part populates from the session-part-ready listener, which is
       // still mounted at this point.
-      await waitForPart();
+      await waitForPart(run);
 
-      if (wavInfoRef.current) {
+      if (run.part) {
         // Not awaited: a second try mustn't hold up the next dictation.
-        void deleteUnusedAudio(dictationIdRef.current, wavInfoRef.current.path);
-      } else if (unlistenWavRef.current) {
-        // Leave the listener on: it deletes the part when it comes.
-        lateAudioRef.current.set(dictationIdRef.current, unlistenWavRef.current);
-        unlistenWavRef.current = null;
+        void deleteUnusedAudio(run.id, run.part.path);
+      } else if (run.unlistenPart) {
+        awaitingLatePart.add(run);
       }
 
-      cleanupListeners();
-      abortRef.current = null;
+      cleanupRun(run);
 
       // Hold the "Cancelled" bubble briefly for visual confirmation, then hide.
       const held = (await surfaceRef.current) === "pill" ? CANCEL_DISPLAY_MS : 0;
@@ -996,8 +982,8 @@ export function useDictation() {
      *  carries on in the pill, and a pill is placed again on a display that
      *  is still there. */
     async function handleScreensChanged({ notch }: ScreensChanged) {
-      const live = phase();
-      if (live === "idle" || live === "cancelling" || live === "done") return;
+      const run = runRef.current;
+      if (!run || run.state === "cancelling" || run.state === "done") return;
       const surface = await surfaceRef.current;
       if (surface === "pill") {
         await show();
@@ -1012,7 +998,6 @@ export function useDictation() {
       await emitNotchPhase("idle");
     }
 
-    const lateAudio = lateAudioRef.current;
     const unlistenOpenAISettings = listenEvent(EVENTS.DICTATION_OPEN_AI_SETTINGS, openAISettings);
     const unlistenScreens = listenEvent(EVENTS.SCREENS_CHANGED, handleScreensChanged);
     window.addEventListener("yapstack:dictation-start", handleStart);
@@ -1025,16 +1010,19 @@ export function useDictation() {
       window.removeEventListener("yapstack:dictation-cancel", handleCancel);
       void unlistenOpenAISettings.then((fn) => fn());
       void unlistenScreens.then((fn) => fn());
-      abortRef.current?.abort();
       endOutcome();
-      if (stateRef.current !== "idle" && stateRef.current !== "done") {
-        commands.stopLiveTranscription("dictation").catch(() => {});
-        safeRestoreVolume();
-        unregisterCancelHotkey();
+      const run = runRef.current;
+      if (run) {
+        run.abort.abort();
+        if (run.state !== "done") {
+          commands.stopLiveTranscription("dictation").catch(() => {});
+          safeRestoreVolume();
+          unregisterCancelHotkey();
+        }
+        cleanupRun(run);
       }
-      cleanupListeners();
-      for (const stopWaiting of lateAudio.values()) stopWaiting();
-      lateAudio.clear();
+      for (const late of awaitingLatePart) late.unlistenPart?.();
+      awaitingLatePart.clear();
     };
   }, []);
 }
