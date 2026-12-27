@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DbSegment } from "@/lib/db";
@@ -168,7 +168,7 @@ describe("CompletedTranscript", () => {
 
     await click("Review");
     expect(bar()).toHaveTextContent(
-      "Hide your copy of these lines? 3 lines only partly copied will stay.",
+      "Hide your copy of these lines? Check these aren't your own words. 3 lines only partly copied will stay.",
     );
     expect(shown()).toEqual(["them-1", "copy-1", "them-2", "copy-2"]);
     expect(screen.getByTestId("lines")).toHaveAttribute("data-editable", "false");
@@ -192,10 +192,18 @@ describe("CompletedTranscript", () => {
     expect(line("them-1")).not.toHaveTextContent("Will");
   });
 
+  it("announces the caution when a review opens", async () => {
+    await open(OFFER);
+    const announcer = screen.getAllByRole("status").find((el) => !bar()!.contains(el))!;
+    expect(announcer).toBeEmptyDOMElement();
+    await click("Review");
+    expect(announcer).toHaveTextContent("Check these aren't your own words.");
+  });
+
   it("steps through the copies and round at the ends", async () => {
     await open(OFFER);
     await click("Review");
-    const status = () => screen.getByRole("status");
+    const status = () => within(bar()!).getByRole("status");
     expect(focused()).toBe("copy-1");
     expect(status()).toHaveTextContent("1 of 2: copy-1");
     await click("Next copied line");
