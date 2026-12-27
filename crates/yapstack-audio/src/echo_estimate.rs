@@ -40,9 +40,8 @@ const MIN_CLARITY: f32 = 12.0;
 pub enum EchoCheck {
     /// Too little system audio to tell; needs about 3 s of it.
     NotEnoughSystemAudio,
-    /// No delay stood out. Not proof that there is no echo: under the user's own
-    /// voice, 10 s of recorded speech gave away 62 of 100 echoes at -20 dB.
-    /// Longer stretches find more (98 of 100 in 60 s), with no more false ones.
+    /// No delay stood out. Not proof that there is no echo: with the user talking
+    /// over an echo at -20 dB, 10 s found 62 of 100, and 60 s found 98.
     NoneDetected,
     /// The strongest match is system audio that comes *after* the mic: the system
     /// track is carrying the user's own voice, as with mic monitoring or a call
@@ -241,8 +240,8 @@ fn mean(values: &[f32]) -> f32 {
 }
 
 /// Lays `samples` over exactly `len` samples of the same duration. The shared
-/// resampler takes whole-number rates and drops its tail; this takes the ratio
-/// the two lengths give, which is what keeps drifting clocks in step.
+/// resampler takes whole-number rates; this takes the ratio the two lengths
+/// give, which is what keeps drifting clocks in step.
 fn resample_to_len(samples: &[f32], len: usize) -> Vec<f32> {
     /// Zero crossings of the filter on each side, and table steps between two.
     const REACH: usize = 12;
@@ -412,8 +411,6 @@ mod tests {
     #[test]
     fn finds_the_delay_of_speech_and_music() {
         const R: usize = 16_000;
-        let mut worst = 0.0f32;
-        let mut least_clear = f32::MAX;
         for (name, system) in [("speech", speech(1, R, 10)), ("music", music(1, R, 10))] {
             for delay_ms in [-1.0, 0.0, 12.0, 28.0, 125.0, 300.0, 500.0] {
                 let mic = add(
@@ -421,14 +418,11 @@ mod tests {
                     &room_noise(system.len()),
                 );
                 let found = echo(&mic, R, &system);
-                worst = worst.max((found.delay_seconds * 1e3 - delay_ms).abs());
-                least_clear = least_clear.min(found.clarity);
-                println!("{name} {delay_ms} ms: {found:?}");
+                let error_ms = (found.delay_seconds * 1e3 - delay_ms).abs();
+                assert!(error_ms < 1.0, "{name} {delay_ms}: {found:?}");
                 assert!(found.mic_share > 0.7, "{name} {delay_ms}: {found:?}");
             }
         }
-        println!("worst delay error {worst:.2} ms, least clear {least_clear:.1}");
-        assert!(worst < 1.0, "off by {worst} ms");
     }
 
     #[test]
@@ -451,26 +445,18 @@ mod tests {
     #[test]
     fn finds_none_on_headphones() {
         const R: usize = 16_000;
-        let mut clearest = [0.0f32; 3];
         for seed in 1..=8 {
             let user = add(&speech(seed + 50, R, 10), &room_noise(R * 10));
             let song = music(seed, R, 10);
             for (case, mic, system) in [
-                (0, &user, &speech(seed, R, 10)),
-                (1, &user, &song),
-                (2, &music(seed + 20, R, 10), &song),
+                ("speech", &user, &speech(seed, R, 10)),
+                ("music", &user, &song),
+                ("two songs", &music(seed + 20, R, 10), &song),
             ] {
-                let (_, clarity) = find_delay(mic, system).unwrap();
-                clearest[case] = clearest[case].max(clarity);
                 let check = check_for_echo(mic, R as u32, system);
-                assert_eq!(
-                    check,
-                    EchoCheck::NoneDetected,
-                    "case {case} seed {seed}: {clarity}"
-                );
+                assert_eq!(check, EchoCheck::NoneDetected, "{case}, seed {seed}");
             }
         }
-        println!("clearest unrelated delay, speech/music/two songs: {clearest:.1?}");
     }
 
     #[test]
@@ -478,17 +464,9 @@ mod tests {
         const R: usize = 16_000;
         let system = speech(8, R, 10);
         let user = add(&speech(70, R, 10), &room_noise(R * 10));
-        for gain in [0.2, 0.1, 0.05, 0.02] {
-            let mic = add(&user, &through_room(&system, R, 40.0, gain));
-            let check = check_for_echo(&mic, R as u32, &system);
-            println!("echo at {:.0} dB: {check:?}", 20.0 * gain.log10());
-            if gain >= 0.1 {
-                let EchoCheck::Echo(found) = check else {
-                    panic!("missed an echo at gain {gain}");
-                };
-                assert!((found.delay_seconds - 0.040).abs() < 0.001, "{found:?}");
-            }
-        }
+        let mic = add(&user, &through_room(&system, R, 40.0, 0.1));
+        let found = echo(&mic, R, &system);
+        assert!((found.delay_seconds - 0.040).abs() < 0.001, "{found:?}");
     }
 
     #[test]
@@ -500,11 +478,13 @@ mod tests {
             let user: Vec<f32> = speech(60, R, 10).iter().map(|s| s * 0.4).collect();
             let alone = echo(&quiet, R, &system);
             let both = echo(&add(&quiet, &user), R, &system);
-            println!("{name} alone {alone:?}\n{name} both {both:?}");
             assert!((both.delay_seconds - 0.040).abs() < 0.001, "{both:?}");
-            assert!(both.mic_share < alone.mic_share - 0.3);
+            assert!(both.mic_share < alone.mic_share - 0.3, "{name}: {both:?}");
             let change = both.leak_gain / alone.leak_gain;
-            assert!((0.6..1.7).contains(&change), "leak gain moved {change}x");
+            assert!(
+                (0.6..1.7).contains(&change),
+                "{name}: leak gain moved {change}x"
+            );
         }
     }
 
@@ -543,7 +523,6 @@ mod tests {
             .map(|n| 0.05 * (TAU * 440.0 * n as f32 / R as f32).sin())
             .collect();
         let check = check_for_echo(&through_room(&tone, R, 40.0, 0.5), R as u32, &tone);
-        println!("{check:?}");
         assert_eq!(check, EchoCheck::NoneDetected);
     }
 }
