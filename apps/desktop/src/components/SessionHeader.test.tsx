@@ -54,6 +54,7 @@ function makeSession(overrides?: Partial<DbSession>): DbSession {
     status: "completed",
     duration_seconds: 120,
     total_segments: 2,
+    shown_segments: 2,
     folder_id: null,
     is_pinned: 0,
     pinned_at: null,

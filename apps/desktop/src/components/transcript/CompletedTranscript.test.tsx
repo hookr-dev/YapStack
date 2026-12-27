@@ -107,6 +107,45 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+describe("CompletedTranscript keyboard focus", () => {
+  const press = async (name: string) => {
+    screen.getByRole("button", { name }).focus();
+    await userEvent.keyboard("{Enter}");
+  };
+
+  it("stays with the bar after Cancel and Hide", async () => {
+    const view = await open(OFFER);
+    await press("Review");
+    await press("Cancel");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Review" }));
+
+    hide.mockImplementation(async () =>
+      view.rerender(<Page segments={autoHidden("copy-1", "copy-2")} />),
+    );
+    await press("Review");
+    await press("Hide 2 lines");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Show" }));
+  });
+
+  it("stays above the transcript after Bring back", async () => {
+    const view = await open(NONE, autoHidden("copy-1", "copy-2"));
+    show.mockImplementation(async () => view.rerender(<Page />));
+    await press("Bring back");
+    expect(bar()).toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it("isn't taken from the note", async () => {
+    await open(OFFER);
+    await press("Review");
+    const note = document.body.appendChild(document.createElement("textarea"));
+    note.focus();
+    act(() => screen.getByRole("button", { name: "Cancel" }).click());
+    expect(document.activeElement).toBe(note);
+    note.remove();
+  });
+});
+
 describe("CompletedTranscript", () => {
   it("says nothing when there are no copies, or too few to offer", async () => {
     await open(NONE);

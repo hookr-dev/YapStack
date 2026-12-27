@@ -31,7 +31,7 @@ function library(now: number, hidden: boolean): Library {
   return {
     ...seeded,
     sessions: seeded.sessions.map((s) =>
-      s.id === SESSION ? { ...s, total_segments: SAID.length } : s,
+      s.id === SESSION ? { ...s, shown_segments: SAID.length } : s,
     ),
     segments: SAID.map(([source, text], i) => ({
       ...base,

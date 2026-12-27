@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ComponentProps, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import { ChatView } from "@/components/ChatView";
 import { Button } from "@/components/ui/button";
@@ -86,7 +86,22 @@ export function CompletedTranscript({
   }, [reviewing, showHidden, clearSegmentSelection]);
   useEffect(() => setHideError(null), [reviewing, sessionId]);
 
+  // The button that was pressed leaves with its bar. The keyboard's place goes to
+  // what takes the bar's place, not to the top of the window.
+  const barRef = useRef<HTMLDivElement>(null);
+  const keepPlace = useRef(false);
+  const leaveBar = () => {
+    keepPlace.current = !!barRef.current?.contains(document.activeElement);
+  };
+  useEffect(() => {
+    if (!keepPlace.current || busy) return;
+    keepPlace.current = false;
+    if (barRef.current?.contains(document.activeElement)) return;
+    (barRef.current?.querySelector("button") ?? barRef.current)?.focus();
+  });
+
   const hide = async () => {
+    leaveBar();
     setBusy(true);
     setHideError(null);
     try {
@@ -99,6 +114,7 @@ export function CompletedTranscript({
     }
   };
   const bringBack = async () => {
+    leaveBar();
     setBusy(true);
     const runs = new Set(hidden.flatMap((s) => s.auto_hidden_by ?? []));
     await showDuplicateLines(sessionId, [...runs]);
@@ -111,112 +127,125 @@ export function CompletedTranscript({
 
   return (
     <>
-      {copied.failed && (
-        <Bar text="Couldn't check for copied lines.">
-          <Button size="xs" variant="quiet" onClick={copied.retry}>
-            Try again
-          </Button>
-        </Bar>
-      )}
-      {hidden.length > 0 && !review && (
-        <Bar
-          text={`${lines(hidden.length)} copied from your speakers ${hidden.length === 1 ? "is" : "are"} ${showHidden ? "dimmed" : "hidden"}.`}
-        >
-          {rest.length > 0 && (
+      <div ref={barRef} tabIndex={-1} className="shrink-0 outline-none">
+        {copied.failed && (
+          <Bar text="Couldn't check for copied lines.">
+            <Button size="xs" variant="quiet" onClick={copied.retry}>
+              Try again
+            </Button>
+          </Bar>
+        )}
+        {hidden.length > 0 && !review && (
+          <Bar
+            text={`${lines(hidden.length)} copied from your speakers ${hidden.length === 1 ? "is" : "are"} ${showHidden ? "dimmed" : "hidden"}.`}
+          >
+            {rest.length > 0 && (
+              <Button
+                size="xs"
+                variant="quiet"
+                onClick={() => setShownIn(showHidden ? null : sessionId)}
+              >
+                {showHidden ? "Hide" : "Show"}
+              </Button>
+            )}
             <Button
               size="xs"
               variant="quiet"
-              onClick={() => setShownIn(showHidden ? null : sessionId)}
+              disabled={busy}
+              onClick={() => void bringBack()}
             >
-              {showHidden ? "Hide" : "Show"}
+              Bring back
             </Button>
-          )}
-          <Button
-            size="xs"
-            variant="quiet"
-            disabled={busy}
-            onClick={() => void bringBack()}
+          </Bar>
+        )}
+        {copied.offered && !dismissed && !review && (
+          <Bar text={`${lines(copies.length)} from your speakers also appear as yours.`}>
+            <Button size="xs" variant="quiet" onClick={copied.startReview}>
+              Review
+            </Button>
+            <Button
+              size="icon-xs"
+              variant="quiet"
+              aria-label="Dismiss"
+              onClick={() => {
+                leaveBar();
+                dismissCopiedLines(sessionId);
+              }}
+            >
+              <X />
+            </Button>
+          </Bar>
+        )}
+        {review && (
+          <div
+            role="group"
+            aria-label="Copied lines"
+            className="shrink-0 space-y-1 border-b px-4 py-1.5 text-xs text-muted-foreground"
           >
-            Bring back
-          </Button>
-        </Bar>
-      )}
-      {copied.offered && !dismissed && !review && (
-        <Bar text={`${lines(copies.length)} from your speakers also appear as yours.`}>
-          <Button size="xs" variant="quiet" onClick={copied.startReview}>
-            Review
-          </Button>
-          <Button
-            size="icon-xs"
-            variant="quiet"
-            aria-label="Dismiss"
-            onClick={() => dismissCopiedLines(sessionId)}
-          >
-            <X />
-          </Button>
-        </Bar>
-      )}
-      {review && (
-        <div
-          role="group"
-          aria-label="Copied lines"
-          className="shrink-0 space-y-1 border-b px-4 py-1.5 text-xs text-muted-foreground"
-        >
-          <p>
-            Hide your copy of these lines?
-            {copied.partlyCopied > 0 &&
-              ` ${lines(copied.partlyCopied)} only partly copied will stay.`}
-          </p>
-          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-            <div className="-ml-1.5 flex items-center">
-              <Button
-                size="icon-xs"
-                variant="quiet"
-                aria-label="Previous copied line"
-                disabled={copies.length < 2}
-                onClick={() => copied.step(-1)}
-              >
-                <ChevronLeft />
-              </Button>
-              <p role="status" className="px-1 tabular-nums">
-                {at + 1} of {copies.length}
-                <span className="sr-only">
-                  : {segments.find((s) => s.id === review.currentId)?.text}
-                </span>
-              </p>
-              <Button
-                size="icon-xs"
-                variant="quiet"
-                aria-label="Next copied line"
-                autoFocus
-                disabled={copies.length < 2}
-                onClick={() => copied.step(1)}
-              >
-                <ChevronRight />
-              </Button>
-            </div>
-            <div className="flex items-center gap-1">
-              <Button size="xs" variant="quiet" disabled={busy} onClick={copied.endReview}>
-                Cancel
-              </Button>
-              <Button
-                size="xs"
-                variant="outline"
-                className="text-foreground"
-                disabled={busy}
-                onClick={() => void hide()}
-              >
-                {toHide.length > 0 ? `Hide ${lines(toHide.length)}` : "Keep them all"}
-              </Button>
-            </div>
-          </div>
-          {hideError !== null && (
-            <p role="alert" className="text-foreground">
-              Couldn't hide the lines: {hideError}
+            <p>
+              Hide your copy of these lines?
+              {copied.partlyCopied > 0 &&
+                ` ${lines(copied.partlyCopied)} only partly copied will stay.`}
             </p>
-          )}
-        </div>
-      )}
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+              <div className="-ml-1.5 flex items-center">
+                <Button
+                  size="icon-xs"
+                  variant="quiet"
+                  aria-label="Previous copied line"
+                  disabled={copies.length < 2}
+                  onClick={() => copied.step(-1)}
+                >
+                  <ChevronLeft />
+                </Button>
+                <p role="status" className="px-1 tabular-nums">
+                  {at + 1} of {copies.length}
+                  <span className="sr-only">
+                    : {segments.find((s) => s.id === review.currentId)?.text}
+                  </span>
+                </p>
+                <Button
+                  size="icon-xs"
+                  variant="quiet"
+                  aria-label="Next copied line"
+                  autoFocus
+                  disabled={copies.length < 2}
+                  onClick={() => copied.step(1)}
+                >
+                  <ChevronRight />
+                </Button>
+              </div>
+              <div className="flex items-center gap-1">
+                <Button
+                  size="xs"
+                  variant="quiet"
+                  disabled={busy}
+                  onClick={() => {
+                    leaveBar();
+                    copied.endReview();
+                  }}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  className="text-foreground"
+                  disabled={busy}
+                  onClick={() => void hide()}
+                >
+                  {toHide.length > 0 ? `Hide ${lines(toHide.length)}` : "Keep them all"}
+                </Button>
+              </div>
+            </div>
+            {hideError !== null && (
+              <p role="alert" className="text-foreground">
+                Couldn't hide the lines: {hideError}
+              </p>
+            )}
+          </div>
+        )}
+      </div>
       <CopyReviewContext.Provider value={marks}>
         <ChatView
           {...chat}

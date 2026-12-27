@@ -3215,6 +3215,7 @@ function createAppStore() {
             lastSelectedSegmentId: null,
           });
           await get().refreshViewSessionSegments();
+          await get().loadSessions();
         } catch (e) {
           reportDbFailure("deleteSegments", "Couldn't delete segments", e);
         }
@@ -3240,6 +3241,7 @@ function createAppStore() {
           await dbSetSegmentsHidden(keep, false);
           if (ids.length > 0) await dbHideDuplicateLines(sessionId, ids);
           await get().refreshViewSessionSegments();
+          await get().loadSessions();
         } catch (e) {
           logDbFailure("hideDuplicateLines", e);
           throw e;
@@ -3261,6 +3263,7 @@ function createAppStore() {
         try {
           await dbShowDuplicateLines(sessionId, runs);
           await get().refreshViewSessionSegments();
+          await get().loadSessions();
         } catch (e) {
           reportDbFailure("showDuplicateLines", "Couldn't bring the lines back", e);
         }

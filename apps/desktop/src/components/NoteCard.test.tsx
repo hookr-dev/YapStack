@@ -45,6 +45,7 @@ function makeSession(overrides?: Partial<DbSession>): DbSession {
     status: "completed",
     duration_seconds: 120,
     total_segments: 5,
+    shown_segments: 5,
     folder_id: null,
     is_pinned: 0,
     pinned_at: null,
@@ -98,13 +99,13 @@ describe("NoteCard", () => {
     expect(screen.getByText("30m ago")).toBeInTheDocument();
   });
 
-  it("shows segment count when total_segments > 0", () => {
-    renderNoteCard(makeSession({ total_segments: 12 }));
+  it("shows segment count when shown_segments > 0", () => {
+    renderNoteCard(makeSession({ shown_segments: 12 }));
     expect(screen.getByText(/12 segments/)).toBeInTheDocument();
   });
 
-  it("hides segment count when total_segments is 0", () => {
-    renderNoteCard(makeSession({ total_segments: 0 }));
+  it("hides segment count when shown_segments is 0", () => {
+    renderNoteCard(makeSession({ shown_segments: 0 }));
     expect(screen.queryByText(/segments/)).not.toBeInTheDocument();
   });
 

@@ -19,7 +19,10 @@ export interface DbSession {
   source: string;
   status: SessionStatus;
   duration_seconds: number | null;
+  /** Every line, deleted and hidden ones too. */
   total_segments: number;
+  /** The lines the transcript shows, counted when the session is read. */
+  shown_segments: number;
   folder_id: string | null;
   is_pinned: number;
   pinned_at: string | null;
@@ -390,17 +393,25 @@ export async function deleteSession(id: string): Promise<void> {
   await db.execute("DELETE FROM sessions WHERE id = $1", [id]);
 }
 
+/** `shown_segments` counts what `withoutHiddenByApp` keeps, less empty lines. */
+const SELECT_SESSIONS = `SELECT sessions.*,
+  (SELECT COUNT(*) FROM segments g
+   WHERE g.session_id = sessions.id AND g.deleted_at IS NULL
+     AND trim(g.text, char(9, 10, 13, 32)) <> ''
+     AND (g.hidden = 1 OR g.auto_hidden_by IS NULL OR g.keep_visible IS 1)) AS shown_segments
+  FROM sessions`;
+
 export async function listSessions(): Promise<DbSession[]> {
   const db = await getDb();
   return await db.select<DbSession[]>(
-    "SELECT * FROM sessions ORDER BY created_at DESC",
+    `${SELECT_SESSIONS} ORDER BY created_at DESC`,
   );
 }
 
 export async function getSession(id: string): Promise<DbSession | null> {
   const db = await getDb();
   const rows = await db.select<DbSession[]>(
-    "SELECT * FROM sessions WHERE id = $1",
+    `${SELECT_SESSIONS} WHERE id = $1`,
     [id],
   );
   return rows[0] ?? null;
@@ -411,7 +422,7 @@ export async function getSessionsByIds(ids: string[]): Promise<DbSession[]> {
   const db = await getDb();
   const placeholders = ids.map((_, i) => `$${i + 1}`).join(",");
   return await db.select<DbSession[]>(
-    `SELECT * FROM sessions WHERE id IN (${placeholders})`,
+    `${SELECT_SESSIONS} WHERE id IN (${placeholders})`,
     ids,
   );
 }

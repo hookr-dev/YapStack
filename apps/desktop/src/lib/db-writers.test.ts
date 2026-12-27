@@ -3,15 +3,16 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 // Capturing db-backend mock: record every execute(query, values) so we can assert
 // the recording_device_id attribution reaches the SQL (LIVE_SESSION_STATE D2).
-const { executeMock } = vi.hoisted(() => ({
+const { executeMock, selectMock } = vi.hoisted(() => ({
   executeMock: vi.fn().mockResolvedValue({ rowsAffected: 1 }),
+  selectMock: vi.fn().mockResolvedValue([]),
 }));
 
 vi.mock("@/lib/db-backend", () => ({
   default: {
     load: vi.fn().mockResolvedValue({
       execute: executeMock,
-      select: vi.fn().mockResolvedValue([]),
+      select: selectMock,
     }),
   },
 }));
@@ -20,10 +21,12 @@ import {
   createSession,
   markSessionRecording,
   markSessionCompleted,
+  listSessions,
   setSegmentsHidden,
   toggleSegmentHidden,
+  type DbSession,
 } from "@/lib/db";
-import { isSegmentHidden } from "@/lib/segment-visibility";
+import { isSegmentHidden, withoutHiddenByApp } from "@/lib/segment-visibility";
 
 function lastCall() {
   return executeMock.mock.calls[executeMock.mock.calls.length - 1];
@@ -123,5 +126,34 @@ describe("hiding segments (ADR 0016)", () => {
     for (const row of [toggled, hidden, shown]) {
       expect(row.auto_hidden_by).toBe(state.auto_hidden_by);
     }
+  });
+});
+
+describe("a listed session's line count", () => {
+  it("is what its transcript shows", async () => {
+    selectMock.mockClear();
+    await listSessions();
+    const db = new DatabaseSync(":memory:");
+    db.exec(`CREATE TABLE sessions (id TEXT, created_at TEXT, total_segments INTEGER);
+      CREATE TABLE segments (id INTEGER PRIMARY KEY, session_id TEXT, text TEXT, deleted_at TEXT,
+        hidden INTEGER, auto_hidden_by TEXT, keep_visible INTEGER);
+      INSERT INTO sessions VALUES ('s', '', 99), ('empty', '', 99);`);
+    const add = db.prepare(
+      "INSERT INTO segments (session_id, text, deleted_at, hidden, auto_hidden_by, keep_visible) VALUES ('s', ?, ?, ?, ?, ?)",
+    );
+    for (const text of ["words", " \n"])
+      for (const deleted of [null, "2026-01-01"])
+        for (const hidden of [0, 1])
+          for (const by of [null, "duplicate:x"])
+            for (const keep of [null, 0, 1]) add.run(text, deleted, hidden, by, keep);
+    const rows = db.prepare("SELECT * FROM segments WHERE deleted_at IS NULL").all();
+    const shown = withoutHiddenByApp(rows as never).filter((s) => s.text.trim() !== "");
+
+    const listed = db.prepare(selectMock.mock.calls[0][0]).all() as unknown as DbSession[];
+    expect(shown.length).toBeGreaterThan(0);
+    expect(listed.map((s) => [s.id, s.shown_segments])).toEqual([
+      ["s", shown.length],
+      ["empty", 0],
+    ]);
   });
 });

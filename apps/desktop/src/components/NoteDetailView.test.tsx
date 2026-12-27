@@ -62,6 +62,7 @@ function makeSession(over: Partial<DbSession> = {}): DbSession {
     status: "recording",
     duration_seconds: null,
     total_segments: 0,
+    shown_segments: 0,
     folder_id: null,
     is_pinned: 0,
     pinned_at: null,
