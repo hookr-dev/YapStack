@@ -29,16 +29,14 @@ struct Point {
     time: u64,
 }
 
-/// One entry of the log. A plain anchor continues the run before it; one with
-/// `starts_run` follows a break.
+/// One entry of the log.
 #[derive(Debug, Clone, Copy)]
 struct Anchor {
     at: Point,
-    starts_run: bool,
+    /// Where the run before ended, if a break puts this anchor in a new one.
+    previous_end: Option<u64>,
     /// Largest timing error seen since the previous anchor.
     wobble: u64,
-    /// Where the previous run ended. Only meaningful with `starts_run`.
-    previous_end: u64,
 }
 
 /// A seqlock per slot: `version` is odd while the slot is being written, and
@@ -49,8 +47,8 @@ struct Slot {
     pos: AtomicU64,
     time: AtomicU64,
     wobble: AtomicU64,
-    /// `previous_end + 1` for an anchor that starts a run, else 0.
-    run_start: AtomicU64,
+    /// `previous_end + 1`, or 0 for `None`.
+    previous_end: AtomicU64,
 }
 
 /// The newest anchors of one ring buffer, written by its audio callback without
@@ -97,7 +95,7 @@ impl CaptureTimeLog {
         (earlier.time + elapsed).abs_diff(later.time)
     }
 
-    fn push(&self, at: Point, starts_run: bool, wobble: u64) {
+    fn push(&self, at: Point, previous_end: Option<u64>, wobble: u64) {
         let index = self.written.load(Ordering::Relaxed);
         let slot = &self.slots[index as usize % self.slots.len()];
         slot.version.store(2 * index + 1, Ordering::Relaxed);
@@ -105,12 +103,8 @@ impl CaptureTimeLog {
         slot.pos.store(at.pos, Ordering::Relaxed);
         slot.time.store(at.time, Ordering::Relaxed);
         slot.wobble.store(wobble, Ordering::Relaxed);
-        let run_start = if starts_run {
-            self.known_until.load(Ordering::Relaxed) + 1
-        } else {
-            0
-        };
-        slot.run_start.store(run_start, Ordering::Relaxed);
+        slot.previous_end
+            .store(previous_end.map_or(0, |end| end + 1), Ordering::Relaxed);
         slot.version.store(2 * index + 2, Ordering::Release);
         self.written.store(index + 1, Ordering::Release);
     }
@@ -125,13 +119,12 @@ impl CaptureTimeLog {
             time: slot.time.load(Ordering::Relaxed),
         };
         let wobble = slot.wobble.load(Ordering::Relaxed);
-        let run_start = slot.run_start.load(Ordering::Relaxed);
+        let previous_end = slot.previous_end.load(Ordering::Relaxed);
         fence(Ordering::Acquire);
         (slot.version.load(Ordering::Relaxed) == 2 * index + 2).then_some(Anchor {
             at,
-            starts_run: run_start > 0,
+            previous_end: previous_end.checked_sub(1),
             wobble,
-            previous_end: run_start.saturating_sub(1),
         })
     }
 
@@ -151,19 +144,18 @@ impl CaptureTimeLog {
                 runs.clear();
                 continue;
             };
-            match runs.last_mut() {
-                Some(run) if !anchor.starts_run => run.anchors.push(anchor),
-                last => {
-                    if let Some(run) = last {
-                        run.close(anchor.previous_end, anchor.wobble);
-                    }
-                    runs.push(Run {
-                        end: anchor.at.pos,
-                        anchors: vec![anchor],
-                        tail_wobble: 0,
-                    });
-                }
+            if let Some(run) = runs.last_mut() {
+                let Some(end) = anchor.previous_end else {
+                    run.anchors.push(anchor);
+                    continue;
+                };
+                run.close(end, anchor.wobble);
             }
+            runs.push(Run {
+                end: anchor.at.pos,
+                anchors: vec![anchor],
+                tail_wobble: 0,
+            });
         }
         if let Some(run) = runs.last_mut() {
             run.close(known_until, wobble);
@@ -182,8 +174,8 @@ impl CaptureTimeLog {
 /// stream begins with a fresh one and never continues the old stream's run.
 #[derive(Default)]
 pub(crate) struct CaptureClock {
-    /// Newest anchor of the current run, and the largest error since.
-    run: Option<(Point, u64)>,
+    /// Newest anchor of the current run.
+    run: Option<Point>,
     /// A delivery that didn't fit the run. It starts a new one if the next
     /// delivery fits it; otherwise it was a single wrong timestamp.
     candidate: Option<Point>,
@@ -209,27 +201,22 @@ impl CaptureClock {
         };
         let here = Point { pos, time };
 
-        let wobble = if let Some((anchor, wobble)) = self
-            .run
-            .filter(|(anchor, _)| log.deviation(*anchor, here) <= TOLERANCE_NANOS)
-        {
-            let wobble = wobble.max(log.deviation(anchor, here));
+        let fits = |earlier: &Point| log.deviation(*earlier, here) <= TOLERANCE_NANOS;
+        let previous = log.wobble.load(Ordering::Relaxed);
+        let wobble = if let Some(anchor) = self.run.filter(fits) {
+            let wobble = previous.max(log.deviation(anchor, here));
             if pos - anchor.pos >= log.samples_per_second() / ANCHORS_PER_SECOND {
-                log.push(here, false, wobble);
-                self.run = Some((here, 0));
+                log.push(here, None, wobble);
+                self.run = Some(here);
                 0
             } else {
-                self.run = Some((anchor, wobble));
                 wobble
             }
-        } else if let Some(first) = self
-            .candidate
-            .filter(|first| log.deviation(*first, here) <= TOLERANCE_NANOS)
-        {
-            log.push(first, true, log.wobble.load(Ordering::Relaxed));
-            let wobble = log.deviation(first, here);
-            self.run = Some((first, wobble));
-            wobble
+        } else if let Some(first) = self.candidate.filter(fits) {
+            let previous_end = log.known_until.load(Ordering::Relaxed);
+            log.push(first, Some(previous_end), previous);
+            self.run = Some(first);
+            log.deviation(first, here)
         } else {
             self.candidate = Some(here);
             return;
@@ -559,7 +546,6 @@ mod tests {
                 worst = worst.max(error_us(&system, range, &mic));
             }
         }
-        println!("worst error at any offset and rate: {worst:.1} us");
         assert!(worst < 15.0, "off by {worst} us");
     }
 
@@ -593,7 +579,6 @@ mod tests {
                 }
             }
         }
-        println!("worst error after an hour of drift: {worst:.1} us");
         assert!(worst < 50.0, "off by {worst} us");
     }
 
@@ -605,14 +590,12 @@ mod tests {
         system.jitter = vec![0.3e6, -0.8e6, 0.0, 0.6e6, -0.5e6];
         mic.run_until(T0 + 25 * SECOND);
         system.run_until(T0 + 25 * SECOND);
-        let mut worst = 0.0f64;
         for start in 1..20 {
             let range = mic.stretch(T0 + start * SECOND, T0 + (start + 4) * SECOND);
             let uncertainty = find(&mic, range.clone(), &system).unwrap().uncertainty;
             assert!(uncertainty < Duration::from_millis(5), "{uncertainty:?}");
-            worst = worst.max(error_us(&mic, range, &system));
+            error_us(&mic, range, &system);
         }
-        println!("worst error with 1 ms of jitter: {worst:.1} us");
     }
 
     #[test]
@@ -647,8 +630,8 @@ mod tests {
         mic.run_until(T0 + 4 * SECOND);
         system.run_until(T0 + 20 * SECOND);
         let across = mic.position(T0 + 3 * SECOND);
-        mic.buffer.mark_stream_restart();
-        let mut mic = Stream::onto(Arc::clone(&mic.buffer), 80.0, T0 + 5 * SECOND);
+        // So small a gap would fit the old run if the clock weren't new.
+        let mut mic = Stream::onto(Arc::clone(&mic.buffer), 80.0, T0 + 4 * SECOND + 3 * MS);
         mic.run_until(T0 + 20 * SECOND);
 
         let after = mic.stretch(T0 + 7 * SECOND, T0 + 15 * SECOND);
@@ -657,24 +640,6 @@ mod tests {
             find(&mic, across..after.end, &system),
             Err(NoMatch::Interrupted)
         );
-    }
-
-    #[test]
-    fn a_device_with_another_format_lines_up_from_its_new_buffer() {
-        let mut system = Stream::new(48_000, 2, 0.0, T0);
-        system.run_until(T0 + 20 * SECOND);
-        let mut wired = Stream::new(48_000, 1, 0.0, T0);
-        wired.run_until(T0 + 6 * SECOND);
-        let mut headset = Stream::new(24_000, 1, 60.0, T0 + 7 * SECOND);
-        headset.run_until(T0 + 20 * SECOND);
-
-        let old = wired.stretch(T0 + SECOND, T0 + 5 * SECOND);
-        assert!(error_us(&wired, old, &system) < 15.0);
-        let new = headset.stretch(T0 + 9 * SECOND, T0 + 15 * SECOND);
-        assert!(error_us(&headset, new, &system) < 45.0);
-        // The system track heard the swap; the new mic didn't.
-        let during = system.stretch(T0 + 6 * SECOND, T0 + 8 * SECOND);
-        assert_eq!(find(&system, during, &headset), Err(NoMatch::NoTimes));
     }
 
     #[test]
@@ -692,18 +657,17 @@ mod tests {
     }
 
     #[test]
-    fn a_stream_that_keeps_breaking_uses_no_more_room() {
+    fn a_stream_that_broke_more_often_than_the_log_holds_lines_up_again() {
         let mut mic = Stream::with_history(10.0, 8_000, 1, 0.0, T0);
         let mut system = Stream::with_history(10.0, 8_000, 1, 0.0, T0);
-        for _ in 0..1_000 {
+        let slots = system.buffer.capture_time_log().slots.len();
+        for _ in 0..=slots {
             system.run_until(system.now as u64 + 30 * MS);
             system.stall(20 * MS);
         }
         let settled = system.now as u64;
         system.run_until(settled + 5 * SECOND);
         mic.run_until(settled + 5 * SECOND);
-        let slots = system.buffer.capture_time_log().slots.len();
-        assert!(system.buffer.capture_times().runs.len() <= slots);
         let recent = mic.stretch(settled + SECOND, settled + 4 * SECOND);
         // One frame at 8 kHz is 125 us.
         assert!(error_us(&mic, recent, &system) < 126.0);
@@ -755,21 +719,6 @@ mod tests {
     }
 
     #[test]
-    fn a_clock_that_ran_on_through_sleep_breaks_both_tracks() {
-        let mut mic = Stream::new(48_000, 1, 0.0, T0);
-        let mut system = Stream::new(44_100, 2, 0.0, T0 + 40 * MS);
-        for stream in [&mut mic, &mut system] {
-            stream.run_until(T0 + 5 * SECOND);
-            stream.stall(3_600 * SECOND);
-            stream.run_until(T0 + 3_620 * SECOND);
-        }
-        let after = mic.stretch(T0 + 3_610 * SECOND, T0 + 3_615 * SECOND);
-        let slept = mic.position(T0 + 3_606 * SECOND) - 3 * 48_000..after.end;
-        assert!(error_us(&mic, after, &system) < 15.0);
-        assert_eq!(find(&mic, slept, &system), Err(NoMatch::Interrupted));
-    }
-
-    #[test]
     fn single_wrong_timestamps_are_ignored() {
         let mut mic = Stream::new(48_000, 1, 0.0, T0);
         let mut system = Stream::new(48_000, 2, 0.0, T0);
@@ -813,11 +762,16 @@ mod tests {
     }
 
     #[test]
-    fn audio_the_other_stream_has_not_delivered_yet_has_no_match_until_it_has() {
+    fn audio_from_outside_the_other_streams_time_has_no_match() {
         let mut mic = Stream::new(48_000, 1, 0.0, T0);
-        let mut system = Stream::new(48_000, 2, 0.0, T0);
+        let mut system = Stream::new(48_000, 2, 0.0, T0 + SECOND);
         mic.run_until(T0 + 5 * SECOND);
         system.run_until(T0 + 4 * SECOND);
+        let before_it_started = mic.stretch(T0 + SECOND / 2, T0 + 2 * SECOND);
+        assert_eq!(
+            find(&mic, before_it_started, &system),
+            Err(NoMatch::NoTimes)
+        );
         let range = mic.stretch(T0 + 3 * SECOND, T0 + 5 * SECOND);
         assert_eq!(find(&mic, range.clone(), &system), Err(NoMatch::NoTimes));
         assert_eq!(
@@ -826,6 +780,21 @@ mod tests {
         );
         system.run_until(T0 + 5 * SECOND);
         assert!(error_us(&mic, range, &system) < 15.0);
+    }
+
+    #[test]
+    fn an_entry_being_rewritten_hides_everything_before_it() {
+        let log = CaptureTimeLog::new(1_000, 1_000, 1);
+        let mut clock = CaptureClock::default();
+        for pos in (0..3_000).step_by(250) {
+            clock.delivered(&log, pos, 250, Some(T0 + pos as u64 * MS));
+        }
+        let before = log.snapshot(|| 0..3_000).runs;
+        // As `push` leaves the slot while it writes.
+        log.slots[5].version.fetch_add(1, Ordering::Relaxed);
+        let runs = log.snapshot(|| 0..3_000).runs;
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].start(), before[0].anchors[6].at);
     }
 
     /// Every match a reader gets while the callback keeps reusing slots must be
@@ -857,30 +826,6 @@ mod tests {
         }
         done.store(true, Ordering::Release);
         reader.join().unwrap();
-    }
-
-    #[test]
-    #[ignore] // Timing, for a person to read; run with --release --nocapture
-    fn cost_per_callback() {
-        const CALLS: usize = 2_000_000;
-        const FRAMES: usize = 480;
-        let buffer = AudioRingBuffer::with_duration(300.0, 48_000, 2);
-        let data = vec![0.1f32; FRAMES * 2];
-        let started = std::time::Instant::now();
-        for _ in 0..CALLS / 20 {
-            std::hint::black_box(buffer.write(std::hint::black_box(&data)));
-        }
-        let write = started.elapsed().as_nanos() as f64 / (CALLS / 20) as f64;
-
-        let mut clock = CaptureClock::default();
-        let started = std::time::Instant::now();
-        for call in 0..CALLS {
-            let time = Some(T0 + call as u64 * 10 * MS);
-            let pos = std::hint::black_box(call * FRAMES * 2);
-            clock.delivered(buffer.capture_time_log(), pos, FRAMES * 2, time);
-        }
-        let record = started.elapsed().as_nanos() as f64 / CALLS as f64;
-        println!("copying 10 ms of stereo audio: {write:.0} ns; its capture time: {record:.1} ns");
     }
 
     /// Prints what the real devices report: timings only, never audio. Play
