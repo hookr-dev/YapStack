@@ -1,29 +1,16 @@
 import type { PersonalStats, StatsDay, StatsPeriod } from "@/lib/types";
 
 const pad = (n: number) => String(n).padStart(2, "0");
-const iso = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+export const isoDay = (d: Date) =>
+  `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
-/** Monday 30 November to Wednesday 23 December 2026: three full weeks and three
- *  days of a fourth. Empty but for `days`, given as `date: [dictations, words, level]`. */
-export function personalStats(
-  days: Record<string, [number, number, number]> = {},
-  over: Partial<PersonalStats> = {},
+/** Stats that add up for `days`, which begin on the Monday three weeks before this one. */
+export function statsFor(
+  days: StatsDay[],
+  recordings: PersonalStats["recordings"] = [],
 ): PersonalStats {
-  const all = Array.from({ length: 24 }, (_, i): StatsDay => {
-    const date = iso(new Date(2026, 10, 30 + i));
-    const [dictations, words, level] = days[date] ?? [0, 0, 0];
-    return {
-      date,
-      dictations,
-      words,
-      level,
-      startUtc: `${date} 06:00:00`,
-      endUtc: `${iso(new Date(2026, 10, 31 + i))} 06:00:00`,
-    };
-  });
-  const recordings = over.recordings ?? [];
   const period = (from: number): StatsPeriod => {
-    const span = all.slice(from);
+    const span = days.slice(from);
     const recorded = recordings.filter((r) => r.date >= span[0].date);
     return {
       start: span[0].date,
@@ -35,14 +22,35 @@ export function personalStats(
       recordedSeconds: recorded.reduce((n, r) => n + r.seconds, 0),
     };
   };
+  const fourWeeks = period(0);
   return {
-    hasDictations: Object.keys(days).length > 0,
+    hasDictations: fourWeeks.dictations > 0,
     hasRecordings: recordings.length > 0,
     thisWeek: period(21),
-    fourWeeks: period(0),
-    days: all,
+    fourWeeks,
+    days,
     pace: { wordsPerMinute: null, dictations: 0 },
     recordings,
-    ...over,
   };
+}
+
+/** Monday 30 November to Wednesday 23 December 2026: three full weeks and three
+ *  days of a fourth. Empty but for `days`, given as `date: [dictations, words, level]`. */
+export function personalStats(
+  days: Record<string, [number, number, number]> = {},
+  over: Partial<PersonalStats> = {},
+): PersonalStats {
+  const all = Array.from({ length: 24 }, (_, i): StatsDay => {
+    const date = isoDay(new Date(2026, 10, 30 + i));
+    const [dictations, words, level] = days[date] ?? [0, 0, 0];
+    return {
+      date,
+      dictations,
+      words,
+      level,
+      startUtc: `${date} 06:00:00`,
+      endUtc: `${isoDay(new Date(2026, 10, 31 + i))} 06:00:00`,
+    };
+  });
+  return { ...statsFor(all, over.recordings), ...over };
 }
