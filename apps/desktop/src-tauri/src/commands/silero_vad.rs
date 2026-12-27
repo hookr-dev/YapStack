@@ -43,7 +43,7 @@ const TARGET_SAMPLE_RATE_HZ: u32 = 16_000;
 /// callers must hold a mutable reference across a single call).
 pub(super) struct SileroVad {
     session: Session,
-    failed: bool,
+    missed_audio: bool,
     heard_possible_speech: bool,
 }
 
@@ -55,14 +55,14 @@ impl SileroVad {
         let session = Session::bundled_with_options(options)?;
         Ok(Self {
             session,
-            failed: false,
+            missed_audio: false,
             heard_possible_speech: false,
         })
     }
 
-    /// Whether `score_stream` ever failed, leaving audio unscored.
-    pub(super) fn failed(&self) -> bool {
-        self.failed
+    /// Whether some audio was never checked for speech.
+    pub(super) fn missed_audio(&self) -> bool {
+        self.missed_audio
     }
 
     /// Whether any frame `score_stream` scored may have been speech. Only for
@@ -75,10 +75,11 @@ impl SileroVad {
         self.heard_possible_speech |= probs.iter().any(|&p| p >= POSSIBLE_SPEECH_THRESHOLD);
     }
 
-    /// A read shorter than a frame resamples to nothing, which is an error to
-    /// the resampler but loses no speech.
-    fn note_failure(&mut self, audio_secs: f32) {
-        self.failed |= audio_secs >= FRAME_DURATION_SECS;
+    /// Records that `audio_secs` of audio couldn't be checked. A read shorter
+    /// than a frame resamples to nothing, which is an error to the resampler
+    /// but loses no speech.
+    pub(super) fn note_unchecked(&mut self, audio_secs: f32) {
+        self.missed_audio |= audio_secs >= FRAME_DURATION_SECS;
     }
 
     /// Feed new audio samples (at `source_sample_rate`) into `stream`'s
@@ -106,7 +107,7 @@ impl SileroVad {
             Ok(r) => r,
             Err(e) => {
                 warn!("silero resample failed: {e}");
-                self.note_failure(samples.len() as f32 / source_sample_rate as f32);
+                self.note_unchecked(samples.len() as f32 / source_sample_rate as f32);
                 return Vec::new();
             }
         };
@@ -121,7 +122,7 @@ impl SileroVad {
             // Don't crash the live loop on a transient inference error —
             // the next poll tick will retry with fresh audio.
             warn!("silero inference failed: {e}");
-            self.note_failure(resampled.len() as f32 / TARGET_SAMPLE_RATE_HZ as f32);
+            self.note_unchecked(resampled.len() as f32 / TARGET_SAMPLE_RATE_HZ as f32);
             return Vec::new();
         }
         self.note_scores(&probs);
@@ -288,10 +289,10 @@ mod tests {
         let mut stream = StreamState::new(SampleRate::Rate16k);
         vad.score_stream(&mut stream, &[0.0; 4800], 48_000);
         vad.score_stream(&mut stream, &[0.0; 16], 48_000);
-        assert!(!vad.failed());
-        vad.note_failure(0.1);
+        assert!(!vad.missed_audio());
+        vad.note_unchecked(0.1);
         vad.score_stream(&mut stream, &[0.0; 4800], 48_000);
-        assert!(vad.failed());
+        assert!(vad.missed_audio());
     }
 
     #[test]

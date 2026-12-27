@@ -513,6 +513,7 @@ struct ChunkInput<'a> {
 /// `chunks_processed` / `total_audio_seconds` reflect both sources of work.
 ///
 /// All mutation sites lock briefly; the mutex is never held across an await.
+#[derive(Default)]
 struct SessionCounters {
     total_chunks: u32,
     total_audio_seconds: f32,
@@ -540,8 +541,8 @@ struct SessionCounters {
 }
 
 impl SessionCounters {
-    fn speech_outcome(&self, audio_unchecked: bool, possible_speech: bool) -> SpeechOutcome {
-        if self.unfinished_chunks > 0 || audio_unchecked {
+    fn speech_outcome(&self, missed_audio: bool, possible_speech: bool) -> SpeechOutcome {
+        if self.unfinished_chunks > 0 || missed_audio {
             SpeechOutcome::Incomplete
         } else if self.sent_chunks > 0 || possible_speech {
             SpeechOutcome::Heard
@@ -3618,8 +3619,6 @@ async fn live_transcription_loop(
 
     let poll_interval = tuning.poll_interval;
     let mut stop_reason = StopReason::Requested;
-    // A resample failure ends the tick before the VAD acts on its audio.
-    let mut audio_unchecked = false;
     let mut stop_request: Option<StopRequest> = None;
 
     // Silero VAD runs in-process (bundled V5 ONNX). Single session shared
@@ -3804,8 +3803,8 @@ async fn live_transcription_loop(
                     write_session_wav_samples(ws, &samples, sr, new_pos),
                     WavWriteOutcome::ResampleFailed
                 ) {
-                    audio_unchecked |=
-                        samples.len() as f32 / sr as f32 >= super::silero_vad::FRAME_DURATION_SECS;
+                    // Ends the tick before the VAD acts on this audio.
+                    silero.note_unchecked(samples.len() as f32 / sr as f32);
                     continue;
                 }
             }
@@ -4282,10 +4281,7 @@ async fn live_transcription_loop(
             s.live_drain_backlog_seconds,
             lag,
             s.total_wall_ms,
-            s.speech_outcome(
-                audio_unchecked || silero.failed(),
-                silero.heard_possible_speech(),
-            ),
+            s.speech_outcome(silero.missed_audio(), silero.heard_possible_speech()),
         )
     };
 
@@ -5969,16 +5965,7 @@ pub async fn start_live_transcription(
         dictation_start_pos,
     };
 
-    let counters = Arc::new(StdMutex::new(SessionCounters {
-        total_chunks: 0,
-        total_audio_seconds: 0.0,
-        live_drain_backlog_chunks: 0,
-        live_drain_backlog_seconds: 0.0,
-        total_wall_ms: 0,
-        latest_completed_audio_offset_seconds: None,
-        unfinished_chunks: 0,
-        sent_chunks: 0,
-    }));
+    let counters = Arc::new(StdMutex::new(SessionCounters::default()));
 
     // Mark the live session as present *before* spawning the loop. The
     // device broker reads this to decide whether a device-change event
@@ -7298,16 +7285,7 @@ mod tests {
 
     #[test]
     fn live_drain_backlog_counter_tracks_live_backlog_only() {
-        let counters = Arc::new(StdMutex::new(SessionCounters {
-            total_chunks: 0,
-            total_audio_seconds: 0.0,
-            live_drain_backlog_chunks: 0,
-            live_drain_backlog_seconds: 0.0,
-            total_wall_ms: 0,
-            latest_completed_audio_offset_seconds: None,
-            unfinished_chunks: 0,
-            sent_chunks: 0,
-        }));
+        let counters = Arc::new(StdMutex::new(SessionCounters::default()));
 
         assert!(!record_live_drain_backlog(
             &counters,
@@ -7320,19 +7298,6 @@ mod tests {
         let state = counters.lock().expect("counters mutex poisoned");
         assert_eq!(state.live_drain_backlog_chunks, 1);
         assert_eq!(state.live_drain_backlog_seconds, 0.0);
-    }
-
-    fn counters() -> StdMutex<SessionCounters> {
-        StdMutex::new(SessionCounters {
-            total_chunks: 0,
-            total_audio_seconds: 0.0,
-            live_drain_backlog_chunks: 0,
-            live_drain_backlog_seconds: 0.0,
-            total_wall_ms: 0,
-            latest_completed_audio_offset_seconds: None,
-            unfinished_chunks: 0,
-            sent_chunks: 0,
-        })
     }
 
     /// The outcome of a recording that was all checked for speech.
@@ -7365,12 +7330,15 @@ mod tests {
 
     #[test]
     fn no_speech_means_none_was_heard_and_nothing_was_sent() {
-        assert_eq!(outcome(&counters(), false), SpeechOutcome::NoSpeech);
+        assert_eq!(
+            outcome(&StdMutex::default(), false),
+            SpeechOutcome::NoSpeech
+        );
     }
 
     #[tokio::test]
     async fn a_chunk_transcribed_to_no_text_is_not_no_speech() {
-        let counters = counters();
+        let counters = StdMutex::default();
         count_until_transcribed(&counters, async { transcribed_to_nothing() }).await;
         assert_eq!(outcome(&counters, false), SpeechOutcome::Heard);
     }
@@ -7378,15 +7346,13 @@ mod tests {
     /// A sound too faint or too short to send, or one scored just as the recording stopped.
     #[test]
     fn speech_heard_but_never_sent_is_not_no_speech() {
-        assert_eq!(outcome(&counters(), true), SpeechOutcome::Heard);
+        assert_eq!(outcome(&StdMutex::default(), true), SpeechOutcome::Heard);
     }
 
     #[test]
     fn audio_that_was_not_checked_is_incomplete() {
-        let counters = counters();
-        let counters = counters.lock().unwrap();
         assert_eq!(
-            counters.speech_outcome(true, false),
+            SessionCounters::default().speech_outcome(true, false),
             SpeechOutcome::Incomplete
         );
     }
@@ -7396,7 +7362,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_chunk_is_incomplete_after_later_ones_succeed() {
         for failure in [TranscribeOutcome::Skipped, TranscribeOutcome::SidecarDead] {
-            let counters = counters();
+            let counters = StdMutex::default();
             count_until_transcribed(&counters, async { failure }).await;
             count_until_transcribed(&counters, async { transcribed_to_nothing() }).await;
             assert_eq!(outcome(&counters, true), SpeechOutcome::Incomplete);
@@ -7405,14 +7371,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_chunk_that_times_out_or_panics_is_incomplete() {
-        let timed_out = counters();
+        let timed_out = StdMutex::default();
         let never = count_until_transcribed(&timed_out, std::future::pending());
         assert!(tokio::time::timeout(Duration::from_millis(5), never)
             .await
             .is_err());
         assert_eq!(outcome(&timed_out, true), SpeechOutcome::Incomplete);
 
-        let panicked = Arc::new(counters());
+        let panicked = Arc::new(StdMutex::default());
         let task = tokio::spawn({
             let counters = Arc::clone(&panicked);
             async move {
