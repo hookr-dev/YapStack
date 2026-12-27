@@ -47,6 +47,7 @@ vi.mock("@/lib/db", async () => {
 });
 
 import { listen, emit, emitTo } from "@tauri-apps/api/event";
+import { unregister } from "@tauri-apps/plugin-global-shortcut";
 import { toast, type Action } from "sonner";
 import { commands } from "@/lib/tauri";
 import { useAppStore } from "@/stores/appStore";
@@ -750,7 +751,10 @@ describe("a dictation that ends with no words", () => {
     );
   });
 
-  async function stopWith(status: Record<string, unknown>, { text = "", warning = false } = {}) {
+  async function stopWith(
+    status: Record<string, unknown>,
+    { text = "", textFrom = "", warning = false } = {},
+  ) {
     setSlot("paste", "off");
     renderHook(() => useDictation());
     window.dispatchEvent(
@@ -759,7 +763,13 @@ describe("a dictation that ends with no words", () => {
     await waitFor(() => expect(pillShows() === 1 || notchPhases().includes("recording")).toBe(true));
     const session_id = vi.mocked(commands.startLiveTranscription).mock.calls[0][0].session_id;
     const from = { source_kind: "dictation", session_id };
-    if (text) backendEmit(EVENTS.LIVE_TRANSCRIPTION_SEGMENT, { ...from, segments: [{ text }] });
+    if (text) {
+      backendEmit(EVENTS.LIVE_TRANSCRIPTION_SEGMENT, {
+        ...from,
+        session_id: textFrom || session_id,
+        segments: [{ text }],
+      });
+    }
     window.dispatchEvent(new CustomEvent("yapstack:dictation-stop"));
     await waitFor(() => expect(commands.stopLiveTranscription).toHaveBeenCalled());
     if (warning) backendEmit(EVENTS.LIVE_TRANSCRIPTION_WARNING, { ...from, message: "2.0s missed" });
@@ -807,11 +817,24 @@ describe("a dictation that ends with no words", () => {
     expect(deletions()).toEqual([]);
   });
 
-  it("keeps the audio when there were words, even if only a hesitation", async () => {
-    await stopWith({ phase: "Stopped", speech_outcome: "heard" }, { text: "Um." });
+  it.each(["heard", "no_speech"])(
+    "keeps the audio when there were words, even if only a hesitation and the status says %s",
+    async (speech_outcome) => {
+      await stopWith({ phase: "Stopped", speech_outcome }, { text: "Um." });
+      await waitFor(() => expect(bubbleStates()).toContain("no-speech"));
+      await new Promise((r) => setTimeout(r, 50));
+      expect(deletions()).toEqual([]);
+    },
+  );
+
+  it("ignores words from another run", async () => {
+    await stopWith(
+      { phase: "Stopped", speech_outcome: "heard" },
+      { text: "send the report", textFrom: "another" },
+    );
+    await waitFor(() => expect(commands.polishText).toHaveBeenCalledWith("", "standard"));
     await waitFor(() => expect(bubbleStates()).toContain("no-speech"));
-    await new Promise((r) => setTimeout(r, 50));
-    expect(deletions()).toEqual([]);
+    expect(commands.clipboardPaste).not.toHaveBeenCalled();
   });
 
   it("says it failed in the notch too", async () => {
@@ -1211,5 +1234,31 @@ describe("a cancel while the stop hasn't answered", () => {
     await new Promise((r) => setTimeout(r, 700));
     expect(commands.clipboardPaste).not.toHaveBeenCalled();
     expect(insertDictationHistoryMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("once a dictation has ended", () => {
+  it.each([
+    ["a delivery", () => dictate("slot-clean")],
+    [
+      "a cancel",
+      async () => {
+        window.dispatchEvent(
+          new CustomEvent("yapstack:dictation-start", { detail: { slotId: "slot-clean" } }),
+        );
+        await waitFor(() => expect(bubbleStates()).toContain("recording"));
+        expect(commands.restoreVolume).not.toHaveBeenCalled();
+        expect(unregister).not.toHaveBeenCalled();
+        window.dispatchEvent(new CustomEvent("yapstack:dictation-cancel"));
+      },
+    ],
+  ])("restores the volume and releases Escape after %s", async (_, end) => {
+    setSlot("paste", "off");
+    useAppStore.setState((s) => ({ settings: { ...s.settings, dictationDuckEnabled: true } }));
+    renderHook(() => useDictation());
+    await end();
+    await waitFor(() => expect(unregister).toHaveBeenCalledWith("Escape"), { timeout: 4000 });
+    expect(commands.applyVolumeDuck).toHaveBeenCalledTimes(1);
+    expect(commands.restoreVolume).toHaveBeenCalledTimes(1);
   });
 });
