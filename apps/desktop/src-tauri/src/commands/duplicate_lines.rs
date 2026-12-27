@@ -1,16 +1,16 @@
 //! Finding and hiding microphone lines that repeat the system audio, one session
-//! at a time (ADR 0016). `yapstack_duplicates` decides which lines; this reads and
+//! at a time (ADR 0016). `yapstack_library::copied_lines` finds them; this
 //! marks them. Text and audio are never changed.
 //!
 //! The three functions take a session and nothing from the UI, so a repair of the
 //! whole library can call them for each session.
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::json;
 use specta::Type;
 use tauri::State;
-use yapstack_duplicates::{match_lines, Line, Settings, Verdict};
+use yapstack_library::copied_lines::copied_lines;
 
 use crate::db_service::{DbService, DbServiceState};
 
@@ -29,94 +29,13 @@ pub struct DuplicateLines {
     pub partly_copied: u32,
 }
 
-struct MicLine {
-    id: String,
-    text: String,
-    start: f64,
-    duration: f64,
-    /// Edited, shown again by the user, or already hidden.
-    settled: bool,
-}
-
 fn read(conn: &Connection, session_id: &str) -> rusqlite::Result<DuplicateLines> {
-    let status: Option<String> = conn
-        .query_row(
-            "SELECT status FROM sessions WHERE id = ?1",
-            [session_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    // Still recording, here or on another device: its lines are still arriving.
-    if status.as_deref() != Some("completed") {
-        return Ok(DuplicateLines::default());
-    }
-
-    // What was heard, not what an edit made of it.
-    let system: Vec<(String, f64, f64)> = conn
-        .prepare_cached(
-            "SELECT COALESCE(original_text, text), audio_offset_seconds, chunk_duration_seconds \
-             FROM segments WHERE session_id = ?1 AND source = 'System' \
-             AND deleted_at IS NULL AND hidden = 0 AND auto_hidden_by IS NULL",
-        )?
-        .query_map([session_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-        .collect::<rusqlite::Result<_>>()?;
-    let mic: Vec<MicLine> = conn
-        .prepare_cached(
-            "SELECT id, COALESCE(original_text, text), audio_offset_seconds, \
-             chunk_duration_seconds, \
-             edited_at IS NOT NULL OR keep_visible IS 1 OR auto_hidden_by IS NOT NULL \
-             FROM segments WHERE session_id = ?1 AND source = 'Mic' \
-             AND deleted_at IS NULL AND hidden = 0 ORDER BY audio_offset_seconds, id",
-        )?
-        .query_map([session_id], |r| {
-            Ok(MicLine {
-                id: r.get(0)?,
-                text: r.get(1)?,
-                start: r.get(2)?,
-                duration: r.get(3)?,
-                settled: r.get(4)?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-
-    let mut found = DuplicateLines::default();
-    if system.is_empty() || mic.is_empty() {
-        return Ok(found);
-    }
-
-    let mic_lines: Vec<Line> = mic
-        .iter()
-        .map(|l| Line {
-            text: &l.text,
-            start: l.start,
-            duration: l.duration,
-        })
-        .collect();
-    let system_lines: Vec<Line> = system
-        .iter()
-        .map(|(text, start, duration)| Line {
-            text,
-            start: *start,
-            duration: *duration,
-        })
-        .collect();
-    let settings = Settings::default();
-    // Settled lines are matched too: a short line's neighbours may be among them.
-    let results = match_lines(&mic_lines, &system_lines, &settings);
-    let mut open = Vec::new();
-    for (line, result) in mic.into_iter().zip(results) {
-        if line.settled {
-            continue;
-        }
-        open.push(result);
-        match result.verdict {
-            Verdict::Copy => found.copies.push(line.id),
-            Verdict::Partial => found.partly_copied += 1,
-            Verdict::NotCopy => {}
-        }
-    }
-    found.offered = settings.worth_offering(&open);
-    Ok(found)
+    let found = copied_lines(conn, session_id)?;
+    Ok(DuplicateLines {
+        copies: found.copies,
+        offered: found.offered,
+        partly_copied: found.partly_copied,
+    })
 }
 
 fn find(db: &DbService, session_id: &str) -> rusqlite::Result<DuplicateLines> {

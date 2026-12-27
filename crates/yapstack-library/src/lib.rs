@@ -12,6 +12,8 @@ use serde::Serialize;
 
 pub mod agents;
 pub mod connections;
+pub mod conversation;
+pub mod copied_lines;
 mod dictations;
 mod excerpt;
 #[cfg(any(test, feature = "fixture"))]

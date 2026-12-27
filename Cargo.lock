@@ -8778,7 +8778,6 @@ dependencies = [
  "yapstack-audio",
  "yapstack-common",
  "yapstack-crypto",
- "yapstack-duplicates",
  "yapstack-library",
  "yapstack-polish",
  "yapstack-schema",
@@ -8819,6 +8818,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "unicode-segmentation",
+ "yapstack-duplicates",
  "yapstack-schema",
 ]
 

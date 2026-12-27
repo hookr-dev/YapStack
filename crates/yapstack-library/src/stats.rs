@@ -92,11 +92,20 @@ pub fn word_count(text: &str) -> u32 {
     text.unicode_words().count() as u32
 }
 
+fn monday_of(date: NaiveDate) -> NaiveDate {
+    date - Duration::days(date.weekday().num_days_from_monday().into())
+}
+
+/// The first day of the four weeks up to `today`.
+pub(crate) fn first_day(today: NaiveDate) -> NaiveDate {
+    monday_of(today) - Duration::weeks(WEEKS - 1)
+}
+
 pub fn stats<Tz: TimeZone>(conn: &Connection, now: &DateTime<Tz>) -> Result<Stats> {
     let tz = now.timezone();
     let today = now.date_naive();
-    let monday = today - Duration::days(today.weekday().num_days_from_monday().into());
-    let first = monday - Duration::weeks(WEEKS - 1);
+    let monday = monday_of(today);
+    let first = first_day(today);
     let midnight = |date| db_time(&at(&tz, date, 0));
     let local_date = |db: &str| parse_db(db).map(|t| t.with_timezone(&tz).date_naive());
 
@@ -197,7 +206,7 @@ fn dictations_since(since: &str) -> Sql {
 /// A session's duration already adds up its parts when it was resumed. The
 /// parts stand in where none was saved, as when another device marked a
 /// stranded session complete.
-fn recordings_since(since: &str) -> Sql {
+pub(crate) fn recordings_since(since: &str) -> Sql {
     let mut sql = Sql::new(
         "SELECT s.id, s.title, s.created_at, COALESCE(NULLIF(s.duration_seconds, 0), \
          (SELECT SUM(p.duration_seconds) FROM session_audio_parts p WHERE p.session_id = s.id)) \

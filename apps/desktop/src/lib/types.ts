@@ -622,7 +622,30 @@ async searchLibrary(search: LibrarySearch) : Promise<Result<LibraryResults, stri
 async getPersonalStats() : Promise<Result<PersonalStats, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_personal_stats") };
- } catch (e) {
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * How much of a finished recording was the person's own speech. Read-only.
+ */
+async getSessionStats(sessionId: string) : Promise<Result<SessionStats, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_session_stats", { sessionId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * The person's share of their recent calls, and what it usually is. Read-only.
+ * Apart from `get_personal_stats` because it reads transcripts and takes longer.
+ */
+async getCallStats() : Promise<Result<CallStats, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_call_stats") };
+} catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
@@ -1455,6 +1478,19 @@ export type AudioPreparePartDto =
 { state: "error"; message: string }
 export type AudioSourceLabel = "Mic" | "System"
 export type BufferStatusDto = { mic: RingBufferInfoDto | null; system: RingBufferInfoDto | null }
+export type CallStats = {
+/**
+ * Null until there are enough calls.
+ */
+usual: UsualShare | null;
+/**
+ * How many calls `usual` covers, or would.
+ */
+usualCalls: number;
+/**
+ * The calls of the last four weeks, newest first.
+ */
+calls: StatsCall[] }
 /**
  * One device holding up a floor raise, as lane status shows it.
  */
@@ -1772,6 +1808,10 @@ export type LogLevel = "ERROR" | "WARN" | "INFO" | "DEBUG" | "TRACE"
  * `sync_login_begin` result (mirrors `LoginBeginResult` in `lib/sync.ts`).
  */
 export type LoginBeginResultDto = { saltMismatch: boolean }
+/**
+ * In seconds; `start` from the start of the recording.
+ */
+export type LongestStretch = { start: number; seconds: number }
 export type MixConfigDto = { mic_gain: number; system_gain: number; normalize: boolean }
 /**
  * Where N's side of a pairing is, for the screen.
@@ -2016,6 +2056,27 @@ export type ServedDeviceMark =
  * It left a list this install saved, and this list brings it back.
  */
 "removed"
+/**
+ * The person's own part in one recorded call, or why there is nothing to say.
+ */
+export type SessionStats = ({ kind: "talk" } & SessionTalk) | { kind: "without"; reason: WithoutStats }
+export type SessionTalk = {
+/**
+ * The person's speech in all speech, from 0 to 1.
+ */
+share: number;
+/**
+ * Turns of three words or more.
+ */
+timesSpoken: number;
+/**
+ * For each five minutes, whether they spoke for 5 seconds or more.
+ */
+parts: boolean[];
+/**
+ * How long the last part is, as a share of five minutes.
+ */
+lastPart: number; longest: LongestStretch | null }
 export type ShellPresence = {
 /**
  * Increases by one on every emitted change. A window keeps the value
@@ -2050,6 +2111,11 @@ export type StagedQuestionDto = { number: string; name: string; email: string; r
  * The address the account is saved under, for "Forget that account".
  */
 serverUrl: string }
+export type StatsCall = { id: string; title: string; date: string;
+/**
+ * Null when copied lines would make it wrong.
+ */
+share: number | null }
 export type StatsDay = { date: string; dictations: number; words: number;
 /**
  * 0 without a dictation, else 1 to 3 by how many words.
@@ -2227,6 +2293,10 @@ export type TrustedPairingDto =
  */
 { phase: "otherAccount" } | { phase: "stopped"; reason: string }
 /**
+ * From 0 to 1.
+ */
+export type UsualShare = { low: number; high: number }
+/**
  * Advisory that this client is behind the relay's published minimum (mirrors
  * `RelayVersionAdvisory` in `lib/sync.ts`). Rides on probe SUCCESS, never a failure.
  */
@@ -2243,6 +2313,15 @@ raw: string }
  * A rect in the window's own top-left space, in logical points.
  */
 export type WindowRect = { x: number; y: number; width: number; height: number }
+export type WithoutStats = "notRecorded" | "nothingSaid" |
+/**
+ * Recorded on an iPhone, with everyone in one line.
+ */
+"oneTrack" | "onlyYou" | "onlyOthers" | "short" | "littleSpeech" |
+/**
+ * Words shown as the person's came in through the speakers.
+ */
+"copiedLines"
 
 /** tauri-specta globals **/
 
