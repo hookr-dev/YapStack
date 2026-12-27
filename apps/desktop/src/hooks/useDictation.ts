@@ -84,7 +84,8 @@ function newRun(slotId: string): DictationRun {
  *  or given up. */
 const awaitsStart = (run: DictationRun) => run.state === "recording" || run.state === "transcribing";
 
-const isCancelling = (run: DictationRun) => run.state === "cancelling";
+/** Stays true after the cancel is done, for a stop that answers late. */
+const isCancelled = (run: DictationRun) => run.abort.signal.aborted;
 
 // How long the pill shows a cancel or a failure before hiding. A new
 // dictation replaces a failure at once. A delivery closes the pill at once.
@@ -558,7 +559,7 @@ export function useDictation() {
           await commands.stopLiveTranscription("dictation").catch(() => {});
         }
         // A cancel still under way cleans up after itself.
-        if (!isCancelling(run)) cleanupRun(run);
+        if (run.state !== "cancelling") cleanupRun(run);
         return;
       }
 
@@ -661,24 +662,24 @@ export function useDictation() {
         }
 
         await commands.stopLiveTranscription("dictation");
-        if (isCancelling(run)) return;
+        if (isCancelled(run)) return;
 
         // Wait for "Stopped" event (final chunks will have been emitted)
         const speechOutcome = await Promise.race([
           run.stopped,
           new Promise<SpeechOutcome>((resolve) => setTimeout(resolve, 5000, "incomplete")),
         ]);
-        if (isCancelling(run)) return;
+        if (isCancelled(run)) return;
 
         const inputText = run.text;
         const polished = await commands.polishText(inputText, slot.style);
-        if (isCancelling(run)) return;
+        if (isCancelled(run)) return;
 
         if (polished.kind === "nonActionable") {
           if (speechOutcome === "incomplete") {
             // An error can come before the file is saved.
             await waitForPart(run);
-            if (isCancelling(run)) return;
+            if (isCancelled(run)) return;
           }
           run.state = "done";
           if (speechOutcome === "incomplete") {
@@ -732,14 +733,14 @@ export function useDictation() {
                 aiFailureReason = "The model returned no text.";
               }
             } catch (aiErr) {
-              if (run.abort.signal.aborted) return;
+              if (isCancelled(run)) return;
               aiFailureReason = describeAIRequestError(aiErr);
               console.error("AI rewrite failed, delivering polished text:", aiFailureReason);
             }
           }
         }
 
-        if (isCancelling(run)) return;
+        if (isCancelled(run)) return;
 
         run.state = "delivering";
 
@@ -858,7 +859,7 @@ export function useDictation() {
         if (resultState === "error") holdOutcome(await failureHold());
         else setIdle();
       } catch (err) {
-        if (run.abort.signal.aborted) return;
+        if (isCancelled(run)) return;
         console.error("Dictation failed:", err);
         trackDictationFailed({
           slot_id: run.slotId,
@@ -869,7 +870,7 @@ export function useDictation() {
         holdOutcome(await failureHold());
       } finally {
         // A cancel cleans up after itself: its audio may still be coming.
-        if (!isCancelling(run)) cleanupRun(run);
+        if (!isCancelled(run)) cleanupRun(run);
       }
     }
 
