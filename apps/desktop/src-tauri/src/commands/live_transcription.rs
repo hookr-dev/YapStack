@@ -185,6 +185,22 @@ pub enum LiveTranscriptionPhase {
     Error,
 }
 
+/// What became of the speech in a recording. It says nothing about the text:
+/// the engine can return none for real words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum SpeechOutcome {
+    /// The speech detector checked all of the audio and heard nothing that
+    /// could be speech, and nothing was sent to the engine.
+    NoSpeech,
+    /// The detector heard something that could be speech, or a chunk was sent,
+    /// and nothing failed.
+    Heard,
+    /// Some audio couldn't be checked, or a chunk failed, timed out or was
+    /// cancelled.
+    Incomplete,
+}
+
 #[derive(Debug, Clone, Serialize, Type)]
 pub struct LiveTranscriptionStatus {
     pub phase: LiveTranscriptionPhase,
@@ -209,6 +225,8 @@ pub struct LiveTranscriptionStatus {
     /// in the frontend filter by this so a dictation runtime's `Stopped`
     /// or `Error` does not flow into the session UI's phase machine.
     pub source_kind: LiveSourceKind,
+    /// Set on `Stopped` only. `None` means not known.
+    pub speech_outcome: Option<SpeechOutcome>,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -304,6 +322,10 @@ pub struct SessionWavWarningEvent {
 #[derive(Debug, Clone, Serialize, Type)]
 pub struct LiveTranscriptionWarningEvent {
     pub message: String,
+    /// Routing identity, as on the status event: a dictation reports its own
+    /// failures.
+    pub source_kind: LiveSourceKind,
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -491,6 +513,7 @@ struct ChunkInput<'a> {
 /// `chunks_processed` / `total_audio_seconds` reflect both sources of work.
 ///
 /// All mutation sites lock briefly; the mutex is never held across an await.
+#[derive(Default)]
 struct SessionCounters {
     total_chunks: u32,
     total_audio_seconds: f32,
@@ -510,6 +533,23 @@ struct SessionCounters {
     /// compute lag against the current wall clock. None until the first
     /// chunk lands.
     latest_completed_audio_offset_seconds: Option<f32>,
+    /// Chunks started and not (yet) transcribed. A chunk that fails, times
+    /// out, panics or is cancelled is never taken off again.
+    unfinished_chunks: u32,
+    /// Chunks handed over for transcription, whatever became of them.
+    sent_chunks: u32,
+}
+
+impl SessionCounters {
+    fn speech_outcome(&self, missed_audio: bool, possible_speech: bool) -> SpeechOutcome {
+        if self.unfinished_chunks > 0 || missed_audio {
+            SpeechOutcome::Incomplete
+        } else if self.sent_chunks > 0 || possible_speech {
+            SpeechOutcome::Heard
+        } else {
+            SpeechOutcome::NoSpeech
+        }
+    }
 }
 
 /// One source's backfill data: the raw samples plus VAD-simulated chunk
@@ -1185,7 +1225,7 @@ fn poll_vad(state: &mut SourceVadState, probability: Option<f32>, tuning: &VadTu
 // --- Helpers ---
 
 /// Per-event progress snapshot bundled into `LiveTranscriptionStatus`.
-/// These five fields always travel together at every emit site; grouping
+/// These fields always travel together at every emit site; grouping
 /// them keeps `emit_status` to a manageable signature and lets the two
 /// "no data yet" sites use `StatusProgress::zero()` instead of repeating
 /// the literals.
@@ -1195,6 +1235,7 @@ struct StatusProgress {
     lag_seconds: Option<f32>,
     live_drain_backlog_chunks: u32,
     live_drain_backlog_seconds: f32,
+    speech_outcome: Option<SpeechOutcome>,
 }
 
 impl StatusProgress {
@@ -1205,6 +1246,7 @@ impl StatusProgress {
             lag_seconds: None,
             live_drain_backlog_chunks: 0,
             live_drain_backlog_seconds: 0.0,
+            speech_outcome: None,
         }
     }
 }
@@ -1236,6 +1278,7 @@ fn emit_status(
             live_drain_backlog_chunks: progress.live_drain_backlog_chunks,
             live_drain_backlog_seconds: progress.live_drain_backlog_seconds,
             source_kind: ctx.config.source_kind,
+            speech_outcome: progress.speech_outcome,
         },
     );
 }
@@ -1829,6 +1872,8 @@ async fn run_chunk_task(
                     "{:.1}s of audio could not be transcribed; saved for debugging at {}",
                     duration_s, path_str
                 ),
+                source_kind: ctx.config.source_kind,
+                session_id: ctx.config.session_id.clone(),
             },
         );
     }
@@ -3758,6 +3803,8 @@ async fn live_transcription_loop(
                     write_session_wav_samples(ws, &samples, sr, new_pos),
                     WavWriteOutcome::ResampleFailed
                 ) {
+                    // Ends the tick before the VAD acts on this audio.
+                    silero.note_unchecked(samples.len() as f32 / sr as f32);
                     continue;
                 }
             }
@@ -4219,6 +4266,7 @@ async fn live_transcription_loop(
         final_backlog_seconds,
         final_lag,
         final_total_wall_ms,
+        speech_outcome,
     ) = {
         let s = counters.lock().expect("counters mutex poisoned");
         let lag = s.latest_completed_audio_offset_seconds.map(|chunk_end| {
@@ -4233,6 +4281,7 @@ async fn live_transcription_loop(
             s.live_drain_backlog_seconds,
             lag,
             s.total_wall_ms,
+            s.speech_outcome(silero.missed_audio(), silero.heard_possible_speech()),
         )
     };
 
@@ -4248,6 +4297,7 @@ async fn live_transcription_loop(
                 lag_seconds: final_lag,
                 live_drain_backlog_chunks: final_backlog_chunks,
                 live_drain_backlog_seconds: final_backlog_seconds,
+                speech_outcome: Some(speech_outcome),
             },
         );
     }
@@ -4447,6 +4497,7 @@ fn emit_fatal_sidecar_error(ctx: &TranscriptionContext, counters: &Arc<StdMutex<
             live_drain_backlog_chunks: backlog_chunks,
             live_drain_backlog_seconds: backlog_seconds,
             source_kind: ctx.config.source_kind,
+            speech_outcome: None,
         },
     );
 }
@@ -5370,6 +5421,7 @@ async fn transcribe_chunk(
                     live_drain_backlog_chunks: 0,
                     live_drain_backlog_seconds: 0.0,
                     source_kind: ctx.config.source_kind,
+                    speech_outcome: None,
                 },
             );
             TranscribeOutcome::SidecarDead
@@ -5397,11 +5449,34 @@ async fn transcribe_chunk(
                 "live-transcription-warning",
                 LiveTranscriptionWarningEvent {
                     message: "A stretch of audio couldn't be transcribed".into(),
+                    source_kind: ctx.config.source_kind,
+                    session_id: ctx.config.session_id.clone(),
                 },
             );
             TranscribeOutcome::Skipped
         }
     }
+}
+
+/// Runs one chunk's transcription, counting the chunk as unfinished until it
+/// succeeds. Dropping the future, as a timeout does, leaves it counted.
+async fn count_until_transcribed(
+    counters: &StdMutex<SessionCounters>,
+    transcription: impl std::future::Future<Output = TranscribeOutcome>,
+) -> TranscribeOutcome {
+    {
+        let mut s = counters.lock().expect("counters mutex poisoned");
+        s.sent_chunks += 1;
+        s.unfinished_chunks += 1;
+    }
+    let outcome = transcription.await;
+    if matches!(outcome, TranscribeOutcome::Success(_)) {
+        counters
+            .lock()
+            .expect("counters mutex poisoned")
+            .unfinished_chunks -= 1;
+    }
+    outcome
 }
 
 /// Transcribe a chunk, emit segment/status events, and return the outcome.
@@ -5417,7 +5492,11 @@ async fn transcribe_and_emit_chunk(
     accumulated_text: &mut String,
     counters: &Arc<StdMutex<SessionCounters>>,
 ) -> TranscribeOutcome {
-    let outcome = transcribe_chunk(ctx, input, chunk_index, accumulated_text).await;
+    let outcome = count_until_transcribed(
+        counters,
+        transcribe_chunk(ctx, input, chunk_index, accumulated_text),
+    )
+    .await;
 
     if let TranscribeOutcome::Success(ref result) = outcome {
         // Short critical section — no await held.
@@ -5468,6 +5547,7 @@ async fn transcribe_and_emit_chunk(
                 lag_seconds,
                 live_drain_backlog_chunks: backlog_chunks,
                 live_drain_backlog_seconds: backlog_seconds,
+                speech_outcome: None,
             },
         );
     }
@@ -5885,14 +5965,7 @@ pub async fn start_live_transcription(
         dictation_start_pos,
     };
 
-    let counters = Arc::new(StdMutex::new(SessionCounters {
-        total_chunks: 0,
-        total_audio_seconds: 0.0,
-        live_drain_backlog_chunks: 0,
-        live_drain_backlog_seconds: 0.0,
-        total_wall_ms: 0,
-        latest_completed_audio_offset_seconds: None,
-    }));
+    let counters = Arc::new(StdMutex::new(SessionCounters::default()));
 
     // Mark the live session as present *before* spawning the loop. The
     // device broker reads this to decide whether a device-change event
@@ -5991,6 +6064,7 @@ pub async fn start_live_transcription(
                             live_drain_backlog_chunks: 0,
                             live_drain_backlog_seconds: 0.0,
                             source_kind: ctx_guard.config.source_kind,
+                            speech_outcome: None,
                         },
                     );
                 }
@@ -6162,6 +6236,7 @@ pub async fn get_live_transcription_status(
                 live_drain_backlog_chunks,
                 live_drain_backlog_seconds,
                 source_kind: runtime.source_kind,
+                speech_outcome: None,
             })
         }
         None => Ok(LiveTranscriptionStatus {
@@ -6175,6 +6250,7 @@ pub async fn get_live_transcription_status(
             live_drain_backlog_chunks: 0,
             live_drain_backlog_seconds: 0.0,
             source_kind: target,
+            speech_outcome: None,
         }),
     }
 }
@@ -7209,14 +7285,7 @@ mod tests {
 
     #[test]
     fn live_drain_backlog_counter_tracks_live_backlog_only() {
-        let counters = Arc::new(StdMutex::new(SessionCounters {
-            total_chunks: 0,
-            total_audio_seconds: 0.0,
-            live_drain_backlog_chunks: 0,
-            live_drain_backlog_seconds: 0.0,
-            total_wall_ms: 0,
-            latest_completed_audio_offset_seconds: None,
-        }));
+        let counters = Arc::new(StdMutex::new(SessionCounters::default()));
 
         assert!(!record_live_drain_backlog(
             &counters,
@@ -7229,6 +7298,95 @@ mod tests {
         let state = counters.lock().expect("counters mutex poisoned");
         assert_eq!(state.live_drain_backlog_chunks, 1);
         assert_eq!(state.live_drain_backlog_seconds, 0.0);
+    }
+
+    /// The outcome of a recording that was all checked for speech.
+    fn outcome(counters: &StdMutex<SessionCounters>, possible_speech: bool) -> SpeechOutcome {
+        counters
+            .lock()
+            .unwrap()
+            .speech_outcome(false, possible_speech)
+    }
+
+    /// The engine returned no error and no words, as it does for some real
+    /// speech.
+    fn transcribed_to_nothing() -> TranscribeOutcome {
+        TranscribeOutcome::Success(ChunkResult {
+            event: LiveSegmentEvent {
+                chunk_index: 0,
+                source: AudioSourceLabel::Mic,
+                segments: Vec::new(),
+                audio_offset_seconds: 0.0,
+                chunk_duration_seconds: 1.0,
+                accumulated_text: String::new(),
+                origin: SegmentOrigin::Live,
+                source_kind: LiveSourceKind::Dictation,
+                session_id: None,
+            },
+            chunk_duration: 1.0,
+            wall_ms: 1,
+        })
+    }
+
+    #[test]
+    fn no_speech_means_none_was_heard_and_nothing_was_sent() {
+        assert_eq!(
+            outcome(&StdMutex::default(), false),
+            SpeechOutcome::NoSpeech
+        );
+    }
+
+    #[tokio::test]
+    async fn a_chunk_transcribed_to_no_text_is_not_no_speech() {
+        let counters = StdMutex::default();
+        count_until_transcribed(&counters, async { transcribed_to_nothing() }).await;
+        assert_eq!(outcome(&counters, false), SpeechOutcome::Heard);
+    }
+
+    /// A sound too faint or too short to send, or one scored just as the recording stopped.
+    #[test]
+    fn speech_heard_but_never_sent_is_not_no_speech() {
+        assert_eq!(outcome(&StdMutex::default(), true), SpeechOutcome::Heard);
+    }
+
+    #[test]
+    fn audio_that_was_not_checked_is_incomplete() {
+        assert_eq!(
+            SessionCounters::default().speech_outcome(true, false),
+            SpeechOutcome::Incomplete
+        );
+    }
+
+    /// `Skipped` covers a failed temp file, an engine error and a cancelled
+    /// chunk.
+    #[tokio::test]
+    async fn a_failed_chunk_is_incomplete_after_later_ones_succeed() {
+        for failure in [TranscribeOutcome::Skipped, TranscribeOutcome::SidecarDead] {
+            let counters = StdMutex::default();
+            count_until_transcribed(&counters, async { failure }).await;
+            count_until_transcribed(&counters, async { transcribed_to_nothing() }).await;
+            assert_eq!(outcome(&counters, true), SpeechOutcome::Incomplete);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_chunk_that_times_out_or_panics_is_incomplete() {
+        let timed_out = StdMutex::default();
+        let never = count_until_transcribed(&timed_out, std::future::pending());
+        assert!(tokio::time::timeout(Duration::from_millis(5), never)
+            .await
+            .is_err());
+        assert_eq!(outcome(&timed_out, true), SpeechOutcome::Incomplete);
+
+        let panicked = Arc::new(StdMutex::default());
+        let task = tokio::spawn({
+            let counters = Arc::clone(&panicked);
+            async move {
+                count_until_transcribed(&counters, async { panic!("engine") }).await;
+            }
+        });
+        assert!(task.await.is_err());
+        assert_eq!(outcome(&panicked, true), SpeechOutcome::Incomplete);
     }
 
     /// Regression: after backfill extraction, the live VAD must start from

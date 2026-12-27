@@ -193,6 +193,7 @@ export const tauriCommandsMock = () => ({
         lag_seconds: null,
         live_drain_backlog_chunks: 0,
         live_drain_backlog_seconds: 0,
+        speech_outcome: null,
       },
     }),
     clipboardPaste: vi.fn().mockResolvedValue({ status: "ok", data: null }),

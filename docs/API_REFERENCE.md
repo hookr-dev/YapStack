@@ -626,7 +626,7 @@ Other contract points on `LiveSegmentEvent`: `session_id` mirrors `LiveTranscrip
 
 `stop_live_transcription` snapshots `AudioManager::buffer_positions()` plus a short tail grace into a `StopRequest` for the targeted slot. After that point, the targeted live loop skips normal VAD polling, idle cursor advancement, stream-health restarts, and unbounded WAV flushing. Final live chunks and the session WAV tail are read only up to that bounded stop position; later samples are ignored for the stopped runtime. The other slot's runtime (e.g. a session running while a dictation stops) is unaffected.
 
-`LiveTranscriptionStatus` includes `lag_seconds`, `live_drain_backlog_chunks`, `live_drain_backlog_seconds`, and `source_kind`. The `source_kind` is load-bearing for the frontend's two-prong filter: status events without it would let a dictation `Stopped` flip the session UI's phase machine. The backlog fields signal that live audio is being preserved and drained because inference fell behind real time. `LiveTranscriptionPressureEvent` also carries `drain_backlog_seconds` per chunk.
+`LiveTranscriptionStatus` includes `lag_seconds`, `live_drain_backlog_chunks`, `live_drain_backlog_seconds`, `source_kind`, and `speech_outcome`. The `source_kind` is load-bearing for the frontend's two-prong filter: status events without it would let a dictation `Stopped` flip the session UI's phase machine. The backlog fields signal that live audio is being preserved and drained because inference fell behind real time. `speech_outcome` is set on `Stopped` only. `no_speech`: the speech detector checked all of the audio, no frame scored 0.1 or more, and nothing was sent to the engine. `heard`: a frame scored 0.1 or more or a chunk was sent, and nothing failed. That cutoff is lower than the 0.5 that starts a chunk, so faint speech is kept even when it isn't transcribed; the engine can still have returned no text for real words. `incomplete`: some audio couldn't be checked, or a chunk failed, timed out or was cancelled. Treat `null` as `incomplete`. `LiveTranscriptionPressureEvent` also carries `drain_backlog_seconds` per chunk.
 
 Emits `"backfill-complete"` event (empty payload) when backfill processing finishes for a `Session` runtime. Suppressed for `Dictation` runtimes — dictation has `backfill_seconds == 0` so the event is meaningless, and emitting would clobber session backfill UI state when both runtimes are concurrent.
 
@@ -636,7 +636,7 @@ Emits `"session-wav-error"` event with `SessionWavErrorEvent { session_id, messa
 
 Emits `"stream-health"` events with `StreamHealthEvent { source: AudioSourceLabel, status: String, message: String }` when a stream error or stall is detected and restart is attempted. Status values: `"restarted"`, `"restart_failed"`, `"restart_abandoned"`.
 
-Emits `"live-transcription-warning"` event with `{ message }` when the sidecar is auto-restarted mid-session after a transcription failure (transient); the loop continues.
+Emits `"live-transcription-warning"` event with `{ message, source_kind, session_id }` when the sidecar is auto-restarted mid-session after a transcription failure (transient); the loop continues.
 
 **`LiveTranscriptionConfig`** field-level shape is the source-of-truth on the Rust struct. Notable fields the frontend touches:
 - `source_kind: LiveSourceKind` (default `Session`) — routing identity; the dictation hook passes `Dictation` explicitly. Drives every downstream filter.
