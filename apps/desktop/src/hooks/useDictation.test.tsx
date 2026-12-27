@@ -32,7 +32,7 @@ vi.mock("@aptabase/tauri", () => ({
   trackEvent: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock("sonner", () => ({
-  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
+  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() },
 }));
 const platform = vi.hoisted(() => ({ isMac: false }));
 vi.mock("@/lib/utils", async (importOriginal) => ({
@@ -135,6 +135,7 @@ async function speakAndStop(slotId: string) {
     source_kind: "dictation",
     session_id: sessionId,
     phase: "Stopped",
+    transcription_complete: true,
   });
 }
 
@@ -542,6 +543,7 @@ async function dictateAnywhere(slotId: string) {
     source_kind: "dictation",
     session_id: sessionId,
     phase: "Stopped",
+    transcription_complete: true,
   });
 }
 
@@ -736,5 +738,130 @@ describe("cancelling a dictation's audio", () => {
       { timeout: 4000 },
     );
     expect(deletions()).toHaveLength(2);
+  });
+});
+
+describe("a dictation that ends with no words", () => {
+  const PATH = "/audio/d.0.wav";
+  const deletions = () => vi.mocked(commands.deleteAudioFiles).mock.calls;
+
+  beforeEach(() => {
+    vi.mocked(commands.polishText).mockImplementation(async (text) =>
+      text.trim() && text !== "Um." ? { kind: "text", text } : { kind: "nonActionable" },
+    );
+    vi.mocked(commands.audioFilesExist).mockResolvedValue([false]);
+  });
+
+  afterEach(() => {
+    vi.mocked(commands.audioFilesExist).mockReset().mockResolvedValue([]);
+  });
+
+  async function stopWith(status: Record<string, unknown>, { text = "", warning = false } = {}) {
+    setSlot("paste", "off");
+    renderHook(() => useDictation());
+    window.dispatchEvent(
+      new CustomEvent("yapstack:dictation-start", { detail: { slotId: "slot-clean" } }),
+    );
+    await waitFor(() => expect(pillShows() === 1 || notchPhases().includes("recording")).toBe(true));
+    const session_id = vi.mocked(commands.startLiveTranscription).mock.calls[0][0].session_id;
+    const from = { source_kind: "dictation", session_id };
+    if (text) backendEmit(EVENTS.LIVE_TRANSCRIPTION_SEGMENT, { ...from, segments: [{ text }] });
+    window.dispatchEvent(new CustomEvent("yapstack:dictation-stop"));
+    await waitFor(() => expect(commands.stopLiveTranscription).toHaveBeenCalled());
+    if (warning) backendEmit(EVENTS.LIVE_TRANSCRIPTION_WARNING, { ...from, message: "2.0s missed" });
+    backendEmit(EVENTS.SESSION_PART_READY, { session_id, file_path: PATH, duration_seconds: 2 });
+    backendEmit(EVENTS.LIVE_TRANSCRIPTION_STATUS, { ...from, ...status });
+    return session_id;
+  }
+
+  const notchPhases = () =>
+    vi
+      .mocked(emitTo)
+      .mock.calls.filter(([, name]) => name === EVENTS.AMBIENT_DICTATION)
+      .map(([, , payload]) => (payload as { state: string }).state);
+
+  it("deletes the audio when all of it was transcribed", async () => {
+    const id = await stopWith({ phase: "Stopped", transcription_complete: true });
+    await waitFor(() => expect(bubbleStates()).toContain("no-speech"));
+    await waitFor(() => expect(deletions()).toEqual([[[{ owner_id: id, path: PATH }]]]));
+    expect(bubbleStates()).not.toContain("error");
+  });
+
+  it.each([
+    ["a part wasn't transcribed", { phase: "Stopped", transcription_complete: false }],
+    ["the status doesn't say", { phase: "Stopped", transcription_complete: null }],
+    ["the value is missing", { phase: "Stopped" }],
+    ["recognition stopped", { phase: "Error", transcription_complete: null }],
+  ])("keeps the audio and says it failed when %s", async (_, status) => {
+    await stopWith(status);
+    await waitFor(() => expect(bubbleStates()).toContain("error"));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(bubbleStates()).not.toContain("no-speech");
+    expect(deletions()).toEqual([]);
+    expect(insertDictationHistoryMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps the audio when there were words, even if only a hesitation", async () => {
+    await stopWith({ phase: "Stopped", transcription_complete: true }, { text: "Um." });
+    await waitFor(() => expect(bubbleStates()).toContain("no-speech"));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(deletions()).toEqual([]);
+  });
+
+  it("says it failed in the notch too", async () => {
+    platform.isMac = true;
+    vi.mocked(commands.activeAmbientDisplay).mockResolvedValue({
+      status: "ok",
+      data: { kind: "notch" },
+    } as never);
+    await stopWith({ phase: "Stopped", transcription_complete: false });
+    await waitFor(() => expect(flashes()).toHaveLength(1));
+    expect(flashes()[0]).toMatchObject({ kind: "dictation-issue", issue: "error" });
+    expect(deletions()).toEqual([]);
+  });
+
+  it("says a failure once, with no warning beside it", async () => {
+    await stopWith({ phase: "Stopped", transcription_complete: false }, { warning: true });
+    await waitFor(() => expect(bubbleStates()).toContain("error"));
+    expect(toast.warning).not.toHaveBeenCalled();
+  });
+
+  it("warns that a part is missing when the rest was delivered", async () => {
+    await stopWith(
+      { phase: "Stopped", transcription_complete: false },
+      { text: "send the report", warning: true },
+    );
+    await waitFor(() => expect(insertDictationHistoryMock).toHaveBeenCalled());
+    expect(toast.warning).toHaveBeenCalledTimes(1);
+    expect(toast.warning).toHaveBeenCalledWith("2.0s missed", { id: "transcription-warning" });
+    expect(deletions()).toEqual([]);
+  });
+});
+
+describe("a cancelled dictation whose audio is finished late", () => {
+  it("deletes it when it arrives, once", async () => {
+    vi.mocked(commands.audioFilesExist).mockResolvedValue([false]);
+    const unlisten = vi.fn();
+    vi.mocked(listen).mockResolvedValue(unlisten);
+    renderHook(() => useDictation());
+    window.dispatchEvent(
+      new CustomEvent("yapstack:dictation-start", { detail: { slotId: "slot-clean" } }),
+    );
+    await waitFor(() => expect(bubbleStates()).toContain("recording"));
+    const session_id = vi.mocked(commands.startLiveTranscription).mock.calls[0][0].session_id;
+    window.dispatchEvent(new CustomEvent("yapstack:dictation-cancel"));
+    await waitFor(() => expect(commands.hideOverlayPanel).toHaveBeenCalled(), { timeout: 4000 });
+    expect(commands.deleteAudioFiles).not.toHaveBeenCalled();
+    // The segment and status listeners are gone; the audio one stays.
+    expect(unlisten).toHaveBeenCalledTimes(3);
+
+    const part = { session_id, file_path: "/audio/late.wav", duration_seconds: 2 };
+    backendEmit(EVENTS.SESSION_PART_READY, { ...part, session_id: "another" });
+    expect(commands.deleteAudioFiles).not.toHaveBeenCalled();
+    backendEmit(EVENTS.SESSION_PART_READY, part);
+    expect(commands.deleteAudioFiles).toHaveBeenCalledWith([
+      { owner_id: session_id, path: "/audio/late.wav" },
+    ]);
+    expect(unlisten).toHaveBeenCalledTimes(4);
   });
 });

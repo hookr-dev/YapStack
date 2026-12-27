@@ -40,10 +40,11 @@ type DictationState = "idle" | "recording" | "transcribing" | "processing" | "ca
 const CANCEL_DISPLAY_MS = 450;
 const FAILURE_DISPLAY_MS = 4000;
 // How long to wait after stopLiveTranscription for the part to be finalized
-// (session-part-ready) so we can delete it on cancel. Past this we give up.
+// (session-part-ready) so we can delete it on cancel. A part that comes later
+// is deleted when it comes.
 const CANCEL_WAV_GRACE_MS = 1500;
-/** Wait before trying again to delete a cancelled dictation's audio. */
-const CANCEL_DELETE_RETRY_MS = 2000;
+/** Wait before trying again to delete audio that nothing will use. */
+const DELETE_RETRY_MS = 2000;
 
 const BUBBLE_WIDTH = 360;
 const BUBBLE_HEIGHT = 104;
@@ -227,12 +228,13 @@ function openAISettings() {
   void focusMainWindow();
 }
 
-/** Deletes the audio of a cancelled dictation, trying once more if the file is
- *  still there, as when another program has just opened it. It has no history
- *  entry, so the log is the only place left that names it. */
-async function deleteCancelledAudio(id: string, path: string): Promise<void> {
+/** Deletes the audio of a dictation that was cancelled or caught no speech,
+ *  trying once more if the file is still there, as when another program has
+ *  just opened it. It has no history entry, so the log is the only place left
+ *  that names it. */
+async function deleteUnusedAudio(id: string, path: string): Promise<void> {
   let reason: unknown;
-  for (const wait of [0, CANCEL_DELETE_RETRY_MS]) {
+  for (const wait of [0, DELETE_RETRY_MS]) {
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     try {
       const result = await commands.deleteAudioFiles([{ owner_id: id, path }]);
@@ -243,7 +245,7 @@ async function deleteCancelledAudio(id: string, path: string): Promise<void> {
       reason = e;
     }
   }
-  console.warn("A cancelled dictation's audio was not deleted:", path, ...(reason ? [reason] : []));
+  console.warn("A dictation's unused audio was not deleted:", path, ...(reason ? [reason] : []));
 }
 
 /** Manages hold-to-talk dictation lifecycle: start, capture, transcribe, AI, output. Mounted in App.tsx. */
@@ -257,7 +259,13 @@ export function useDictation() {
   const unlistenSegmentRef = useRef<(() => void) | null>(null);
   const unlistenStatusRef = useRef<(() => void) | null>(null);
   const unlistenWavRef = useRef<(() => void) | null>(null);
-  const stoppedDeferredRef = useRef<{ promise: Promise<void>; resolve: () => void } | null>(null);
+  const unlistenWarningRef = useRef<(() => void) | null>(null);
+  // Resolves with whether every part of the audio was transcribed.
+  const stoppedDeferredRef = useRef<{ promise: Promise<boolean>; resolve: (complete: boolean) => void } | null>(null);
+  const missedAudioRef = useRef<string | null>(null);
+  // Cancelled dictations whose audio isn't finished yet, with the listener
+  // that waits for each.
+  const lateAudioRef = useRef(new Map<string, () => void>());
   const wavInfoRef = useRef<{ path: string; duration: number } | null>(null);
   const energyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const outcomeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -324,6 +332,8 @@ export function useDictation() {
       unlistenStatusRef.current = null;
       unlistenWavRef.current?.();
       unlistenWavRef.current = null;
+      unlistenWarningRef.current?.();
+      unlistenWarningRef.current = null;
       stoppedDeferredRef.current = null;
       if (energyTimerRef.current) {
         clearTimeout(energyTimerRef.current);
@@ -445,18 +455,32 @@ export function useDictation() {
       const wavUnlisten = await listenEvent(
         EVENTS.SESSION_PART_READY,
         (payload) => {
-          if (payload.session_id === currentDictId) {
-            wavInfoRef.current = {
-              path: payload.file_path,
-              duration: payload.duration_seconds,
-            };
+          if (payload.session_id !== currentDictId) return;
+          const stopWaiting = lateAudioRef.current.get(currentDictId);
+          if (stopWaiting) {
+            lateAudioRef.current.delete(currentDictId);
+            stopWaiting();
+            void deleteUnusedAudio(currentDictId, payload.file_path);
+            return;
           }
+          wavInfoRef.current = {
+            path: payload.file_path,
+            duration: payload.duration_seconds,
+          };
         },
       );
       unlistenWavRef.current = wavUnlisten;
 
-      let resolveStop!: () => void;
-      const stoppedPromise = new Promise<void>((r) => { resolveStop = r; });
+      missedAudioRef.current = null;
+      unlistenWarningRef.current = await listenEvent(
+        EVENTS.LIVE_TRANSCRIPTION_WARNING,
+        (payload) => {
+          if (payload.session_id === currentDictId) missedAudioRef.current = payload.message;
+        },
+      );
+
+      let resolveStop!: (complete: boolean) => void;
+      const stoppedPromise = new Promise<boolean>((r) => { resolveStop = r; });
       stoppedDeferredRef.current = { promise: stoppedPromise, resolve: resolveStop };
 
       const statusUnlisten = await listenEvent(
@@ -468,7 +492,9 @@ export function useDictation() {
           if (payload.source_kind !== "dictation") return;
           if (payload.session_id !== currentDictId) return;
           if (payload.phase === "Stopped" || payload.phase === "Error") {
-            stoppedDeferredRef.current?.resolve();
+            stoppedDeferredRef.current?.resolve(
+              payload.phase === "Stopped" && payload.transcription_complete === true,
+            );
           }
         },
       );
@@ -590,9 +616,10 @@ export function useDictation() {
         if (phase() === "cancelling") return;
 
         // Wait for "Stopped" event (final chunks will have been emitted)
+        let transcriptionComplete = false;
         if (stoppedDeferredRef.current) {
-          const timeout = new Promise<void>((resolve) => setTimeout(resolve, 5000));
-          await Promise.race([stoppedDeferredRef.current.promise, timeout]);
+          const timeout = new Promise<boolean>((resolve) => setTimeout(resolve, 5000, false));
+          transcriptionComplete = await Promise.race([stoppedDeferredRef.current.promise, timeout]);
         }
         if (phase() === "cancelling") return;
 
@@ -602,7 +629,12 @@ export function useDictation() {
 
         if (polished.kind === "nonActionable") {
           stateRef.current = "done";
-          bubble("no-speech", slot);
+          // No words means no speech only when all of the audio was
+          // transcribed. Otherwise it failed, and the audio is kept.
+          bubble(transcriptionComplete ? "no-speech" : "error", slot);
+          if (transcriptionComplete && !inputText && wavInfoRef.current) {
+            void deleteUnusedAudio(dictationIdRef.current, wavInfoRef.current.path);
+          }
           holdOutcome(await failureHold());
           return;
         }
@@ -723,6 +755,9 @@ export function useDictation() {
         } else {
           await announceDelivery(await surfaceRef.current, resultState, aiFailureReason);
         }
+        if (missedAudioRef.current) {
+          toast.warning(missedAudioRef.current, { id: "transcription-warning" });
+        }
 
         trackDictationCompleted({
           slot_id: slotIdRef.current,
@@ -835,7 +870,7 @@ export function useDictation() {
 
       abortRef.current?.abort();
       // Unblock handleStop's wait on the Stopped/Error status event.
-      stoppedDeferredRef.current?.resolve();
+      stoppedDeferredRef.current?.resolve(false);
 
       const slot = useAppStore
         .getState()
@@ -863,7 +898,11 @@ export function useDictation() {
 
       if (wavInfoRef.current) {
         // Not awaited: a second try mustn't hold up the next dictation.
-        void deleteCancelledAudio(dictationIdRef.current, wavInfoRef.current.path);
+        void deleteUnusedAudio(dictationIdRef.current, wavInfoRef.current.path);
+      } else if (unlistenWavRef.current) {
+        // Leave the listener on: it deletes the part when it comes.
+        lateAudioRef.current.set(dictationIdRef.current, unlistenWavRef.current);
+        unlistenWavRef.current = null;
       }
 
       cleanupListeners();
@@ -896,6 +935,7 @@ export function useDictation() {
       await emitNotchPhase("idle");
     }
 
+    const lateAudio = lateAudioRef.current;
     const unlistenOpenAISettings = listenEvent(EVENTS.DICTATION_OPEN_AI_SETTINGS, openAISettings);
     const unlistenScreens = listenEvent(EVENTS.SCREENS_CHANGED, handleScreensChanged);
     window.addEventListener("yapstack:dictation-start", handleStart);
@@ -916,6 +956,8 @@ export function useDictation() {
         unregisterCancelHotkey();
       }
       cleanupListeners();
+      for (const stopWaiting of lateAudio.values()) stopWaiting();
+      lateAudio.clear();
     };
   }, []);
 }

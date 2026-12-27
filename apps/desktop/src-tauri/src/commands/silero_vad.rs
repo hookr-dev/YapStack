@@ -38,6 +38,7 @@ const TARGET_SAMPLE_RATE_HZ: u32 = 16_000;
 /// callers must hold a mutable reference across a single call).
 pub(super) struct SileroVad {
     session: Session,
+    failed: bool,
 }
 
 impl SileroVad {
@@ -46,7 +47,21 @@ impl SileroVad {
     pub(super) fn new() -> Result<Self, silero::Error> {
         let options = SessionOptions::default();
         let session = Session::bundled_with_options(options)?;
-        Ok(Self { session })
+        Ok(Self {
+            session,
+            failed: false,
+        })
+    }
+
+    /// Whether `score_stream` ever failed, leaving audio unscored.
+    pub(super) fn failed(&self) -> bool {
+        self.failed
+    }
+
+    /// A read shorter than a frame resamples to nothing, which is an error to
+    /// the resampler but loses no speech.
+    fn note_failure(&mut self, audio_secs: f32) {
+        self.failed |= audio_secs >= FRAME_DURATION_SECS;
     }
 
     /// Feed new audio samples (at `source_sample_rate`) into `stream`'s
@@ -74,6 +89,7 @@ impl SileroVad {
             Ok(r) => r,
             Err(e) => {
                 warn!("silero resample failed: {e}");
+                self.note_failure(samples.len() as f32 / source_sample_rate as f32);
                 return Vec::new();
             }
         };
@@ -88,6 +104,7 @@ impl SileroVad {
             // Don't crash the live loop on a transient inference error —
             // the next poll tick will retry with fresh audio.
             warn!("silero inference failed: {e}");
+            self.note_failure(resampled.len() as f32 / TARGET_SAMPLE_RATE_HZ as f32);
             return Vec::new();
         }
         probs
@@ -246,6 +263,18 @@ mod tests {
     use super::*;
 
     const FRAME_MS: f32 = FRAME_DURATION_SECS * 1000.0;
+
+    #[test]
+    fn a_failed_score_is_remembered() {
+        let mut vad = SileroVad::new().unwrap();
+        let mut stream = StreamState::new(SampleRate::Rate16k);
+        vad.score_stream(&mut stream, &[0.0; 4800], 48_000);
+        vad.score_stream(&mut stream, &[0.0; 16], 48_000);
+        assert!(!vad.failed());
+        vad.note_failure(0.1);
+        vad.score_stream(&mut stream, &[0.0; 4800], 48_000);
+        assert!(vad.failed());
+    }
 
     /// 12 s of steady speech with one quiet frame at ~9.2 s: the lowest
     /// frame in the 2 s before a 10 s cap is the dip.

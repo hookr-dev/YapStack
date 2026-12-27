@@ -1700,7 +1700,14 @@ live_drain_backlog_seconds: number;
  * in the frontend filter by this so a dictation runtime's `Stopped`
  * or `Error` does not flow into the session UI's phase machine.
  */
-source_kind: LiveSourceKind }
+source_kind: LiveSourceKind;
+/**
+ * Set on `Stopped` only: whether every chunk of audio was checked for
+ * speech and transcribed. `false` after a timeout, a cancellation, a
+ * file error or an engine error, so "no text" then doesn't mean "no
+ * speech". `None` means not known.
+ */
+transcription_complete: boolean | null }
 /**
  * One log line visible to the frontend. `ts_ms` is unix-epoch milliseconds.
  */

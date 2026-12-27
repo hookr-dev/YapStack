@@ -6,6 +6,7 @@ import type {
   CaptureStatusDto,
   BufferStatusDto,
   EngineKindDto,
+  LiveSourceKind,
   LiveTranscriptionStatus,
   PresenceActionKind,
   ShellPresence,
@@ -40,6 +41,8 @@ export type SessionWavWarningEvent = {
 
 export type LiveTranscriptionWarningEvent = {
   message: string;
+  source_kind: LiveSourceKind;
+  session_id: string | null;
 };
 
 export type StreamHealthEvent = {
