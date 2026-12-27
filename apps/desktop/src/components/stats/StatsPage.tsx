@@ -216,6 +216,16 @@ function Sessions({ stats, period }: { stats: PersonalStats; period: StatsPeriod
   const setListFilter = useAppStore((s) => s.setListFilter);
   const setSessionStatsFor = useAppStore((s) => s.setSessionStatsFor);
   const shares = useCallStats();
+  const open = async (id: string) => {
+    // A session without a share opens as it does anywhere else.
+    if (shares.stats?.calls.some((c) => c.id === id)) setSessionStatsFor(id);
+    await openSession(id);
+    // Only once it has opened: while this page shows, the focus would move now.
+    const now = useAppStore.getState();
+    if (now.currentView === "note-detail" && now.selectedSessionId === id) {
+      setListFilter({ ...listFilter, focus: id });
+    }
+  };
   if (period.recordings === 0) {
     return (
       <SettingsSection title="Sessions">
@@ -259,11 +269,8 @@ function Sessions({ stats, period }: { stats: PersonalStats; period: StatsPeriod
           <li key={r.id}>
             <button
               type="button"
-              onClick={() => {
-                // A session without a share opens as it does anywhere else.
-                if (calls.has(r.id)) setSessionStatsFor(r.id);
-                void openSession(r.id);
-              }}
+              data-focus={r.id}
+              onClick={() => void open(r.id)}
               className="flex min-h-10 w-full items-center gap-4 px-4 py-2 text-left outline-none transition-colors hover:bg-accent/50 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset"
             >
               <span className="min-w-0 flex-1 truncate">{r.title || "Untitled"}</span>
@@ -320,7 +327,7 @@ function UsualShare({ stats, error, reload }: ReturnType<typeof useCallStats>) {
           ? "How much of the talking was you"
           : stats.usual
             ? `How much of the talking was you, across ${stats.usualCalls} recent calls`
-            : `${stats.usualCalls} of the 10 calls it needs. Calls count if they're from the last 90 days, 10 minutes or longer, with both sides talking and no copied lines.`
+            : `${stats.usualCalls} of the 10 calls it needs. Calls from the last 90 days count if they last 10 minutes or more, with 5 minutes of talking between the two sides and no copied lines.`
       }
       control={
         stats?.usual ? (

@@ -25,6 +25,7 @@ vi.mock("sonner", () => ({
   toast: { info: vi.fn(), error: vi.fn(), warning: vi.fn(), success: vi.fn() },
 }));
 
+import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { useAppStore } from "@/stores/appStore";
 import { commands } from "@/lib/tauri";
 import { invoke } from "@tauri-apps/api/core";
@@ -1196,6 +1197,62 @@ describe("the session stats panel", () => {
     const hidden = (el: Element) => el.closest(".hidden");
     expect(hidden(document.querySelector(".ProseMirror")!)).toBeTruthy();
     expect(hidden(screen.getByRole("button", { name: "Set up AI" }))).toBeNull();
+  });
+
+  describe("Esc", () => {
+    const Shortcuts = () => (useKeyboardShortcuts(), null);
+    const view = () => useAppStore.getState().currentView;
+    const setUp = async () => {
+      open();
+      render(<Shortcuts />);
+      await waitFor(() => expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"));
+      act(() => useAppStore.setState({ currentView: "note-detail", sessionStatsFor: "s-remote" }));
+    };
+
+    it("closes the panel and returns to its button, then goes back", async () => {
+      await setUp();
+      act(() => screen.getByRole("button", { name: "Close session stats" }).focus());
+      await userEvent.keyboard("{Escape}");
+      expect(panel()).toBeNull();
+      expect(view()).toBe("note-detail");
+      expect(document.activeElement).toBe(button());
+      await userEvent.keyboard("{Escape}");
+      expect(view()).toBe("note-list");
+    });
+
+    it("closes an open menu before the panel", async () => {
+      await setUp();
+      act(() => screen.getByRole("button", { name: "Session actions" }).focus());
+      await userEvent.keyboard("{Enter}");
+      await screen.findByRole("menu");
+      await userEvent.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      expect(panel()).toBeTruthy();
+      await userEvent.keyboard("{Escape}");
+      expect(panel()).toBeNull();
+      expect(view()).toBe("note-detail");
+    });
+
+    it("closes an open dialog before the panel", async () => {
+      await setUp();
+      act(() => button().focus());
+      act(() => void window.dispatchEvent(new CustomEvent("yapstack:confirm-delete-session")));
+      await screen.findByRole("alertdialog");
+      await userEvent.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+      expect(panel()).toBeTruthy();
+    });
+
+    it("is left to the text field that has the keyboard", async () => {
+      await setUp();
+      const field = document.createElement("input");
+      document.body.append(field);
+      field.focus();
+      await userEvent.keyboard("{Escape}");
+      field.remove();
+      expect(panel()).toBeTruthy();
+      expect(view()).toBe("note-detail");
+    });
   });
 
   it("is open when the session was opened from Calls, and not for the next one", () => {

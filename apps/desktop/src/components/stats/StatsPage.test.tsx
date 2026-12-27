@@ -288,7 +288,7 @@ describe("shares on the Stats page", () => {
     const section = await sessions();
     await section.findByText("Not yet");
     section.getByText(
-      "6 of the 10 calls it needs. Calls count if they're from the last 90 days, 10 minutes or longer, with both sides talking and no copied lines.",
+      "6 of the 10 calls it needs. Calls from the last 90 days count if they last 10 minutes or more, with 5 minutes of talking between the two sides and no copied lines.",
     );
   });
 
@@ -331,6 +331,33 @@ describe("where the keyboard lands on the Stats page", () => {
     await waitFor(() =>
       expect(document.activeElement).toBe(screen.getByRole("button", { name: /December 21/ })),
     );
+    expect(filter()).toEqual({ type: "stats" });
+  });
+
+  it("returns to the session that was opened, once, with the page as it was", async () => {
+    openSession.mockImplementation(async (id: string) => {
+      useAppStore.setState({ currentView: "note-detail", selectedSessionId: id });
+    });
+    useAppStore.setState({ currentView: "note-list" });
+    // As in the app's layout, which shows one view at a time.
+    const Layout = () => useAppStore((s) => s.currentView) === "note-list" && <StatsPage />;
+    render(<Layout />, { wrapper: TooltipProvider });
+    await userEvent.click(await screen.findByRole("button", { name: "Show all 6" }));
+    act(() => screen.getByRole("button", { name: /Recording 6/ }).focus());
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Recording 6/ })).toBeNull());
+    act(() => useAppStore.getState().navigateTo("note-list"));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: /Recording 6/ })),
+    );
+    expect(filter()).toEqual({ type: "stats", allRecordings: true });
+  });
+
+  it("stays put when the session didn't open", async () => {
+    openSession.mockResolvedValue(undefined);
+    useAppStore.setState({ currentView: "note-list", selectedSessionId: null });
+    render(<StatsPage />, { wrapper: TooltipProvider });
+    await userEvent.click(await screen.findByRole("button", { name: /Recording 3/ }));
     expect(filter()).toEqual({ type: "stats" });
   });
 

@@ -851,11 +851,22 @@ export function NoteDetailView() {
   }, [audioMissing]);
 
   // The × leaves with the panel, so the keyboard goes to the button that opens it.
-  const closeStats = () => {
+  const closeStats = useCallback(() => {
     const opener = document.querySelector<HTMLElement>(`[aria-controls="${statsPanelId}"]`);
     setSessionStatsFor(null);
     opener?.focus();
-  };
+  }, [statsPanelId, setSessionStatsFor]);
+
+  // Going back by keyboard closes the panel first.
+  useEffect(() => {
+    if (!statsOpen) return;
+    const handler = (e: Event) => {
+      e.preventDefault();
+      closeStats();
+    };
+    window.addEventListener("yapstack:go-back", handler);
+    return () => window.removeEventListener("yapstack:go-back", handler);
+  }, [statsOpen, closeStats]);
 
   if (!session) {
     return (

@@ -13,6 +13,12 @@ function isInputFocused(): boolean {
   return false;
 }
 
+/** An open menu, popover, dialog, select or command palette. A tooltip isn't
+ *  one: it opens by itself, so it doesn't hold up Escape. */
+const OPEN_LAYER = ["menu", "dialog", "alertdialog", "listbox"]
+  .map((role) => `[role="${role}"][data-state="open"]`)
+  .join(",");
+
 /**
  * Build a reverse map from binding string → shortcut ID.
  * Only includes in-app (non-global, non-displayOnly) shortcuts.
@@ -37,6 +43,10 @@ export function useKeyboardShortcuts() {
     function handler(e: KeyboardEvent) {
       // Skip when shortcut capture is active (rebinding in settings)
       if (shortcutCaptureActive.current) return;
+
+      // Escape belongs to the topmost open layer, which closes itself. This
+      // listener runs first, so it has to stand aside.
+      if (e.key === "Escape" && document.querySelector(OPEN_LAYER)) return;
 
       const binding = eventToBinding(e);
       if (!binding) return;
@@ -72,6 +82,11 @@ export function useKeyboardShortcuts() {
           break;
 
         case "go-back":
+          // A panel open in the page closes first, and says so by cancelling this.
+          if (!window.dispatchEvent(new CustomEvent("yapstack:go-back", { cancelable: true }))) {
+            consume();
+            break;
+          }
           // Only go back from detail or settings
           if (s.currentView === "note-detail" || s.currentView === "settings") {
             consume();

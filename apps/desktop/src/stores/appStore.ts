@@ -504,7 +504,7 @@ export interface ListFilter {
   period?: StatsPeriodKey;
   allRecordings?: boolean;
   /** Where the keyboard starts on the Stats page: at the usual share,
-   *  or at a day of its grid by date. Cleared once it is there. */
+   *  at a day of its grid by date, or at a session by id. Cleared once it is there. */
   focus?: string;
 }
 
