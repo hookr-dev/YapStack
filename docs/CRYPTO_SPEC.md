@@ -418,9 +418,11 @@ after computing `verifier` — it is never persisted.
 >
 > What it costs: a copy of a spent token stays usable while the device is idle, as a copy of
 > the current one already is, where before showing it ended the sign-in. The device's next
-> renewal ends that. One use that is never followed by a renewal isn't noticed, and gives at
-> most 15 minutes' access to the relay as that device, without the vault key, so the content
-> stays encrypted. Only one lost reply in a row is forgiven. SYNC_SPEC §5.8 has the details.
+> renewal ends that. One use that is never followed by a renewal isn't noticed. It gives
+> access to the relay as that device until the access token runs out, about 15 minutes, and an
+> audio link or change stream opened in that time can outlast it. It never gives the vault
+> key, so the content stays encrypted. Two renewals in a row can't both lose their replies.
+> SYNC_SPEC §5.8 has the details.
 
 ### 3.3 OPAQUE — documented upgrade path (NOT v1)
 
@@ -1634,7 +1636,8 @@ that is signed out, exactly as before.
 - Renewal replaces the refresh token, so N saves the new tokens into the staged record and
   marks it confirmed in the same write. That is the point of no return. Saving the tokens
   first matters: if N stopped after renewing with only the old refresh token saved, the
-  relay would answer that token only once more (A12), or refuse it and end the sign-in. Under
+  relay would answer that token only until its successor is renewed (A12), or refuse it and
+  end the sign-in. Under
   the lock it checks the anchor (above), copies the identity and moves the anchor forward.
   **Publishing the session is the last step,** in the same locked step as deleting the record.
 - **At start, a confirmed record** is handled by what is signed in:

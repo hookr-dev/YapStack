@@ -565,10 +565,17 @@ What this costs:
   already is. Before, showing it ended the sign-in. The device's next renewal ends that: from
   then on, showing the copy, or renewing with what it returned, ends the sign-in.
 - One use that is never followed by a renewal isn't noticed. It gives that device's access to
-  the relay for at most 15 minutes from the renewal, and the content is still encrypted.
+  the relay until the access token runs out: 15 minutes from the renewal, plus the 60 seconds
+  allowed for clock differences. Two things last longer, as with any access token. An audio
+  link issued before then works for its own 15 minutes. A change stream (`/sync/stream`)
+  opened before then stays open, even after a sign-out, until the device is removed or the
+  connection ends; it carries change numbers and their timing, not content. All content is
+  still encrypted.
 - If the copy was of the current token and was renewed first, the device's next renewal is
-  answered like a retry, so the sign-in ends one renewal later than before.
-- Only one lost reply in a row is forgiven. After a second one the device signs in again.
+  answered like a retry, so the sign-in ends one renewal later than before, or not at all if
+  the copy is never renewed again.
+- Two renewals in a row can't both lose their replies. The retry itself may, any number of
+  times, but if the reply to the renewal after it is lost too, the device signs in again.
 
 Apps up to alpha.15 don't renew the second time by themselves. If the original access token
 has run out, one that was running takes it for the end of the sign-in and asks the user to
