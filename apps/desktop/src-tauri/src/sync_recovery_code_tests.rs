@@ -23,6 +23,8 @@ pub(super) enum Put {
     /// Lost before the relay handled it.
     NotHandled,
     Refused(u16, &'static str),
+    /// Not handled, and answered as if the code of this version and device counts.
+    Claims(u64, u128),
 }
 
 pub(super) struct Codes {
@@ -183,6 +185,13 @@ impl Codes {
                     None
                 }
                 Put::NotHandled => None,
+                Put::Claims(version, device) => json(
+                    200,
+                    serde_json::json!({
+                        "version": version, "saved": true, "changed_at": null,
+                        "changed_by": Uuid::from_u128(device),
+                    }),
+                ),
                 Put::Refused(status, code) => json(status, serde_json::json!({ "code": code })),
             });
         }
@@ -268,6 +277,20 @@ async fn notice() -> Option<RecoveryCodeNotice> {
     status().await.unwrap().notice
 }
 
+async fn last_code() -> Option<LastRecoveryCode> {
+    status().await.unwrap().last_code
+}
+
+async fn problem() -> Stop {
+    let status = status().await.unwrap();
+    assert_eq!((status.notice, status.changed_at), (None, None));
+    status.problem.expect("a problem")
+}
+
+fn unknown(why: Stop) -> RecoveryCodeOutcome {
+    RecoveryCodeOutcome::Unknown { why }
+}
+
 // ----- Making one -----
 
 #[tokio::test]
@@ -293,19 +316,16 @@ async fn the_new_code_replaces_the_old_one_only_when_it_is_activated() {
     });
     let after = status().await.unwrap();
     assert!(after.changed_at.is_some() && !after.waiting);
-    assert_eq!(after.notice, None, "said once");
+    assert_eq!((after.notice, after.last_code), (None, None), "said once");
+    assert_eq!(activate().await, RecoveryCodeOutcome::Active, "again");
+    codes(&relay, |c| assert_eq!(c.recovers(&code), Some(KEY)));
 
     // Every code is another one, and one that isn't wanted changes nothing.
     let second = new_code().await;
     assert_ne!(second, code);
     cancel();
-    assert_eq!(
-        activate().await,
-        RecoveryCodeOutcome::NotActive {
-            why: Stop::NoCode,
-            can_retry: false
-        }
-    );
+    // Nothing here says which code works.
+    assert_eq!(activate().await, unknown(Stop::NoCode));
     codes(&relay, |c| assert_eq!(c.recovers(&code), Some(KEY)));
     assert_eq!(notice().await, None);
 }
@@ -395,7 +415,7 @@ async fn a_device_that_may_not_is_told_why() {
 
     let relay = device();
     codes(&relay, |c| c.refuse_reads = Some((403, "forbidden")));
-    assert_eq!(status().await.unwrap_err(), Stop::NotApproved);
+    assert_eq!(problem().await, Stop::NotApproved);
     codes(&relay, |c| c.refuse_reads = Some((429, "rate_limited")));
     assert_eq!(refused(Some(PASSWORD)).await, Stop::TooManyTries);
 
@@ -432,7 +452,7 @@ async fn a_relay_without_the_route_or_out_of_reach_says_so() {
         old: true,
         ..Codes::new()
     });
-    assert_eq!(status().await.unwrap_err(), Stop::RelayNeedsUpdate);
+    assert_eq!(problem().await, Stop::RelayNeedsUpdate);
     assert_eq!(refused(Some(PASSWORD)).await, Stop::RelayNeedsUpdate);
 
     // Put back to an older version between the two steps.
@@ -453,7 +473,7 @@ async fn a_relay_without_the_route_or_out_of_reach_says_so() {
     let url = format!("http://{}", gone.local_addr().unwrap());
     drop(gone);
     trusted_at(&url);
-    assert_eq!(status().await.unwrap_err(), Stop::Unreachable);
+    assert_eq!(problem().await, Stop::Unreachable);
     assert_eq!(refused(Some(PASSWORD)).await, Stop::Unreachable);
 }
 
@@ -482,7 +502,6 @@ async fn without_an_answer_it_says_it_does_not_know() {
     let relay = device();
     let code = new_code().await;
     codes(&relay, |c| c.puts = vec![Put::ReplyLost; 3]);
-    let unknown = |why| RecoveryCodeOutcome::Unknown { why };
     assert_eq!(activate().await, unknown(Stop::Unreachable));
     codes(&relay, |c| c.puts = vec![Put::Refused(429, "rate_limited")]);
     assert_eq!(activate().await, unknown(Stop::TooManyTries));
@@ -515,46 +534,224 @@ async fn without_an_answer_it_says_it_does_not_know() {
     codes(&relay, |c| assert_eq!(c.recovers(&code), None));
 }
 
-/// The app closed before the answer: afterwards it says whether the code it showed counts.
+/// The app closed before the answer: afterwards it says what is proven about the shown code.
 #[tokio::test]
-async fn after_a_restart_it_says_whether_the_shown_code_is_active() {
+async fn after_a_restart_it_says_what_is_proven_about_the_shown_code() {
     let _slot = tests::SESSION_SLOT.lock().await;
     let not_active = |version| Some(RecoveryCodeNotice::LastCodeNotActive { version });
     let active = |version| Some(RecoveryCodeNotice::LastCodeActive { version });
+    let (never_sent, unconfirmed) = (
+        Some(LastRecoveryCode::NeverSent),
+        Some(LastRecoveryCode::Unconfirmed),
+    );
 
-    // Shown, never activated.
+    // Shown, never sent. That is known without the relay too.
     let relay = device();
     new_code().await;
+    assert_eq!((last_code().await, notice().await), (never_sent, None));
     restart();
-    assert_eq!(notice().await, not_active(0));
+    assert_eq!(
+        (last_code().await, notice().await),
+        (never_sent, not_active(0))
+    );
+    codes(&relay, |c| c.refuse_reads = Some((503, "unavailable")));
+    assert_eq!(problem().await, Stop::Unreachable);
+    assert_eq!(last_code().await, never_sent);
+    codes(&relay, |c| c.refuse_reads = None);
     // Another code that is then dropped doesn't take the notice away.
     new_code().await;
     cancel();
     assert_eq!(notice().await, not_active(0));
     dismiss_notice(0).unwrap();
-    assert_eq!(notice().await, None);
+    assert_eq!((last_code().await, notice().await), (None, None));
 
-    // Sent, and it never arrived.
+    // Sent, and nothing arrived. The relay's older version doesn't prove that it never will.
     new_code().await;
     codes(&relay, |c| c.puts = vec![Put::NotHandled; 3]);
-    assert!(matches!(
-        activate().await,
-        RecoveryCodeOutcome::Unknown { .. }
-    ));
+    assert_eq!(activate().await, unknown(Stop::Unreachable));
     restart();
-    assert_eq!(notice().await, not_active(0));
+    assert_eq!((last_code().await, notice().await), (unconfirmed, None));
+    assert_eq!(activate().await, unknown(Stop::NoCode));
+    dismiss_notice(0).unwrap();
+    assert_eq!(last_code().await, unconfirmed, "kept until it is settled");
+    codes(&relay, |c| c.refuse_reads = Some((503, "unavailable")));
+    assert_eq!(problem().await, Stop::Unreachable);
+    assert_eq!(last_code().await, unconfirmed);
+    codes(&relay, |c| c.refuse_reads = None);
 
-    // Accepted, and the answer never arrived. Cancelling doesn't hide that.
+    // Then it arrives after all.
+    codes(&relay, |c| {
+        let late = c.sent[0].clone();
+        c.put(&late);
+    });
+    assert_eq!((last_code().await, notice().await), (None, active(1)));
+    dismiss_notice(1).unwrap();
+    assert_eq!((last_code().await, notice().await), (None, None));
+
+    // Accepted without an answer, and then another device was first with the next one.
+    new_code().await;
+    codes(&relay, |c| c.puts = vec![Put::ReplyLost; 3]);
+    assert_eq!(activate().await, unknown(Stop::Unreachable));
+    codes(&relay, |c| c.replaced_by(1));
+    restart();
+    assert_eq!(notice().await, not_active(3));
+}
+
+/// Two codes were sent under one version. The relay names the version, not the code, so after
+/// a restart nothing says which one counts.
+#[tokio::test]
+async fn with_two_codes_sent_under_one_version_it_names_neither() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let relay = device();
+    for _ in 0..2 {
+        new_code().await;
+        codes(&relay, |c| c.puts = vec![Put::NotHandled; 3]);
+        assert_eq!(activate().await, unknown(Stop::Unreachable));
+        restart();
+    }
+    codes(&relay, |c| {
+        let first = c.sent[0].clone();
+        c.put(&first);
+    });
+    assert_eq!(
+        (last_code().await, notice().await),
+        (Some(LastRecoveryCode::Unconfirmed), None)
+    );
+    // The next one settles it.
+    let code = new_code().await;
+    assert_eq!(activate().await, RecoveryCodeOutcome::Active);
+    codes(&relay, |c| assert_eq!(c.recovers(&code), Some(KEY)));
+    assert_eq!(last_code().await, None);
+}
+
+/// Cancelled while the request is on its way, and its answer is lost: the record of it was there
+/// first.
+#[tokio::test]
+async fn cancelling_while_it_is_sent_keeps_the_record() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let relay = device();
     let code = new_code().await;
     codes(&relay, |c| c.puts = vec![Put::ReplyLost; 3]);
-    assert!(matches!(
-        activate().await,
-        RecoveryCodeOutcome::Unknown { .. }
-    ));
-    cancel();
+    relay.lock().unwrap().hold = Some(("PUT /auth/recovery-code", Duration::from_millis(300)));
+    let cancelled = async {
+        while !relay.lock().unwrap().held {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        cancel();
+    };
+    let (outcome, ()) = tokio::join!(activate(), cancelled);
+    assert_eq!(outcome, unknown(Stop::Unreachable));
     codes(&relay, |c| assert_eq!(c.recovers(&code), Some(KEY)));
-    assert_eq!(notice().await, active(1));
+    assert_eq!(
+        notice().await,
+        Some(RecoveryCodeNotice::LastCodeActive { version: 1 })
+    );
+}
+
+/// Signed out with a sent code unsettled: nothing is claimed, and it is still so afterwards.
+#[tokio::test]
+async fn signing_out_does_not_settle_a_sent_code() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let relay = device();
+    new_code().await;
+    codes(&relay, |c| c.puts = vec![Put::NotHandled; 3]);
+    assert_eq!(activate().await, unknown(Stop::Unreachable));
+    let session = load_session().unwrap().unwrap();
+    clear_session().unwrap();
+    drop_waiting_code();
+    assert_eq!(activate().await, unknown(Stop::SignedOut));
+    store_session(&session).unwrap();
+    assert_eq!(activate().await, unknown(Stop::NoCode));
+    assert_eq!(last_code().await, Some(LastRecoveryCode::Unconfirmed));
+}
+
+/// A 200 counts only as the relay's answer for this version and this device.
+#[tokio::test]
+async fn a_success_that_is_not_about_this_code_proves_nothing() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    for answer in [
+        Put::Claims(0, 1),
+        Put::Claims(2, 1),
+        Put::Claims(1, 2),
+        Put::Refused(200, ""),
+        // An error page from something in between.
+        Put::Refused(502, "bad_gateway"),
+    ] {
+        let relay = device();
+        let code = new_code().await;
+        codes(&relay, |c| c.puts = vec![answer; 3]);
+        assert!(matches!(
+            activate().await,
+            RecoveryCodeOutcome::Unknown { .. }
+        ));
+        assert_eq!(last_code().await, Some(LastRecoveryCode::Unconfirmed));
+        assert_eq!(activate().await, RecoveryCodeOutcome::Active);
+        codes(&relay, |c| assert_eq!(c.recovers(&code), Some(KEY)));
+    }
+}
+
+/// The relay was restored from a backup: an earlier code counts again, and that is said.
+#[tokio::test]
+async fn a_relay_that_went_back_is_said_until_dismissed() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let relay = device();
+    for _ in 0..2 {
+        new_code().await;
+        assert_eq!(activate().await, RecoveryCodeOutcome::Active);
+    }
+    assert_eq!(notice().await, None);
+    codes(&relay, |c| c.version = 1);
+    assert_eq!(
+        notice().await,
+        Some(RecoveryCodeNotice::WentBack { version: 1 })
+    );
     dismiss_notice(1).unwrap();
+    assert_eq!(notice().await, None);
+    codes(&relay, |c| c.replaced_by(2));
+    assert!(matches!(
+        notice().await,
+        Some(RecoveryCodeNotice::ChangedElsewhere { version: 2, .. })
+    ));
+}
+
+/// A device that is new to the account doesn't announce a change from before it joined, and
+/// does announce the next one. One that knew the account announces what it missed.
+#[tokio::test]
+async fn a_new_device_announces_only_later_changes() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let relay = device();
+    codes(&relay, |c| c.replaced_by(2));
+    let list = relay.lock().unwrap().list.clone().unwrap().0;
+    let sign_in = || {
+        let session = load_session().unwrap().unwrap();
+        saved_list::store_signed_in(&session, &list, false).unwrap();
+        session.server_url
+    };
+
+    let url = sign_in();
+    assert!(notice().await.is_some(), "it knew the account");
+
+    saved_list::clear_account_anchor(&url, EMAIL).unwrap();
+    sign_in();
+    // Sync starts, and another device replaces the code before anyone opens the page.
+    device_notices::read_list().await.unwrap();
+    codes(&relay, |c| c.replaced_by(2));
+    assert_eq!(
+        notice().await,
+        Some(RecoveryCodeNotice::ChangedElsewhere {
+            device: Some("KitchenPC".into()),
+            version: 2
+        })
+    );
+    dismiss_notice(2).unwrap();
+    // Signing in again is not joining again.
+    codes(&relay, |c| c.replaced_by(2));
+    sign_in();
+    assert!(notice().await.is_some());
+
+    // Without the read at the start, the first look at the page remembers it.
+    saved_list::clear_account_anchor(&url, EMAIL).unwrap();
+    sign_in();
     assert_eq!(notice().await, None);
 }
 
@@ -755,7 +952,7 @@ async fn a_real_older_relay_is_reported_as_one_that_needs_an_update() {
     .await
     .unwrap()
     .recovery_code;
-    assert_eq!(status().await.unwrap_err(), Stop::RelayNeedsUpdate);
+    assert_eq!(problem().await, Stop::RelayNeedsUpdate);
     assert_eq!(refused(Some(PASSWORD)).await, Stop::RelayNeedsUpdate);
     sync_recover(url, email, code).await.unwrap();
     let _ = clear_session();

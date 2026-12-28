@@ -6,8 +6,9 @@
 //! 2. The person says they saved it.
 //! 3. [`activate`]: the relay replaces the old code with it.
 //!
-//! The code waits in memory only. A stored marker says that one was shown, without the code, so
-//! after a restart the app can say whether it became the active one.
+//! The code waits in memory only. A stored record says that one was shown and whether it was sent,
+//! without the code. The app says that a code works, or doesn't, only when the relay's answer
+//! proves it. Until then a code that was sent is unconfirmed, and its record stays.
 
 use super::pairing::{capped_body, pair_http, shown_device_name, MAX_REPLY_BYTES};
 use super::pairing_check::{
@@ -15,7 +16,6 @@ use super::pairing_check::{
     OwnerChecked, PasswordRefused,
 };
 use super::*;
-use std::sync::atomic::{AtomicBool, Ordering};
 use yapstack_common::auth::{
     PasswordCheckRequest, PasswordCheckResponse, RecoveryCodeInfo, ReplaceRecoveryCodeRequest,
 };
@@ -30,7 +30,7 @@ const REASON: &str = "make a new recovery code";
 
 // ----- What the screen gets -----
 
-/// Why something didn't happen. Unless said otherwise, the old code still works.
+/// Why something didn't happen.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(tag = "reason", rename_all = "camelCase")]
 pub enum RecoveryCodeStop {
@@ -50,7 +50,7 @@ pub enum RecoveryCodeStop {
     /// The fingerprint or face check was cancelled or didn't match.
     CheckNotPassed,
     WrongPassword,
-    /// No code waits to be made active, for example after a restart. Make a new one.
+    /// No code waits to be made active, for example after a restart. Read the status again.
     NoCode,
     /// Anything else, in words.
     Failed {
@@ -77,11 +77,26 @@ impl RecoveryCodeStop {
 pub struct RecoveryCodeStatusDto {
     /// A fingerprint or face can be used for the check. Otherwise the account password.
     pub biometrics: bool,
+    /// Why the relay couldn't say where the code stands. Then `changed_at` and `notice` are `None`
+    /// and `last_code` is what this device knows by itself.
+    pub problem: Option<RecoveryCodeStop>,
     /// When the code was last replaced (RFC 3339). `None` for the code from sign-up.
     pub changed_at: Option<String>,
-    /// A code was shown in this run of the app and still waits to be made active.
+    /// A code was shown in this run of the app and can still be made active.
     pub waiting: bool,
+    /// The last code shown here, while nothing proves that it became active or never will.
+    pub last_code: Option<LastRecoveryCode>,
     pub notice: Option<RecoveryCodeNotice>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum LastRecoveryCode {
+    /// It was never sent to the relay, so it isn't active.
+    NeverSent,
+    /// It was sent, and no answer settled it. Keep it and the one before it. While `waiting`,
+    /// trying again settles it. Otherwise making another code does.
+    Unconfirmed,
 }
 
 /// Something to tell the person until they dismiss it with `sync_dismiss_recovery_code_notice`.
@@ -93,9 +108,11 @@ pub enum RecoveryCodeNotice {
         device: Option<String>,
         version: u32,
     },
+    /// The relay has an earlier code again, for example after it was restored from a backup.
+    WentBack { version: u32 },
     /// The last code shown here is the active one, though its confirmation never arrived.
     LastCodeActive { version: u32 },
-    /// The last code shown here is not active. The one before it still is.
+    /// The last code shown here is not active, and won't be.
     LastCodeNotActive { version: u32 },
 }
 
@@ -120,37 +137,87 @@ pub enum RecoveryCodeOutcome {
         device: Option<String>,
         this_device: bool,
     },
-    /// The new code isn't active, the old one still works. With `can_retry` the shown code can
-    /// be tried again; otherwise it is void.
+    /// The new code isn't active and nothing was changed. With `can_retry` the shown code can be
+    /// tried again; otherwise it is void.
     #[serde(rename_all = "camelCase")]
     NotActive {
         why: RecoveryCodeStop,
         can_retry: bool,
     },
-    /// The relay may have accepted the new code, but no answer arrived. Keep both codes, and
-    /// try again: that is safe and settles it.
+    /// Nothing proves whether the new code is active. Keep both codes. Trying again is safe and
+    /// settles it, except for `NoCode` and `SignedOut`: then read the status.
     Unknown { why: RecoveryCodeStop },
 }
 
 // ----- What is remembered -----
 
-/// The last code shown here: its version, and the device it was made on. Not the code.
+/// The last code shown here ([`Shown`]). Not the code.
 const SHOWN_PREFIX: &str = "recovery-code-shown-v1:";
-/// The highest version the person knows about.
+/// The version the person knows about, or [`JOINED`].
 const KNOWN_PREFIX: &str = "recovery-code-known-v1:";
+/// This device is new to the account and hasn't read the version yet.
+const JOINED: &str = "joined";
 
-fn stored_version(prefix: &str, s: &Session) -> Result<Option<u64>, String> {
-    Ok(store_get(&account_entry(prefix, &s.server_url, &s.email))?.and_then(|v| v.parse().ok()))
+/// The last code shown here, until the relay's answer settles it and the person was told.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct Shown {
+    version: u64,
+    /// Written before the request goes out, so nothing that happens later can lose it.
+    sent: bool,
+    /// How many codes were shown under this version, when an earlier one was sent. The relay
+    /// says which version counts, not which code, so with more than one it proves nothing.
+    codes: u32,
 }
 
-fn store_version(prefix: &str, s: &Session, version: u64) -> Result<(), String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Known {
+    Version(u64),
+    Joined,
+}
+
+fn read_entry(prefix: &str, s: &Session) -> Result<Option<String>, String> {
+    store_get(&account_entry(prefix, &s.server_url, &s.email))
+}
+
+fn last_shown(s: &Session) -> Result<Option<Shown>, String> {
+    read_entry(SHOWN_PREFIX, s)?
+        .map(|json| serde_json::from_str(&json).map_err(|e| e.to_string()))
+        .transpose()
+}
+
+fn store_shown(s: &Session, shown: Option<Shown>) -> Result<(), String> {
+    let Some(shown) = shown else {
+        return forget_entry(SHOWN_PREFIX, &s.server_url, &s.email);
+    };
     store_set(
-        &account_entry(prefix, &s.server_url, &s.email),
+        &account_entry(SHOWN_PREFIX, &s.server_url, &s.email),
+        &serde_json::to_string(&shown).map_err(|e| e.to_string())?,
+    )
+}
+
+/// [`store_shown`] once the outcome is known. A record that stays behind says "sent", which
+/// claims nothing.
+fn settle_shown(s: &Session, shown: Option<Shown>) {
+    if let Err(e) = store_shown(s, shown) {
+        tracing::warn!("recovery code: couldn't update the record: {e}");
+    }
+}
+
+fn known(s: &Session) -> Result<Known, String> {
+    Ok(match read_entry(KNOWN_PREFIX, s)? {
+        Some(v) if v == JOINED => Known::Joined,
+        v => Known::Version(v.and_then(|v| v.parse().ok()).unwrap_or(0)),
+    })
+}
+
+fn store_known(s: &Session, version: u64) -> Result<(), String> {
+    store_set(
+        &account_entry(KNOWN_PREFIX, &s.server_url, &s.email),
         &version.to_string(),
     )
 }
 
-fn forget_version(prefix: &str, server_url: &str, email: &str) -> Result<(), String> {
+fn forget_entry(prefix: &str, server_url: &str, email: &str) -> Result<(), String> {
     let name = account_entry(prefix, server_url, email);
     if store_get(&name)?.is_none() {
         return Ok(());
@@ -158,45 +225,80 @@ fn forget_version(prefix: &str, server_url: &str, email: &str) -> Result<(), Str
     store_delete(&name, DELETE_REASON_OVERWRITE)
 }
 
-fn forget_shown(s: &Session) {
-    if let Err(e) = forget_version(SHOWN_PREFIX, &s.server_url, &s.email) {
-        tracing::warn!("recovery code: couldn't clear the marker: {e}");
+/// This device is new to the account: whatever code counts now is not news to it, and what is
+/// stored for this address and email belongs to another account. The version is read later,
+/// because a device that waits for approval can't ask yet.
+pub(super) fn note_joined(s: &Session) {
+    let stored = forget_recovery_code_notices(&s.server_url, &s.email).and_then(|()| {
+        store_set(
+            &account_entry(KNOWN_PREFIX, &s.server_url, &s.email),
+            JOINED,
+        )
+    });
+    if let Err(e) = stored {
+        tracing::warn!("recovery code: couldn't note that this device is new: {e}");
     }
 }
 
-/// The waiting code is void: it was refused, or never sent.
-fn unmark(w: &Waiting) {
-    match w.shown_before {
-        Some(before) => {
-            if let Err(e) = store_version(SHOWN_PREFIX, &w.session, before) {
-                tracing::warn!("recovery code: couldn't restore the marker: {e}");
-            }
-        }
-        None => forget_shown(&w.session),
+/// When sync starts, and with every check of the device list: a new device reads the version once.
+pub(super) async fn remember_after_joining(s: &Session) {
+    if known(s) != Ok(Known::Joined) {
+        return;
+    }
+    let Ok(info) = info(s).await else {
+        return;
+    };
+    if let Err(e) = store_known(s, info.version) {
+        tracing::warn!("recovery code: couldn't remember its version: {e}");
     }
 }
 
 /// Part of forgetting an account on this device.
 pub(super) fn forget_recovery_code_notices(server_url: &str, email: &str) -> Result<(), String> {
-    forget_version(SHOWN_PREFIX, server_url, email)?;
-    forget_version(KNOWN_PREFIX, server_url, email)
+    forget_entry(SHOWN_PREFIX, server_url, email)?;
+    forget_entry(KNOWN_PREFIX, server_url, email)
 }
 
 fn shown_as(version: u64) -> u32 {
     u32::try_from(version).unwrap_or(u32::MAX)
 }
 
-/// A code that was shown and isn't active yet: the request that makes it so. The code itself
+/// How far the code that waits has come.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Progress {
+    NotSent,
+    /// It may be active: a request is on its way, or got no answer that settles it.
+    Sent,
+    /// The relay said it is active. Sending it again is safe and has it say so again.
+    Active,
+}
+
+/// A code that was shown: the request that makes it so. The code itself
 /// is not kept. No `Debug`: the request holds the code's `recovery_auth_key`.
 struct Waiting {
     session: Session,
     version: u64,
     body: Zeroizing<Vec<u8>>,
-    /// The marker that was there before, for an earlier code nobody was told about yet.
-    shown_before: Option<u64>,
-    /// The request was sent at least once without an answer, so the relay may have it.
-    unanswered: AtomicBool,
+    /// The record as it was before this code, and with it, before it is sent.
+    before: Option<Shown>,
+    shown: Shown,
+    progress: Mutex<Progress>,
 }
+
+impl Waiting {
+    fn progress(&self) -> std::sync::MutexGuard<'_, Progress> {
+        self.progress.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn is_waiting(self: &Arc<Self>) -> bool {
+        waiting_slot()
+            .as_ref()
+            .is_some_and(|now| Arc::ptr_eq(now, self))
+    }
+}
+
+/// Held while a code is sent and while one is made, so their records can't mix.
+static CHANGING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 static WAITING: Mutex<Option<Arc<Waiting>>> = Mutex::new(None);
 
@@ -212,7 +314,7 @@ fn drop_waiting(w: &Arc<Waiting>) {
     }
 }
 
-/// Signing out. What was sent without an answer stays marked.
+/// Signing out. The record stays.
 pub(super) fn drop_waiting_code() {
     *waiting_slot() = None;
 }
@@ -243,6 +345,16 @@ impl Reply {
             .get("code")?
             .as_str()
             .map(str::to_owned)
+    }
+
+    /// The relay itself refused, before it changed anything. A server error, or an answer without
+    /// the relay's own `code`, may come from something in between after the relay accepted.
+    fn proves_refusal(&self) -> bool {
+        match self.status {
+            404 | 405 => true,
+            400..=499 => self.code().is_some(),
+            _ => false,
+        }
     }
 
     fn json<T: serde::de::DeserializeOwned>(&self) -> Result<T, RecoveryCodeStop> {
@@ -451,53 +563,109 @@ fn signed_in() -> Result<Session, RecoveryCodeStop> {
 
 pub(super) async fn status() -> Result<RecoveryCodeStatusDto, RecoveryCodeStop> {
     let s = signed_in()?;
-    offered(&s).await?;
-    let info = info(&s).await?;
-    let waiting = waiting_for(&s).is_some();
-    Ok(RecoveryCodeStatusDto {
+    let answer = match offered(&s).await {
+        Ok(()) => info(&s).await,
+        Err(why) => Err(why),
+    };
+    let shown = last_shown(&s).map_err(RecoveryCodeStop::failed)?;
+    let waiting = waiting_for(&s).is_some_and(|w| *w.progress() != Progress::Active);
+    let mut status = RecoveryCodeStatusDto {
         biometrics: biometrics_count(),
-        changed_at: info.changed_at.clone(),
+        problem: None,
+        changed_at: None,
         waiting,
-        notice: notice(&s, &info, waiting).await?,
-    })
+        last_code: shown.map(|shown| {
+            if shown.sent {
+                LastRecoveryCode::Unconfirmed
+            } else {
+                LastRecoveryCode::NeverSent
+            }
+        }),
+        notice: None,
+    };
+    let info = match answer {
+        Ok(info) => info,
+        Err(why) => {
+            status.problem = Some(why);
+            return Ok(status);
+        }
+    };
+    status.changed_at.clone_from(&info.changed_at);
+    let version = shown_as(info.version);
+    let became = shown.and_then(|shown| became(&s, shown, &info));
+    if became.is_some() {
+        status.last_code = None;
+    }
+    status.notice = match change_to_tell(&s, &info).await? {
+        Some(change) => Some(change),
+        None => match became {
+            Some(true) => Some(RecoveryCodeNotice::LastCodeActive { version }),
+            Some(false) => Some(RecoveryCodeNotice::LastCodeNotActive { version }),
+            None if status.last_code == Some(LastRecoveryCode::NeverSent) && !waiting => {
+                Some(RecoveryCodeNotice::LastCodeNotActive { version })
+            }
+            None => None,
+        },
+    };
+    Ok(status)
 }
 
-async fn notice(
+/// Whether a code that was sent is the active one, if the relay's answer proves it. An older
+/// version proves nothing: the request may still arrive.
+fn became(s: &Session, shown: Shown, info: &RecoveryCodeInfo) -> Option<bool> {
+    if !shown.sent || info.version < shown.version {
+        return None;
+    }
+    if info.version > shown.version || info.changed_by != Some(s.client_id) {
+        return Some(false);
+    }
+    (shown.codes == 1).then_some(true)
+}
+
+/// A change the person doesn't know about: another device's, or a relay that went back.
+async fn change_to_tell(
     s: &Session,
     info: &RecoveryCodeInfo,
-    waiting: bool,
 ) -> Result<Option<RecoveryCodeNotice>, RecoveryCodeStop> {
     let version = shown_as(info.version);
-    let here = info.changed_by == Some(s.client_id);
-    let known = stored_version(KNOWN_PREFIX, s).map_err(RecoveryCodeStop::failed)?;
-    if info.version > known.unwrap_or(0) && !here {
+    let known = match known(s).map_err(RecoveryCodeStop::failed)? {
+        Known::Version(known) => known,
+        Known::Joined => {
+            store_known(s, info.version).map_err(RecoveryCodeStop::failed)?;
+            return Ok(None);
+        }
+    };
+    if info.version < known {
+        return Ok(Some(RecoveryCodeNotice::WentBack { version }));
+    }
+    if info.version > known && info.changed_by != Some(s.client_id) {
         return Ok(Some(RecoveryCodeNotice::ChangedElsewhere {
             device: changed_by(s, info).await,
             version,
         }));
     }
-    if waiting {
-        return Ok(None);
-    }
-    let shown = stored_version(SHOWN_PREFIX, s).map_err(RecoveryCodeStop::failed)?;
-    Ok(shown.map(|shown| {
-        if here && info.version == shown {
-            RecoveryCodeNotice::LastCodeActive { version }
-        } else {
-            RecoveryCodeNotice::LastCodeNotActive { version }
-        }
-    }))
+    Ok(None)
 }
 
-/// The person read the notice that named `version`.
+/// The person read the notice that named `version`, which the relay answered.
 pub(super) fn dismiss_notice(version: u32) -> Result<(), String> {
     let s = load_session()?.ok_or_else(|| "Sign in first.".to_string())?;
-    let known = stored_version(KNOWN_PREFIX, &s)?.unwrap_or(0);
-    if u64::from(version) > known {
-        store_version(KNOWN_PREFIX, &s, u64::from(version))?;
-    }
-    if waiting_for(&s).is_none() {
-        forget_version(SHOWN_PREFIX, &s.server_url, &s.email)?;
+    let version = u64::from(version);
+    store_known(&s, version)?;
+    let Some(shown) = last_shown(&s)? else {
+        return Ok(());
+    };
+    let waiting = waiting_for(&s);
+    if shown.sent {
+        // Settled only by a version that is at least its own.
+        if version >= shown.version {
+            if let Some(w) = waiting {
+                drop_waiting(&w);
+            }
+            store_shown(&s, None)?;
+        }
+    } else if waiting.is_none() {
+        store_shown(&s, None)?;
     }
     Ok(())
 }
@@ -517,6 +685,7 @@ pub(super) async fn make(password: Option<String>) -> Result<NewRecoveryCodeDto,
             BiometricCheck::NotAvailable => return Err(RecoveryCodeStop::PasswordNeeded),
         },
     };
+    let _changing = CHANGING.lock().await;
     let version =
         info(&s).await?.version.checked_add(1).ok_or_else(|| {
             RecoveryCodeStop::failed("Your Relay sent an answer that can't be read.")
@@ -526,15 +695,28 @@ pub(super) async fn make(password: Option<String>) -> Result<NewRecoveryCodeDto,
         return Err(RecoveryCodeStop::KeyMismatch);
     }
     let (code, body) = new_code(checked, &now, list.vault_key_epoch, version)?;
-    let shown_before = stored_version(SHOWN_PREFIX, &now).map_err(RecoveryCodeStop::failed)?;
-    // Without the marker a restart couldn't say what became of the code, so it isn't shown.
-    store_version(SHOWN_PREFIX, &now, version).map_err(RecoveryCodeStop::failed)?;
+    let before = last_shown(&now).map_err(RecoveryCodeStop::failed)?;
+    // A code that was sent under this version may still arrive, so its record goes on.
+    let shown = match before {
+        Some(b) if b.sent && b.version == version => Shown {
+            codes: b.codes.saturating_add(1),
+            ..b
+        },
+        _ => Shown {
+            version,
+            sent: false,
+            codes: 1,
+        },
+    };
+    // Without the record a restart couldn't say what became of the code, so it isn't shown.
+    store_shown(&now, Some(shown)).map_err(RecoveryCodeStop::failed)?;
     *waiting_slot() = Some(Arc::new(Waiting {
         session: now,
         version,
         body,
-        shown_before,
-        unanswered: AtomicBool::new(false),
+        before,
+        shown,
+        progress: Mutex::new(Progress::NotSent),
     }));
     Ok(NewRecoveryCodeDto {
         recovery_code: data_encoding::BASE32_NOPAD.encode(&*code),
@@ -631,18 +813,39 @@ fn new_code(
 /// The person saved the code: make it the account's. The same bytes are sent every time, so a
 /// retry after a lost answer settles what happened instead of making another code.
 pub(super) async fn activate() -> RecoveryCodeOutcome {
-    let not_active = |why: RecoveryCodeStop| RecoveryCodeOutcome::NotActive {
-        can_retry: why.can_retry(),
-        why,
-    };
+    let _changing = CHANGING.lock().await;
+    // Without the account's records nothing is known about a code that may have been sent.
     let s = match signed_in() {
         Ok(s) => s,
-        Err(why) => return not_active(why),
+        Err(why) => return RecoveryCodeOutcome::Unknown { why },
     };
     let Some(w) = waiting_for(&s) else {
-        return not_active(RecoveryCodeStop::NoCode);
+        return nothing_waits(&s);
+    };
+    let earlier = {
+        let mut progress = w.progress();
+        // Cancelled or signed out just now.
+        if !w.is_waiting() {
+            return nothing_waits(&s);
+        }
+        let earlier = *progress;
+        if earlier == Progress::NotSent {
+            let sent = Shown {
+                sent: true,
+                ..w.shown
+            };
+            if let Err(e) = store_shown(&s, Some(sent)) {
+                return RecoveryCodeOutcome::NotActive {
+                    why: RecoveryCodeStop::failed(e),
+                    can_retry: true,
+                };
+            }
+            *progress = Progress::Sent;
+        }
+        earlier
     };
     let mut why = RecoveryCodeStop::Unreachable;
+    let mut unanswered = false;
     for _ in 0..SEND_TRIES {
         let reply = match send(
             &s,
@@ -658,44 +861,71 @@ pub(super) async fn activate() -> RecoveryCodeOutcome {
                 break;
             }
             Err(NoReply::NoAnswer) => {
-                w.unanswered.store(true, Ordering::SeqCst);
+                unanswered = true;
                 why = RecoveryCodeStop::Unreachable;
                 continue;
             }
         };
-        if reply.status == 200 {
-            drop_waiting(&w);
-            forget_shown(&s);
-            if let Err(e) = store_version(KNOWN_PREFIX, &s, w.version) {
-                tracing::warn!("recovery code: couldn't remember its version: {e}");
-            }
+        if reply.status == 200 && accepted(&reply, &s, &w) {
+            *w.progress() = Progress::Active;
+            settle_shown(&s, None);
+            remember(&s, w.version);
             return RecoveryCodeOutcome::Active;
         }
         if reply.status == 409 && reply.code().as_deref() == Some("recovery_code_changed") {
             return replaced(&s, &w).await;
         }
         why = reply.refusal();
-        if reply.status >= 500 {
-            // A proxy can answer this after the relay accepted it.
-            w.unanswered.store(true, Ordering::SeqCst);
-            continue;
+        if reply.proves_refusal() {
+            break;
         }
-        break;
+        unanswered = true;
     }
-    if w.unanswered.load(Ordering::SeqCst) {
+    if unanswered || earlier != Progress::NotSent {
         return RecoveryCodeOutcome::Unknown { why };
     }
-    if !why.can_retry() {
+    let can_retry = {
+        let mut progress = w.progress();
+        let can_retry = why.can_retry() && w.is_waiting();
+        *progress = Progress::NotSent;
+        settle_shown(&s, if can_retry { Some(w.shown) } else { w.before });
+        can_retry
+    };
+    if !can_retry {
         drop_waiting(&w);
-        unmark(&w);
     }
-    not_active(why)
+    RecoveryCodeOutcome::NotActive { why, can_retry }
 }
 
-/// Another code took the version. That settles it, whatever an earlier try did.
+/// The relay's answer names this code's version and this device.
+fn accepted(reply: &Reply, s: &Session, w: &Waiting) -> bool {
+    reply
+        .json::<RecoveryCodeInfo>()
+        .is_ok_and(|info| info.version == w.version && info.changed_by == Some(s.client_id))
+}
+
+/// No code can be sent. Only the record of one that never was proves that it isn't active.
+fn nothing_waits(s: &Session) -> RecoveryCodeOutcome {
+    let why = RecoveryCodeStop::NoCode;
+    match last_shown(s) {
+        Ok(Some(shown)) if !shown.sent => RecoveryCodeOutcome::NotActive {
+            why,
+            can_retry: false,
+        },
+        _ => RecoveryCodeOutcome::Unknown { why },
+    }
+}
+
+fn remember(s: &Session, version: u64) {
+    if let Err(e) = store_known(s, version) {
+        tracing::warn!("recovery code: couldn't remember its version: {e}");
+    }
+}
+
+/// The relay said that another code counts. That settles it, whatever an earlier try did.
 async fn replaced(s: &Session, w: &Arc<Waiting>) -> RecoveryCodeOutcome {
     drop_waiting(w);
-    forget_shown(s);
+    settle_shown(s, None);
     let Ok(info) = info(s).await else {
         return RecoveryCodeOutcome::Replaced {
             device: None,
@@ -704,22 +934,21 @@ async fn replaced(s: &Session, w: &Arc<Waiting>) -> RecoveryCodeOutcome {
     };
     let device = changed_by(s, &info).await;
     // Told here, so the notice needn't say it again.
-    if let Err(e) = store_version(KNOWN_PREFIX, s, info.version) {
-        tracing::warn!("recovery code: couldn't remember its version: {e}");
-    }
+    remember(s, info.version);
     RecoveryCodeOutcome::Replaced {
         device,
         this_device: info.changed_by == Some(s.client_id),
     }
 }
 
-/// The person doesn't want the code that was shown. One that was sent without an answer stays
-/// marked, so the status can still say whether it is the active one.
+/// The person doesn't want the code that was shown. The record of one that was sent stays until
+/// the relay's answer settles it, also while the request is on its way.
 pub(super) fn cancel() {
     let Some(w) = waiting_slot().take() else {
         return;
     };
-    if !w.unanswered.load(Ordering::SeqCst) {
-        unmark(&w);
+    let progress = w.progress();
+    if *progress == Progress::NotSent {
+        settle_shown(&w.session, w.before);
     }
 }

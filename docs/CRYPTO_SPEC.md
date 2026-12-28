@@ -2346,6 +2346,12 @@ The relay locks the user row, then the device row. It requires the stored epoch 
 grant and password waiver. The current version with the same wrap and a matching `recovery_auth_key`
 succeeds and changes nothing, so a lost reply can be retried. The old code works until the commit.
 
+**What the app may say.** It says that a code works, or doesn't, only when the relay's answer
+proves it. It records that a code was sent before it sends it, and keeps the record until an
+answer settles it: a success that names this version and this device, or a version that shows
+another code took its place. Until then the user keeps both codes. The version doesn't name the
+code, so if two codes were sent under one version, only an answer to the request itself settles it.
+
 **Password and code both lost, one device left.** Replace the code there, sign in with it on the
 same device (A7), and set a new password within the 15 minutes A9 allows. A device without a
 fingerprint or face check still can't, as PD1 intends.
@@ -2353,5 +2359,7 @@ fingerprint or face check still can't, as PD1 intends.
 **Limits.** The relay sees only the device's signature, not the identity check. So a changed app or
 malware on an active device can replace the code and then the password, and lock the user out. It
 already has the vault key. Other devices MUST therefore show that the code was changed, and on which
-device. The old code **and** any copy of the old wrap, such as a relay backup, still open the key
-inside (§6.3). It is the current key, so they open every note, new ones too.
+device. A version lower than the last one a device knew, as after a relay is restored from a backup,
+is a change too. A device that joins the account starts from the version it finds. The old code
+**and** any copy of the old wrap, such as a relay backup, still open the key inside (§6.3). It is
+the current key, so they open every note, new ones too.

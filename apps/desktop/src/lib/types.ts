@@ -1679,6 +1679,16 @@ biometrics: boolean }
  */
 export type InterruptedRecording = { session_id: string; saved_seconds: number }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
+export type LastRecoveryCode =
+/**
+ * It was never sent to the relay, so it isn't active.
+ */
+"neverSent" |
+/**
+ * It was sent, and no answer settled it. Keep it and the one before it. While `waiting`,
+ * trying again settles it. Otherwise making another code does.
+ */
+"unconfirmed"
 /**
  * One result. A session has at most one per kind: its best passage
  * stands for its transcript.
@@ -2016,11 +2026,15 @@ export type RecoveryCodeNotice =
  */
 { kind: "changedElsewhere"; device: string | null; version: number } |
 /**
+ * The relay has an earlier code again, for example after it was restored from a backup.
+ */
+{ kind: "wentBack"; version: number } |
+/**
  * The last code shown here is the active one, though its confirmation never arrived.
  */
 { kind: "lastCodeActive"; version: number } |
 /**
- * The last code shown here is not active. The one before it still is.
+ * The last code shown here is not active, and won't be.
  */
 { kind: "lastCodeNotActive"; version: number }
 /**
@@ -2037,13 +2051,13 @@ export type RecoveryCodeOutcome =
  */
 { outcome: "replaced"; device: string | null; thisDevice: boolean } |
 /**
- * The new code isn't active, the old one still works. With `can_retry` the shown code can
- * be tried again; otherwise it is void.
+ * The new code isn't active and nothing was changed. With `can_retry` the shown code can be
+ * tried again; otherwise it is void.
  */
 { outcome: "notActive"; why: RecoveryCodeStop; canRetry: boolean } |
 /**
- * The relay may have accepted the new code, but no answer arrived. Keep both codes, and
- * try again: that is safe and settles it.
+ * Nothing proves whether the new code is active. Keep both codes. Trying again is safe and
+ * settles it, except for `NoCode` and `SignedOut`: then read the status.
  */
 { outcome: "unknown"; why: RecoveryCodeStop }
 /**
@@ -2055,15 +2069,24 @@ export type RecoveryCodeStatusDto = {
  */
 biometrics: boolean;
 /**
+ * Why the relay couldn't say where the code stands. Then `changed_at` and `notice` are `None`
+ * and `last_code` is what this device knows by itself.
+ */
+problem: RecoveryCodeStop | null;
+/**
  * When the code was last replaced (RFC 3339). `None` for the code from sign-up.
  */
 changedAt: string | null;
 /**
- * A code was shown in this run of the app and still waits to be made active.
+ * A code was shown in this run of the app and can still be made active.
  */
-waiting: boolean; notice: RecoveryCodeNotice | null }
+waiting: boolean;
 /**
- * Why something didn't happen. Unless said otherwise, the old code still works.
+ * The last code shown here, while nothing proves that it became active or never will.
+ */
+lastCode: LastRecoveryCode | null; notice: RecoveryCodeNotice | null }
+/**
+ * Why something didn't happen.
  */
 export type RecoveryCodeStop =
 /**
@@ -2092,7 +2115,7 @@ export type RecoveryCodeStop =
  */
 { reason: "checkNotPassed" } | { reason: "wrongPassword" } |
 /**
- * No code waits to be made active, for example after a restart. Make a new one.
+ * No code waits to be made active, for example after a restart. Read the status again.
  */
 { reason: "noCode" } |
 /**
