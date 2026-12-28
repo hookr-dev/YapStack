@@ -725,6 +725,15 @@ The active display (see Overlay Panel Commands) as the ambient surface would dra
 
 `AgentConnections` is `{ seq, enabled, connected }`, where each entry of `connected` is `{ client, sessions, lastReadAt }`, one per AI app. The event `agent-connections` carries it on every change; keep the highest `seq`. The event `agent-requests` carries `AgentRequest[]`, the requests logged since the last one, oldest first.
 
+### Duplicate Line Commands (`commands/duplicate_lines.rs`)
+| Command | Args | Returns |
+|---------|------|---------|
+| `find_duplicate_lines` | `sessionId: String` | `DuplicateLines` |
+| `hide_duplicate_lines` | `sessionId: String, ids: Vec<String>` | `u32`, how many were hidden |
+| `show_duplicate_lines` | `sessionId: String, runs: Vec<String>` | `()` |
+
+`DuplicateLines` is `{ copies, offered, partlyCopied }`: the ids of microphone lines that repeat the system audio, whether there are enough to offer hiding them, and how many more are only partly copied (never hidden). The runs to bring back are the rows' own `auto_hidden_by`. A session that isn't `completed` has none. `hide_duplicate_lines` leaves out any id that is no longer a copy or that the user has edited, hidden or shown.
+
 ### Personal Stats Commands (`commands/stats.rs`)
 
 | Command | Parameters | Returns | Description |
@@ -956,7 +965,9 @@ Managed by the repo-owned command backend (`src-tauri/src/db_service.rs`, `src/l
 | `original_text` | TEXT | Nullable, set on first edit |
 | `edited_at` | TEXT | Nullable |
 | `deleted_at` | TEXT | Nullable (soft delete) |
-| `hidden` | INTEGER | 0 or 1 |
+| `hidden` | INTEGER | 1 when the user hid the line. For "is it visible" use `VISIBLE_SEGMENT` / `isSegmentHidden` ([ADR 0016](adr/0016-the-users-hides-and-the-apps-are-separate-columns.md)) |
+| `auto_hidden_by` | TEXT | Nullable. `<reason>:<run id>` while the app hides the line, e.g. `duplicate:…`. Written only by the app. Migration v35 |
+| `keep_visible` | INTEGER | Nullable. 1 once the user has shown the line, so the app never hides it. Migration v36 |
 | `speaker_id` | INTEGER | Nullable. Set by Parakeet+Sortformer diarization. Migration v31; on a CRR database it goes through the crsql alter dance, and cutover adds it through the sync engine's out-of-band ALTER path if it is missing (SYNC_SPEC §4.3). |
 
 **folders**
@@ -1061,6 +1072,9 @@ Indexes: `idx_dictation_history_created(created_at)`, `idx_dictation_history_slo
 | 32 | `chat_context_settings.model_ref TEXT` (ADR 0012): the per-chat override as a JSON model reference `{kind,label,model}`; `NULL` follows the defaults. The renderer backfills it once from `profile_id` after persist v35, then nulls `profile_id`. |
 | 33 | `segments_fts` rows are numbered by session (`segments_fts_blocks`) and hold visible segments only ([ADR 0015](adr/0015-number-the-transcript-index-by-session.md)). `SyncTrigger`; both tables are local-only. Existing rows move in the background after launch. |
 | 34 | `notes_fts`, `sessions_fts` and `dictations_fts` change only when their searchable text or session does, and find a row through an index on the ids in their `_content` tables, so a change no longer reads the whole index. `SyncTrigger`. |
+| 35 | `segments.auto_hidden_by TEXT` ([ADR 0016](adr/0016-the-users-hides-and-the-apps-are-separate-columns.md)). |
+| 36 | `segments.keep_visible INTEGER` (ADR 0016). |
+| 37 | `segments_fts` leaves out lines the app hid (ADR 0016). `SyncTrigger`. |
 
 **Runtime schema patches** (in `db::ensure_runtime_schema()`, applied at startup before the command backend serves queries):
 

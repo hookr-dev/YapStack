@@ -1,0 +1,9 @@
+[package]
+name = "yapstack-duplicates"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+unicode-segmentation = "1.12"

@@ -76,6 +76,7 @@ export function ChatView({
   isEditable,
   currentPlaybackTime,
   onTimestampClick,
+  focusSegmentId,
 }: {
   /// Required for speaker-name rename persistence; falls back to "" when
   /// rendering ad-hoc segment lists outside a session.
@@ -89,6 +90,8 @@ export function ChatView({
   isEditable?: boolean;
   currentPlaybackTime?: number;
   onTimestampClick?: (time: number) => void;
+  /// Scrolls to this segment whenever it changes.
+  focusSegmentId?: string | null;
 }) {
   const scrollAreaRef = useRef<HTMLDivElement>(null);
   const autoScrollingRef = useRef(false);
@@ -140,12 +143,15 @@ export function ChatView({
         clearSegmentSelection();
       } else if ((e.key === "Backspace" || e.key === "Delete") && isEditable) {
         e.preventDefault();
-        deleteSegments(Array.from(selectedSegmentIds));
+        // Only what the list shows: a selected line can have left it since.
+        deleteSegments(
+          segments.filter((s) => selectedSegmentIds.has(s.id)).map((s) => s.id),
+        );
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selectedSegmentIds, clearSegmentSelection, deleteSegments, isEditable]);
+  }, [selectedSegmentIds, clearSegmentSelection, deleteSegments, isEditable, segments]);
 
   const segmentList = useSegmentListHandle(segments);
 
@@ -229,6 +235,19 @@ export function ChatView({
   useLayoutEffect(() => {
     if (atBottomRef.current && rows.length > 0) virtualizer.scrollToEnd();
   }, [rows, virtualizer]);
+
+  // Instant and before paint: the list often changes with the target, and a
+  // smooth scroll would lose to the follow above as the new rows are measured.
+  useLayoutEffect(() => {
+    const index =
+      focusSegmentId == null ? undefined : indexByKey.get(focusSegmentId);
+    if (index === undefined) return;
+    atBottomRef.current = false;
+    // Playback stops following, as when the user scrolls away from it.
+    setUserScrolled(true);
+    virtualizer.scrollToIndex(index, { align: "center" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the segment: a changed list must not scroll back to it
+  }, [focusSegmentId]);
 
   // When playback stops, resume following so the next session sticks again.
   useEffect(() => {

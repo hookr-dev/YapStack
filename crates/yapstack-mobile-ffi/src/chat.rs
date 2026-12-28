@@ -4,6 +4,7 @@
 
 use rusqlite::{params, OptionalExtension};
 use yapstack_library::speakers::speaker_label;
+use yapstack_schema::VISIBLE_SEGMENT;
 
 use crate::library::{LibraryDatabase, LibraryError};
 use crate::write::poisoned;
@@ -83,11 +84,11 @@ impl LibraryDatabase {
                 .optional()?
                 .ok_or_else(|| LibraryError::new("This session isn't in the library."))?;
             // The desktop's AI gate: hidden and deleted segments never reach a model.
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare(&format!(
                 "SELECT id, source, speaker_id, text, audio_offset_seconds, chunk_duration_seconds \
-                 FROM segments WHERE session_id = ?1 AND deleted_at IS NULL AND hidden != 1 \
+                 FROM segments WHERE session_id = ?1 AND {VISIBLE_SEGMENT} \
                  ORDER BY audio_offset_seconds ASC",
-            )?;
+            ))?;
             let rows = stmt.query_map([&session_id], |r| {
                 Ok(Segment {
                     id: r.get(0)?,
@@ -490,13 +491,17 @@ mod tests {
                 ("s2", "Second.", 12.0),
                 ("s1", "First.", 3.0),
                 ("s3", "Hidden.", 20.0),
+                ("s4", "Hidden by the app.", 21.0),
             ],
         ))
         .unwrap();
         db.writer
             .lock()
             .unwrap()
-            .execute("UPDATE segments SET hidden = 1 WHERE id = 's3'", [])
+            .execute_batch(
+                "UPDATE segments SET hidden = 1 WHERE id = 's3';
+                 UPDATE segments SET auto_hidden_by = 'duplicate:x' WHERE id = 's4';",
+            )
             .unwrap();
         db.save_note_markdown("a".into(), "## Plan\n\n- ship it".into(), false)
             .unwrap();

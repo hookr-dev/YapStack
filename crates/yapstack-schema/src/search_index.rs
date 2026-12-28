@@ -8,6 +8,8 @@
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
+use crate::VISIBLE_SEGMENT;
+
 /// Rowids per session. v33's triggers spell the same number out.
 pub const BLOCK_SIZE: i64 = 1 << 24;
 
@@ -44,12 +46,11 @@ pub fn renumber_step(conn: &Connection, limit: usize) -> rusqlite::Result<bool> 
     // The segment, not the index, is the truth: a row whose segment is gone,
     // deleted or hidden is dropped instead of moved.
     let old: Vec<(i64, Option<[String; 3]>)> = tx
-        .prepare_cached(
+        .prepare_cached(&format!(
             "SELECT f.rowid, seg.id, seg.session_id, seg.text FROM segments_fts f \
-             LEFT JOIN segments seg ON seg.id = f.segment_id \
-                 AND seg.deleted_at IS NULL AND seg.hidden = 0 \
+             LEFT JOIN segments seg ON seg.id = f.segment_id AND {VISIBLE_SEGMENT} \
              WHERE f.rowid < ?1 ORDER BY f.rowid LIMIT ?2",
-        )?
+        ))?
         .query_map(params![BLOCK_SIZE, limit as i64], |r| {
             let id: Option<String> = r.get(1)?;
             let row = match id {
@@ -190,6 +191,14 @@ mod tests {
         run("UPDATE segments SET text = 'still hidden' WHERE id = '1'");
         assert_eq!(ids(&conn), ["2", "3"]);
         run("UPDATE segments SET hidden = 0 WHERE id = '1'");
+        assert_eq!(ids(&conn), ["1", "2", "3"]);
+        // Hidden by the app, undone, hidden again and shown by the user.
+        run("UPDATE segments SET auto_hidden_by = 'duplicate:x' WHERE id = '1'");
+        assert_eq!(ids(&conn), ["2", "3"]);
+        run("UPDATE segments SET auto_hidden_by = NULL WHERE id = '1'");
+        assert_eq!(ids(&conn), ["1", "2", "3"]);
+        run("UPDATE segments SET auto_hidden_by = 'duplicate:y' WHERE id = '1'");
+        run("UPDATE segments SET keep_visible = 1 WHERE id = '1'");
         assert_eq!(ids(&conn), ["1", "2", "3"]);
         run("UPDATE segments SET deleted_at = datetime('now') WHERE id IN ('1', '2')");
         assert_eq!(

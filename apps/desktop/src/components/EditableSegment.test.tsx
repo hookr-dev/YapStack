@@ -47,7 +47,7 @@ beforeEach(() => {
   useAppStore.setState({
     editSegmentText: vi.fn(),
     deleteSegment: vi.fn(),
-    toggleSegmentHidden: vi.fn(),
+    setSegmentsHidden: vi.fn(),
     editingSegmentId: null,
   });
 });
@@ -94,6 +94,22 @@ describe("EditableSegment", () => {
     );
     const bubble = screen.getByText("Hello world");
     expect(bubble.closest("[class*='opacity-60']")).toBeInTheDocument();
+  });
+
+  it("dims a segment the app hid, until the user shows it", () => {
+    const auto_hidden_by = "duplicate:x";
+    const { container, rerender } = render(
+      <TooltipProvider>
+        <EditableSegment segment={makeSegment({ auto_hidden_by })} />
+      </TooltipProvider>,
+    );
+    expect(container.querySelector(".opacity-60")).not.toBeNull();
+    rerender(
+      <TooltipProvider>
+        <EditableSegment segment={makeSegment({ auto_hidden_by, keep_visible: 1 })} />
+      </TooltipProvider>,
+    );
+    expect(container.querySelector(".opacity-60")).toBeNull();
   });
 
   it("renders EyeOff icon for hidden segment", () => {

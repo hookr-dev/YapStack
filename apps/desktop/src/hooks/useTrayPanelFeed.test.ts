@@ -56,6 +56,7 @@ const session = (
   status: "completed",
   duration_seconds: 1920,
   total_segments: 1,
+  shown_segments: 1,
   folder_id: null,
   is_pinned: 0,
   pinned_at: null,

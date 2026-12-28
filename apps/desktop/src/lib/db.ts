@@ -4,7 +4,7 @@ import { commands } from "./tauri";
 import type { RecordingFile } from "./types";
 import { enqueueAudioForDictation } from "./sync";
 import type { ModelRef } from "./ai";
-import type { LibraryResults, LibrarySearch, PersonalStats, StatsDay } from "./types";
+import type { DuplicateLines, LibraryResults, LibrarySearch, PersonalStats, StatsDay } from "./types";
 
 // --- Types ---
 
@@ -19,7 +19,10 @@ export interface DbSession {
   source: string;
   status: SessionStatus;
   duration_seconds: number | null;
+  /** Every line, deleted and hidden ones too. */
   total_segments: number;
+  /** The lines the transcript shows, counted when the session is read. */
+  shown_segments: number;
   folder_id: string | null;
   is_pinned: number;
   pinned_at: string | null;
@@ -153,7 +156,12 @@ export interface DbSegment {
   original_text: string | null;
   edited_at: string | null;
   deleted_at: string | null;
+  /** 1 when the user hid the line. Ask `isSegmentHidden`, not this. */
   hidden: number;
+  /** Why the app hid the line and in which run, or null (ADR 0016). */
+  auto_hidden_by?: string | null;
+  /** 1 once the user has shown the line, so the app never hides it. */
+  keep_visible?: number | null;
   // Populated when Parakeet + Sortformer diarization tagged this segment.
   // NULL/undefined for Whisper-transcribed segments and for any row written
   // before migration v11.
@@ -385,17 +393,25 @@ export async function deleteSession(id: string): Promise<void> {
   await db.execute("DELETE FROM sessions WHERE id = $1", [id]);
 }
 
+/** `shown_segments` counts what `withoutHiddenByApp` keeps, less empty lines. */
+const SELECT_SESSIONS = `SELECT sessions.*,
+  (SELECT COUNT(*) FROM segments g
+   WHERE g.session_id = sessions.id AND g.deleted_at IS NULL
+     AND trim(g.text, char(9, 10, 13, 32)) <> ''
+     AND (g.hidden = 1 OR g.auto_hidden_by IS NULL OR g.keep_visible IS 1)) AS shown_segments
+  FROM sessions`;
+
 export async function listSessions(): Promise<DbSession[]> {
   const db = await getDb();
   return await db.select<DbSession[]>(
-    "SELECT * FROM sessions ORDER BY created_at DESC",
+    `${SELECT_SESSIONS} ORDER BY created_at DESC`,
   );
 }
 
 export async function getSession(id: string): Promise<DbSession | null> {
   const db = await getDb();
   const rows = await db.select<DbSession[]>(
-    "SELECT * FROM sessions WHERE id = $1",
+    `${SELECT_SESSIONS} WHERE id = $1`,
     [id],
   );
   return rows[0] ?? null;
@@ -406,7 +422,7 @@ export async function getSessionsByIds(ids: string[]): Promise<DbSession[]> {
   const db = await getDb();
   const placeholders = ids.map((_, i) => `$${i + 1}`).join(",");
   return await db.select<DbSession[]>(
-    `SELECT * FROM sessions WHERE id IN (${placeholders})`,
+    `${SELECT_SESSIONS} WHERE id IN (${placeholders})`,
     ids,
   );
 }
@@ -708,14 +724,6 @@ export async function softDeleteSegment(id: string): Promise<void> {
   );
 }
 
-export async function toggleSegmentHidden(id: string): Promise<void> {
-  const db = await getReadyDb();
-  await db.execute(
-    "UPDATE segments SET hidden = CASE WHEN hidden = 0 THEN 1 ELSE 0 END WHERE id = $1",
-    [id],
-  );
-}
-
 export async function softDeleteSegments(ids: string[]): Promise<void> {
   if (ids.length === 0) return;
   const db = await getReadyDb();
@@ -726,17 +734,42 @@ export async function softDeleteSegments(ids: string[]): Promise<void> {
   );
 }
 
+/**
+ * The user's own choice for these segments, and the only writer of `hidden` and
+ * `keep_visible`. The app writes `auto_hidden_by` only, so neither can undo the
+ * other (ADR 0016).
+ */
 export async function setSegmentsHidden(
   ids: string[],
   hidden: boolean,
 ): Promise<void> {
   if (ids.length === 0) return;
   const db = await getReadyDb();
-  const placeholders = ids.map((_, i) => `$${i + 2}`).join(",");
+  const placeholders = ids.map((_, i) => `$${i + 1}`).join(",");
   await db.execute(
-    `UPDATE segments SET hidden = $1 WHERE id IN (${placeholders})`,
-    [hidden ? 1 : 0, ...ids],
+    `UPDATE segments SET ${hidden ? "hidden = 1" : "hidden = 0, keep_visible = 1"}
+     WHERE id IN (${placeholders})`,
+    ids,
   );
+}
+
+// --- Lines the microphone picked up from the speakers (ADR 0016) ---
+
+export async function findDuplicateLines(sessionId: string): Promise<DuplicateLines> {
+  const db = await getReadyDb();
+  return await db.findDuplicateLines(sessionId);
+}
+
+/** Hides these lines, except any that changed since they were found. */
+export async function hideDuplicateLines(sessionId: string, ids: string[]): Promise<number> {
+  const db = await getReadyDb();
+  return await db.hideDuplicateLines(sessionId, ids);
+}
+
+/** Brings back exactly what these runs hid. */
+export async function showDuplicateLines(sessionId: string, runs: string[]): Promise<void> {
+  const db = await getReadyDb();
+  await db.showDuplicateLines(sessionId, runs);
 }
 
 // --- Notes CRUD ---

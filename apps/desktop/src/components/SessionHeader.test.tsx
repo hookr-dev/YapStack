@@ -54,6 +54,7 @@ function makeSession(overrides?: Partial<DbSession>): DbSession {
     status: "completed",
     duration_seconds: 120,
     total_segments: 2,
+    shown_segments: 2,
     folder_id: null,
     is_pinned: 0,
     pinned_at: null,
@@ -152,6 +153,32 @@ describe("SessionHeader — Copy / Export transcript", () => {
     expect(await screen.findByText("Delete session")).toBeInTheDocument();
     expect(screen.queryByText("Copy transcript")).not.toBeInTheDocument();
     expect(screen.queryByText("Export transcript")).not.toBeInTheDocument();
+  });
+});
+
+describe("SessionHeader — copied lines", () => {
+  it("counts the lines the transcript shows", () => {
+    const copy = { ...seg("c", "Mic"), auto_hidden_by: "duplicate:x" };
+    render(
+      <SessionHeader
+        session={makeSession({ total_segments: 9 })}
+        segments={[seg("a", "System"), seg("b", "Mic", 1), copy]}
+      />,
+    );
+    expect(screen.getByText(/2 segments/)).toBeInTheDocument();
+  });
+
+  it("opens their review from the menu, only when there are some", async () => {
+    const review = vi.fn();
+    const { rerender } = render(<SessionHeader session={makeSession()} />);
+    const menu = () => userEvent.click(screen.getByRole("button", { name: "Session actions" }));
+    await menu();
+    expect(screen.queryByText("Review copied lines")).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    rerender(<SessionHeader session={makeSession()} onReviewCopiedLines={review} />);
+    await menu();
+    await userEvent.click(await screen.findByText("Review copied lines"));
+    expect(review).toHaveBeenCalledOnce();
   });
 });
 

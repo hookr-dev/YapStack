@@ -269,6 +269,12 @@ columns). At cutover and at every drain start they are applied through the
 left at an old arity by a bare ALTER. The front end's `addColumnIfMissing` refuses to
 bare-ALTER a CRR-tracked table and defers to this path.
 
+**Columns with one kind of writer.** `segments.hidden` and `segments.keep_visible` hold the
+user's choice and `segments.auto_hidden_by` the app's (ADR 0016), so last-writer-wins never
+sets an automatic repair against the user. A peer that lacks the last two quarantines their
+changes and shows the line until it updates; its own `hidden = 1` counts everywhere
+(`tests/auto_hidden.rs`).
+
 ### 4.4 Attribution column
 
 `sessions.recording_device_id` (synced, nullable) = the recorder's device fingerprint.

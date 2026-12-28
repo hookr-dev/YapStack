@@ -5,6 +5,7 @@ import { Copy, Eye, EyeOff, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import type { DbSegment } from "@/lib/db";
 import { segmentsToAttributedMarkdown } from "@/lib/export";
+import { isSegmentHidden } from "@/lib/segment-visibility";
 import { speakersFromNames } from "@/lib/speakers";
 import { trackTranscriptExported } from "@/lib/analytics";
 
@@ -27,26 +28,31 @@ export function BulkActionsBar({
 
   if (selected.length === 0) return null;
 
-  const anyVisible = selected.some((s) => s.hidden === 0);
+  const anyVisible = selected.some((s) => !isSegmentHidden(s));
   const ids = selected.map((s) => s.id);
 
   const handleCopy = async () => {
+    // Like every other copy, hidden lines are left out, unless they are all
+    // that's selected.
+    const copied = anyVisible
+      ? selected.filter((s) => !isSegmentHidden(s))
+      : selected;
     const speakers = speakersFromNames(
       useAppStore.getState().settings.speakerNames[selected[0].session_id],
     );
-    const text = segmentsToAttributedMarkdown(selected, { speakers });
+    const text = segmentsToAttributedMarkdown(copied, { speakers });
     if (text.length === 0) {
       toast.info("Nothing to copy");
       return;
     }
     try {
       await navigator.clipboard.writeText(text);
-      toast.success(`Copied ${selected.length} segments`);
+      toast.success(`Copied ${copied.length} segments`);
       trackTranscriptExported({
         scope: "selection",
         mechanism: "clipboard",
         kind: "full",
-        segments: selected.length,
+        segments: copied.length,
       });
     } catch {
       toast.error("Couldn't copy");

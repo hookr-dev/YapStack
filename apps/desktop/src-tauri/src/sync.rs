@@ -9936,15 +9936,10 @@ mod tests {
     #[test]
     fn cutover_migration_chain_without_speaker_id_succeeds() {
         let (_dir, path, svc) = migration_chain_fixture(false);
-        // Precondition: segments at 13 columns, no speaker_id.
+        // Precondition: segments without speaker_id.
         let cols = svc
             .select("SELECT name FROM pragma_table_info('segments')", &[])
             .unwrap();
-        assert_eq!(
-            cols.len(),
-            13,
-            "pre-v31 migration chain: 13-column segments"
-        );
         assert!(
             !cols
                 .iter()
@@ -10115,8 +10110,11 @@ mod tests {
         let cols = svc
             .select("SELECT name FROM pragma_table_info('segments')", &[])
             .unwrap();
-        assert_eq!(cols.len(), 14, "14-column segments");
-        assert_eq!(cols[13]["name"], serde_json::json!("speaker_id"));
+        assert!(
+            cols.iter()
+                .any(|r| r["name"] == serde_json::json!("speaker_id")),
+            "segments has speaker_id"
+        );
 
         let pre = synced_table_row_counts(&path).unwrap();
         perform_cutover(&path, &svc).expect("dev-DB (14-col) cutover must succeed");
@@ -10162,10 +10160,11 @@ mod tests {
     fn boot_heal_repairs_stale_trigger_arity_from_a_bare_alter() {
         let (_dir, path, svc) = migration_chain_fixture(true);
         perform_cutover(&path, &svc).expect("cutover");
-        // Reconstruct the OLD-BUILD state: `segments` CRRified at the 13-column shape with
-        // a matching 13-column trigger. We get there by rolling `speaker_id` back THROUGH
-        // the dance (so the machinery stays self-consistent, exactly as it was on that
-        // build) rather than hand-writing a trigger.
+        // Reconstruct the OLD-BUILD state: `segments` CRRified without `speaker_id`, with a
+        // matching trigger (13 columns then, 15 with the two added since). We get there by
+        // rolling `speaker_id` back THROUGH the dance (so the machinery stays
+        // self-consistent, exactly as it was on that build) rather than hand-writing a
+        // trigger.
         {
             let db = CrsqlDb::open(&path).unwrap();
             schema::crsql_alter(
@@ -10183,7 +10182,7 @@ mod tests {
                     |r| r.get(0),
                 )
                 .unwrap();
-            assert_eq!(cols, 13, "old-build shape: 13-column segments");
+            assert_eq!(cols, 15, "segments without speaker_id");
         }
         // Let the pool's WRITER connection observe the rolled-back shape before we bare-ALTER
         // through it. SQLite caches the schema per connection and only reloads on a
@@ -10192,19 +10191,20 @@ mod tests {
         // would spuriously fail in the test. (Not a production concern: this window only
         // exists because the test mutates the schema behind the live pool's back.)
         svc.execute("UPDATE segments SET text = text WHERE id = 'g1'", &[])
-            .expect("the rolled-back 13-column shape is self-consistent");
+            .expect("the rolled-back shape is self-consistent");
 
         // The pre-gate frontend ALTER: lands the column OUTSIDE the crsql alter dance.
         svc.execute("ALTER TABLE segments ADD COLUMN speaker_id INTEGER", &[])
             .unwrap();
 
-        // The owner's symptom, through the app's own connection.
+        // The owner's symptom, through the app's own connection. Two values per column and
+        // one more: 29 and 27 on the build that hit it.
         let err = svc
             .execute("UPDATE segments SET text = 'edited' WHERE id = 'g1'", &[])
             .expect_err("segment edit must fail on the stale-arity trigger");
         assert!(
-            err.to_string().contains("expected 29 values, got 27"),
-            "expected the owner's verbatim arity error, got: {err}"
+            err.to_string().contains("expected 33 values, got 31"),
+            "expected the owner's arity error, got: {err}"
         );
         // ...while inserts still work (their trigger passes PK values only).
         svc.execute(

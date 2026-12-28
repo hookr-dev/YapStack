@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use serde::Serialize;
+use yapstack_schema::VISIBLE_SEGMENT;
 
 use crate::sessions::SessionStatus;
 use crate::speakers::{speaker_label, ME};
@@ -109,10 +110,10 @@ impl Library {
                 })?;
 
         let mut talk: HashMap<String, f64> = HashMap::new();
-        Sql::new(
+        Sql::new(&format!(
             "SELECT source, speaker_id, SUM(chunk_duration_seconds) FROM segments \
-             WHERE session_id = ?1 AND deleted_at IS NULL AND hidden = 0 GROUP BY source, speaker_id",
-        )
+             WHERE session_id = ?1 AND {VISIBLE_SEGMENT} GROUP BY source, speaker_id",
+        ))
         .with(q.session_id.clone())
         .rows(&conn, |r| {
             Ok((
@@ -135,7 +136,8 @@ impl Library {
             Sql::new("SELECT id, source, speaker_id, text, audio_offset_seconds FROM segments");
         seg_sql
             .bind(" WHERE session_id = ?", q.session_id.clone())
-            .push(" AND deleted_at IS NULL AND hidden = 0");
+            .push(" AND ")
+            .push(VISIBLE_SEGMENT);
         if let Some(from) = q.from {
             seg_sql.bind(" AND audio_offset_seconds >= ?", from);
         }
@@ -415,6 +417,30 @@ mod tests {
         }
         assert!(pages > 2);
         assert_eq!(segments, 400);
+    }
+
+    #[test]
+    fn lines_the_app_hid_are_left_out_until_the_person_shows_them() {
+        let fx = Fixture::new();
+        fx.recorded("a", "Call", "2026-12-01 10:00:00", 60.0);
+        fx.segment("a", "them", "System", None, 0.0, "the budget is ready");
+        fx.segment("a", "copy", "Mic", None, 0.1, "the budget is ready");
+        let read = || {
+            let q = TranscriptQuery {
+                session_id: "a".into(),
+                ..Default::default()
+            };
+            let page = fx.library().transcript(&View::default(), &q).unwrap();
+            let turns: Vec<String> = page.turns.iter().map(|t| t.seg.clone()).collect();
+            let q = crate::SessionQuery::default();
+            let cards = fx.library().list_sessions(&View::default(), &q).unwrap();
+            (turns, cards.items[0].words)
+        };
+        assert_eq!(read(), (vec!["them".into(), "copy".into()], Some(8)));
+        fx.exec("UPDATE segments SET auto_hidden_by = 'duplicate:x' WHERE id = 'copy'");
+        assert_eq!(read(), (vec!["them".into()], Some(4)));
+        fx.exec("UPDATE segments SET keep_visible = 1 WHERE id = 'copy'");
+        assert_eq!(read().1, Some(8));
     }
 
     #[test]

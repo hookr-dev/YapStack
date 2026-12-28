@@ -17,6 +17,7 @@ use std::ops::Range;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use yapstack_schema::search_index::{needs_renumber, BLOCK_SIZE};
+use yapstack_schema::VISIBLE_SEGMENT;
 
 use crate::excerpt::{self, Snippet, CLOSE, OPEN};
 use crate::fts::{Query, Term};
@@ -586,7 +587,8 @@ impl Ctx<'_> {
         )
         .with(self.query.any())
         .bind(" AND segments_fts.rowid < ?", BLOCK_SIZE)
-        .push(" AND seg.deleted_at IS NULL AND seg.hidden = 0")
+        .push(" AND ")
+        .push(VISIBLE_SEGMENT)
         .rows(self.conn, |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows
             .into_iter()
@@ -1347,9 +1349,13 @@ mod tests {
         let before = all(&fx);
 
         // The same words in hidden and deleted segments, and in a hidden subfolder.
-        for (i, state) in ["hidden = 1", "deleted_at = datetime('now')"]
-            .iter()
-            .enumerate()
+        for (i, state) in [
+            "hidden = 1",
+            "deleted_at = datetime('now')",
+            "auto_hidden_by = 'duplicate:x'",
+        ]
+        .iter()
+        .enumerate()
         {
             for s in ["a", "c"] {
                 let id = format!("{s}-x{i}");

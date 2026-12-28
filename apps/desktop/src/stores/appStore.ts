@@ -91,8 +91,9 @@ import {
   updateSegmentText as dbUpdateSegmentText,
   softDeleteSegment as dbSoftDeleteSegment,
   softDeleteSegments as dbSoftDeleteSegments,
-  toggleSegmentHidden as dbToggleSegmentHidden,
   setSegmentsHidden as dbSetSegmentsHidden,
+  hideDuplicateLines as dbHideDuplicateLines,
+  showDuplicateLines as dbShowDuplicateLines,
   createManualSession as dbCreateManualSession,
   deleteFolder as dbDeleteFolder,
   updateFolderParent as dbUpdateFolderParent,
@@ -426,6 +427,8 @@ export interface Settings {
   /// speaker id; `normalizeSpeakerNames` reads both. Labels resolve through
   /// `resolveSpeakerLabel`.
   speakerNames: Record<string, Record<string, string>>;
+  /// Sessions whose offer to hide copied lines was dismissed on this device.
+  dismissedCopiedLines: string[];
   language: string;
   mixConfig: MixConfigDto;
   bufferMaxSeconds: number;
@@ -883,7 +886,6 @@ interface AppState {
   // Segment editing actions
   editSegmentText: (segmentId: string, newText: string) => Promise<void>;
   deleteSegment: (segmentId: string) => Promise<void>;
-  toggleSegmentHidden: (segmentId: string) => Promise<void>;
   showHiddenSegments: boolean;
   setShowHiddenSegments: (show: boolean) => void;
   refreshViewSessionSegments: () => Promise<void>;
@@ -911,6 +913,13 @@ interface AppState {
   setSegmentAnchor: (id: string | null) => void;
   deleteSegments: (ids: string[]) => Promise<void>;
   setSegmentsHidden: (ids: string[], hidden: boolean) => Promise<void>;
+  /** Hide the user's copies of lines the speakers played, and leave `keep` for good.
+   *  Rejects on failure: the review shows the error and stays open. */
+  hideDuplicateLines: (sessionId: string, ids: string[], keep: string[]) => Promise<void>;
+  /** Don't bring up this session's copied lines again. */
+  dismissCopiedLines: (sessionId: string) => void;
+  /** Undo those runs, leaving the user's own hides alone. */
+  showDuplicateLines: (sessionId: string, runs: string[]) => Promise<void>;
 
   // Sidebar
   toggleSidebar: () => void;
@@ -1142,6 +1151,7 @@ const defaultSettings: Settings = {
   coreMlSwitchFailure: null,
   diarizationEnabled: false,
   speakerNames: {},
+  dismissedCopiedLines: [],
   language: "en",
   mixConfig: { mic_gain: 1.0, system_gain: 1.0, normalize: false },
   bufferMaxSeconds: 300,
@@ -3173,21 +3183,9 @@ function createAppStore() {
         try {
           await dbSoftDeleteSegment(segmentId);
           await get().refreshViewSessionSegments();
+          await get().loadSessions();
         } catch (e) {
           reportDbFailure("deleteSegment", "Couldn't delete segment", e);
-        }
-      },
-
-      toggleSegmentHidden: async (segmentId: string) => {
-        try {
-          await dbToggleSegmentHidden(segmentId);
-          await get().refreshViewSessionSegments();
-        } catch (e) {
-          reportDbFailure(
-            "toggleSegmentHidden",
-            "Couldn't change segment visibility",
-            e,
-          );
         }
       },
 
@@ -3271,6 +3269,7 @@ function createAppStore() {
             lastSelectedSegmentId: null,
           });
           await get().refreshViewSessionSegments();
+          await get().loadSessions();
         } catch (e) {
           reportDbFailure("deleteSegments", "Couldn't delete segments", e);
         }
@@ -3281,12 +3280,46 @@ function createAppStore() {
         try {
           await dbSetSegmentsHidden(ids, hidden);
           await get().refreshViewSessionSegments();
+          await get().loadSessions();
         } catch (e) {
           reportDbFailure(
             "setSegmentsHidden",
             "Couldn't update segment visibility",
             e,
           );
+        }
+      },
+
+      hideDuplicateLines: async (sessionId, ids, keep) => {
+        try {
+          // Kept lines first: if that fails, nothing has been hidden.
+          await dbSetSegmentsHidden(keep, false);
+          if (ids.length > 0) await dbHideDuplicateLines(sessionId, ids);
+          await get().refreshViewSessionSegments();
+          await get().loadSessions();
+        } catch (e) {
+          logDbFailure("hideDuplicateLines", e);
+          throw e;
+        }
+      },
+
+      dismissCopiedLines: (sessionId) => {
+        const { settings } = get();
+        set({
+          settings: {
+            ...settings,
+            dismissedCopiedLines: [...settings.dismissedCopiedLines, sessionId],
+          },
+        });
+      },
+
+      showDuplicateLines: async (sessionId, runs) => {
+        try {
+          await dbShowDuplicateLines(sessionId, runs);
+          await get().refreshViewSessionSegments();
+          await get().loadSessions();
+        } catch (e) {
+          reportDbFailure("showDuplicateLines", "Couldn't bring the lines back", e);
         }
       },
 
