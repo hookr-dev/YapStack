@@ -162,39 +162,90 @@ mod tests {
             .unwrap()
     }
 
-    /// A row the app saved before it knew the length or the device keeps both unknown,
-    /// even when its rewrite arrives after the update.
+    /// A library as the version before v38 left it, holding dictation `a`.
+    fn library_before_v38(path: &std::path::Path) -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute_batch(yapstack_schema::SQLX_MIGRATIONS_DDL)
+            .unwrap();
+        for m in yapstack_schema::migrations() {
+            if m.version < 38 {
+                conn.execute_batch(m.sql).unwrap();
+                conn.execute(
+                    "INSERT INTO _sqlx_migrations \
+                     (version, description, success, checksum, execution_time) \
+                     VALUES (?1, '', 1, x'', 0)",
+                    [m.version],
+                )
+                .unwrap();
+            }
+        }
+        conn.execute_batch(
+            "INSERT INTO dictation_history (id, slot_id, slot_name, input_text, \
+             output_text, output_action, created_at) \
+             VALUES ('a', '3', 'Engineer', 'um hi', 'Hi.', 'paste', '2026-12-04 14:00:00')",
+        )
+        .unwrap();
+        conn
+    }
+
     #[test]
-    fn dictations_from_before_the_update_stay_unknown() {
+    fn the_update_labels_the_dictations_the_phone_already_has() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("yapstack.db");
-        {
-            let conn = rusqlite::Connection::open(&path).unwrap();
-            conn.execute_batch(yapstack_schema::SQLX_MIGRATIONS_DDL)
-                .unwrap();
-            for m in yapstack_schema::migrations() {
-                if m.version <= 37 {
-                    conn.execute_batch(m.sql).unwrap();
-                    conn.execute(
-                        "INSERT INTO _sqlx_migrations \
-                         (version, description, success, checksum, execution_time) \
-                         VALUES (?1, '', 1, x'', 0)",
-                        [m.version],
-                    )
-                    .unwrap();
-                }
-            }
-            conn.execute_batch(
-                "INSERT INTO dictation_history (id, slot_id, slot_name, input_text, \
-                 output_text, output_action, created_at) \
-                 VALUES ('a', '3', 'Engineer', 'um hi', 'Hi.', 'paste', '2026-12-04 14:00:00')",
-            )
-            .unwrap();
-        }
+        drop(library_before_v38(&path));
+
         let db = LibraryDatabase::open(path.to_string_lossy().into_owned()).unwrap();
+        assert_eq!(device_type(&db, "a").as_deref(), Some("iphone"));
+        // Its length was never saved, and a rewrite that arrives now doesn't make one up.
         assert!(!db.insert_dictation(entry("a", 1_796_392_800)).unwrap());
         assert_eq!(db.dictations().unwrap()[0].duration_seconds, None);
-        assert_eq!(device_type(&db, "a"), None);
+    }
+
+    /// Labelling happens with v38 or not at all: when it can't finish, the next open does both.
+    #[test]
+    fn an_update_that_stops_while_labelling_starts_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("yapstack.db");
+        library_before_v38(&path)
+            .execute_batch(
+                "CREATE TRIGGER stop BEFORE UPDATE ON dictation_history \
+                 BEGIN SELECT RAISE(ABORT, 'stopped'); END;",
+            )
+            .unwrap();
+        let open = || LibraryDatabase::open(path.to_string_lossy().into_owned());
+        assert!(open().is_err());
+
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let (newest, has_column): (i64, bool) = conn
+            .query_row(
+                "SELECT (SELECT max(version) FROM _sqlx_migrations), \
+                 EXISTS(SELECT 1 FROM pragma_table_info('dictation_history') \
+                 WHERE name = 'recording_device_type')",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((newest, has_column), (37, false));
+        conn.execute_batch("DROP TRIGGER stop").unwrap();
+        drop(conn);
+        assert_eq!(
+            device_type(&open().unwrap(), "a").as_deref(),
+            Some("iphone")
+        );
+    }
+
+    /// The outbox can hold a dictation for days before the app opens.
+    #[test]
+    fn a_dictation_that_waited_keeps_the_time_it_was_made() {
+        let (_dir, db) = open_temp();
+        db.insert_dictation(entry("a", 1_796_392_800)).unwrap();
+        let stored: String = db
+            .writer
+            .lock()
+            .unwrap()
+            .query_row("SELECT created_at FROM dictation_history", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(stored, "2026-12-04 14:00:00");
     }
 
     #[test]

@@ -1,13 +1,11 @@
 //! The phone's writes to the library, in the desktop's row shapes. Nothing
-//! device-specific (audio paths, device ids) goes into these synced tables, only
-//! that it was an iPhone: a recording's audio stays a device-local file named by
-//! its session id.
+//! device-specific (audio paths, device ids) goes into these synced tables: a
+//! recording's audio stays a device-local file named by its session id.
 
 use std::collections::HashMap;
 
 use rusqlite::{params, OptionalExtension};
 use yapstack_library::markdown::markdown_to_note_html;
-use yapstack_schema::DeviceType;
 
 use crate::library::{LibraryDatabase, LibraryError};
 
@@ -41,10 +39,9 @@ impl LibraryDatabase {
         let tx = conn.transaction()?;
         let inserted = tx.execute(
             "INSERT INTO sessions (id, title, created_at, updated_at, source, status, \
-             duration_seconds, total_segments, is_pinned, pinned_at, session_type, \
-             recording_device_type) \
+             duration_seconds, total_segments, is_pinned, pinned_at, session_type) \
              VALUES (?1, ?2, datetime(?3, 'unixepoch'), datetime(?3, 'unixepoch'), 'MicOnly', \
-             'completed', ?4, ?5, ?6, CASE WHEN ?6 THEN datetime('now') END, 'transcription', ?7) \
+             'completed', ?4, ?5, ?6, CASE WHEN ?6 THEN datetime('now') END, 'transcription') \
              ON CONFLICT(id) DO NOTHING",
             params![
                 session.id,
@@ -53,7 +50,6 @@ impl LibraryDatabase {
                 session.duration_seconds,
                 session.segments.len() as i64,
                 session.pinned,
-                DeviceType::Iphone.as_str(),
             ],
         )?;
         if inserted == 0 {
@@ -278,15 +274,6 @@ mod tests {
             })
             .unwrap();
         assert_eq!(source, "Mic");
-        // The type says iPhone. The id stays empty: the phone has no sync identity.
-        let device: (Option<String>, Option<String>) = conn
-            .query_row(
-                "SELECT recording_device_type, recording_device_id FROM sessions WHERE id = 'a'",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(device, (Some("iphone".into()), None));
     }
 
     #[test]
