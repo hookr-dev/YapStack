@@ -213,8 +213,9 @@ export function AppSidebar() {
                 View all &rarr;
               </Button>
             </div>
-            <CollapsibleContent>
-              <div className="px-2 pb-1 space-y-0.5">
+            {/* Room for the first row's focus ring inside the content's clip. */}
+            <CollapsibleContent className="-mt-0.75">
+              <div className="space-y-0.5 px-2 pt-0.75 pb-1">
                 {recentDictations.map((entry) => (
                   <DictationTrayItem key={entry.id} entry={entry} />
                 ))}

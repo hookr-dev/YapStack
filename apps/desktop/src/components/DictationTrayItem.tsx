@@ -34,15 +34,13 @@ export function DictationTrayItem({ entry }: { entry: DbDictationHistory }) {
           <span className="flex-1 truncate text-left">
             {entry.output_text}
           </span>
-          {/* One cell, so the text doesn't move when Copy takes the time's place. */}
+          {/* One cell, so the text doesn't move when Copy takes the time's place.
+              Faded, not hidden, so screen readers always get both. */}
           <span className="grid shrink-0 justify-items-end text-2xs tabular-nums *:[grid-area:1/1]">
-            <span className="group-hover/item:invisible group-focus-visible/item:invisible">
+            <span className="group-hover/item:opacity-0 group-focus-visible/item:opacity-0">
               {formatRelativeTime(entry.created_at)}
             </span>
-            <span
-              aria-hidden
-              className="invisible group-hover/item:visible group-focus-visible/item:visible"
-            >
+            <span className="opacity-0 group-hover/item:opacity-100 group-focus-visible/item:opacity-100">
               Copy
             </span>
           </span>

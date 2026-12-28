@@ -57,7 +57,7 @@ it("copies one of the five latest dictations with a click", async () => {
   const user = userEvent.setup();
   show();
   expect(screen.queryByText("Said six")).toBeNull();
-  await user.click(screen.getByText("Said four"));
+  await user.click(screen.getByRole("button", { name: /^Said four.*Copy$/ }));
   expect(await navigator.clipboard.readText()).toBe("Said four");
 });
 
