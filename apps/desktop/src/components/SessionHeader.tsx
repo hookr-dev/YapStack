@@ -38,6 +38,7 @@ import { isSegmentHidden, withoutHiddenByApp } from "@/lib/segment-visibility";
 import { speakersFromNames } from "@/lib/speakers";
 import { exportTranscriptToFile } from "@/lib/transcript-export";
 import { trackTranscriptExported } from "@/lib/analytics";
+import { useAfterClose } from "@/hooks/useAfterClose";
 import { formatDuration, formatElapsed } from "@/lib/utils";
 import { log } from "@/lib/logger";
 import { ICON_MAP } from "@/lib/folder-constants";
@@ -208,7 +209,7 @@ export function SessionHeader({
   const hasAudioFile = !isRecording && viewSessionParts.length > 0;
   const hasTranscript = exportable.length > 0;
   const hasStats = hasSessionStats(session, activeSessionId);
-  const openStatsOnClose = useRef(false);
+  const { afterClose, onCloseAutoFocus } = useAfterClose();
   const hasManageActions = canResume || folderTree.length > 0;
   const hasContentActions = hasAudioFile || hasTranscript || !!onReviewCopiedLines || hasStats;
 
@@ -421,16 +422,7 @@ export function SessionHeader({
             <MoreHorizontal className="h-4 w-4" />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent
-          align="end"
-          onCloseAutoFocus={(e) => {
-            // The stats take the focus. Given back to this button, it would close them.
-            if (!openStatsOnClose.current) return;
-            openStatsOnClose.current = false;
-            e.preventDefault();
-            openSessionStats();
-          }}
-        >
+        <DropdownMenuContent align="end" onCloseAutoFocus={onCloseAutoFocus}>
           {canResume && (
             <DropdownMenuItem onClick={() => resumeSession(session.id)}>
               <Mic />
@@ -471,11 +463,7 @@ export function SessionHeader({
           {hasManageActions && hasContentActions && <DropdownMenuSeparator />}
 
           {hasStats && (
-            <DropdownMenuItem
-              onClick={() => {
-                openStatsOnClose.current = true;
-              }}
-            >
+            <DropdownMenuItem onClick={() => afterClose(openSessionStats)}>
               <ChartNoAxesColumn />
               Session stats
             </DropdownMenuItem>
@@ -494,7 +482,7 @@ export function SessionHeader({
             </DropdownMenuItem>
           )}
           {onReviewCopiedLines && (
-            <DropdownMenuItem onClick={onReviewCopiedLines}>
+            <DropdownMenuItem onClick={() => afterClose(onReviewCopiedLines)}>
               <EyeOff />
               Review copied lines
             </DropdownMenuItem>

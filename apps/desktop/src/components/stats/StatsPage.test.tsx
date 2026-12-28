@@ -291,7 +291,7 @@ describe("shares on the Stats page", () => {
   it("shows the usual share, and each session's beside its length", async () => {
     const section = await sessions();
     await section.findByText("18–34%");
-    section.getByText("How much of the talking was you, across 14 recent calls");
+    section.getByText("How much of the talking was you or anyone near you, across 14 recent calls");
     await userEvent.click(section.getByRole("button", { name: /Recording 1.*30 min ?You 10%/ }));
     expect(openSession).toHaveBeenCalledWith("r1");
   });
@@ -309,7 +309,7 @@ describe("shares on the Stats page", () => {
     const section = await sessions();
     await section.findByText("Not yet");
     section.getByText(
-      "6 of the 10 calls it needs. Calls from the last 90 days count if they last 10 minutes or more, with 5 minutes of talking between the two sides and no copied lines.",
+      "How much of the talking was you or anyone near you. 6 of the 10 calls it needs. Calls from the last 90 days count if they last 10 minutes or more, with 5 minutes of talking between the two sides and no copied lines.",
     );
   });
 
@@ -378,6 +378,7 @@ describe("where the keyboard lands on the Stats page", () => {
     const backTo = { type: "pinned" } as const;
     useAppStore.setState({
       currentView: "note-list",
+      sessions: [makeSession({ id: "s" })],
       listFilter: { type: "stats", focus: "usualShare", backTo, backToSession: "s" },
     });
     render(<StatsPage />, { wrapper: TooltipProvider });
@@ -392,6 +393,20 @@ describe("where the keyboard lands on the Stats page", () => {
     await userEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(openSession).toHaveBeenLastCalledWith("s");
     expect(filter()).toEqual(backTo);
+  });
+
+  it("goes back to the list when the session has been deleted", async () => {
+    const backTo = { type: "pinned" } as const;
+    useAppStore.setState({
+      currentView: "note-list",
+      sessions: [],
+      listFilter: { type: "stats", backTo, backToSession: "s" },
+    });
+    render(<StatsPage />, { wrapper: TooltipProvider });
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(openSession).not.toHaveBeenCalled();
+    expect(filter()).toEqual(backTo);
+    expect(useAppStore.getState().currentView).toBe("note-list");
   });
 
   it("stays put when the session didn't open", async () => {

@@ -3,26 +3,28 @@ import { ChartNoAxesColumn } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useAfterClose } from "@/hooks/useAfterClose";
 import { getSessionStats, type DbSegment } from "@/lib/db";
 import type { SessionStats, UsualShare, WithoutStats } from "@/lib/types";
 import { useAppStore } from "@/stores/appStore";
 import { percent, usualRange } from "./format";
 
-/// Why there is no share.
+/// Why there is no share, by what was recorded: in a meeting in person, everyone is
+/// on the microphone.
 const WITHOUT: Record<WithoutStats, string> = {
   notRecorded: "Stats are for finished recordings.",
   nothingSaid: "The transcript shows no speech.",
   oneTrack: "An iPhone records everyone in one track, so your share can't be worked out.",
-  onlyYou: "Only your side was recorded, so there's nothing to compare it with.",
-  onlyOthers: "Only the other side was recorded, so there's no share to show.",
-  // Not "you didn't speak": they may have hidden or deleted what they said.
-  noneFromYou: "The transcript shows no speech from you.",
-  noneFromOthers: "The transcript shows no speech from anyone else.",
+  onlyYou: "Only the microphone was recorded, so there's nothing to compare it with.",
+  onlyOthers: "Only the computer's sound was recorded, so there's no share to show.",
+  // "Shows", because lines may have been hidden or deleted.
+  noneFromYou: "The transcript shows no speech from the microphone.",
+  noneFromOthers: "The transcript shows no speech from the computer.",
   short: "Your share needs a call of 10 minutes or more.",
   littleSpeech: "Your share needs 5 minutes of speech or more.",
-  copiedLines: "Your share isn't shown until you hide the lines that came from the speakers.",
-  copiesWithoutShare:
-    "Some lines marked as yours came from the speakers, so your share can't be worked out.",
+  copiedLines:
+    "The microphone picked up the speakers, so your share isn't shown until you hide those lines.",
+  copiesWithoutShare: "The microphone picked up the speakers, so your share can't be worked out.",
 };
 
 /// Worked out again whenever the lines change: hiding one, or a synced edit, can
@@ -55,8 +57,9 @@ interface Props {
 
 /// A finished recording's length and line count, which open the user's own part in
 /// it. Give it the session's id as its key: open belongs to one session.
-export function SessionStatsButton({ summary, ...props }: Props & { summary: string }) {
+export function SessionStatsButton({ summary, onReview, ...props }: Props & { summary: string }) {
   const [open, setOpen] = useState(false);
+  const { afterClose, onCloseAutoFocus } = useAfterClose();
   useEffect(() => {
     const handler = () => setOpen(true);
     window.addEventListener("yapstack:open-session-stats", handler);
@@ -80,14 +83,28 @@ export function SessionStatsButton({ summary, ...props }: Props & { summary: str
         </TooltipTrigger>
         <TooltipContent aria-hidden="true">Session stats</TooltipContent>
       </Tooltip>
-      <PopoverContent align="end" aria-label="Session stats" className="text-xs">
-        <Stats {...props} close={() => setOpen(false)} />
+      <PopoverContent
+        align="end"
+        aria-label="Session stats"
+        className="text-xs"
+        onCloseAutoFocus={onCloseAutoFocus}
+      >
+        <Stats
+          {...props}
+          onReview={
+            onReview &&
+            (() => {
+              afterClose(onReview);
+              setOpen(false);
+            })
+          }
+        />
       </PopoverContent>
     </Popover>
   );
 }
 
-function Stats({ sessionId, segments, onReview, close }: Props & { close: () => void }) {
+function Stats({ sessionId, segments, onReview }: Props) {
   const { stats, retry } = useSessionStats(sessionId, segments);
   if (!stats) return <Loading />;
   if (stats === "failed") {
@@ -111,14 +128,7 @@ function Stats({ sessionId, segments, onReview, close }: Props & { close: () => 
       action={
         stats.reason === "copiedLines" &&
         onReview && (
-          <Button
-            variant="outline"
-            size="xs"
-            onClick={() => {
-              close();
-              onReview();
-            }}
-          >
+          <Button variant="outline" size="xs" onClick={onReview}>
             Review copied lines
           </Button>
         )

@@ -1,5 +1,5 @@
 import type { ReactElement } from "react";
-import { render as renderBare, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { act, render as renderBare, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
@@ -195,9 +195,19 @@ describe("SessionHeader — session stats", () => {
     await userEvent.click(screen.getByRole("button", { name: "Session actions" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Session stats" }));
     await screen.findByRole("dialog", { name: "Session stats" });
-    // Still there once the menu has gone and given up the focus.
+    // The menu has gone, and its button hasn't taken the focus, which would close them.
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-    expect(screen.getByRole("dialog", { name: "Session stats" })).toBeInTheDocument();
+    await act(() => new Promise((resolve) => setTimeout(resolve)));
+    const stats = screen.getByRole("dialog", { name: "Session stats" });
+    expect(stats.contains(document.activeElement)).toBe(true);
+  });
+
+  it("closes them when another session takes the page", async () => {
+    const { rerender } = header();
+    await userEvent.click(screen.getByRole("button", { name: /^Session stats/ }));
+    await screen.findByRole("dialog", { name: "Session stats" });
+    rerender(<SessionHeader session={makeSession({ id: "next" })} />);
+    expect(screen.queryByRole("dialog", { name: "Session stats" })).toBeNull();
   });
 
   it("only shows the length and count of an unfinished recording", () => {

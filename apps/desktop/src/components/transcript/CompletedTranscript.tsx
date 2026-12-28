@@ -91,7 +91,13 @@ function ReviewBar({
           </Button>
         </div>
         <div className="flex flex-wrap items-center gap-1">
-          <Button size="xs" variant="quiet" disabled={busy} onClick={onCancel}>
+          <Button
+            size="xs"
+            variant="quiet"
+            autoFocus={copies.length < 2}
+            disabled={busy}
+            onClick={onCancel}
+          >
             Cancel
           </Button>
           <Button

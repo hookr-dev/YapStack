@@ -27,6 +27,7 @@ export function StatsPage() {
   const listFilter = useAppStore((s) => s.listFilter);
   const setListFilter = useAppStore((s) => s.setListFilter);
   const openSession = useAppStore((s) => s.openSession);
+  const sessions = useAppStore((s) => s.sessions);
   const { backTo, backToSession } = listFilter;
   const periodKey = listFilter.period ?? "fourWeeks";
   const nothingYet = stats && !stats.hasDictations && !stats.hasRecordings;
@@ -72,6 +73,11 @@ export function StatsPage() {
               size="icon-xs"
               aria-label="Back"
               onClick={async () => {
+                // Deleted since: only the list under it is left to go back to.
+                if (!sessions.some((s) => s.id === backToSession)) {
+                  setListFilter(backTo ?? { type: "all" });
+                  return;
+                }
                 await openSession(backToSession);
                 // Only once it has opened: while this page shows, it would change.
                 if (useAppStore.getState().currentView === "note-detail") {
@@ -322,6 +328,9 @@ function Sessions({ stats, period }: { stats: PersonalStats; period: StatsPeriod
   );
 }
 
+/** Also what the share beside each session means. */
+const SHARE_IS = "How much of the talking was you or anyone near you";
+
 function UsualShare({ stats, error, reload }: ReturnType<typeof useCallStats>) {
   const label = (
     <span tabIndex={-1} data-focus="usualShare" className="outline-none">
@@ -346,10 +355,10 @@ function UsualShare({ stats, error, reload }: ReturnType<typeof useCallStats>) {
       label={label}
       description={
         !stats
-          ? "How much of the talking was you"
+          ? SHARE_IS
           : stats.usual
-            ? `How much of the talking was you, across ${stats.usualCalls} recent calls`
-            : `${stats.usualCalls} of the 10 calls it needs. Calls from the last 90 days count if they last 10 minutes or more, with 5 minutes of talking between the two sides and no copied lines.`
+            ? `${SHARE_IS}, across ${stats.usualCalls} recent calls`
+            : `${SHARE_IS}. ${stats.usualCalls} of the 10 calls it needs. Calls from the last 90 days count if they last 10 minutes or more, with 5 minutes of talking between the two sides and no copied lines.`
       }
       control={
         stats?.usual ? (

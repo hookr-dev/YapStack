@@ -105,13 +105,13 @@ describe("SessionStatsButton", () => {
 
   it.each<[WithoutStats, string]>([
     ["oneTrack", "An iPhone records everyone in one track, so your share can't be worked out."],
-    ["onlyYou", "Only your side was recorded, so there's nothing to compare it with."],
-    ["onlyOthers", "Only the other side was recorded, so there's no share to show."],
+    ["onlyYou", "Only the microphone was recorded, so there's nothing to compare it with."],
+    ["onlyOthers", "Only the computer's sound was recorded, so there's no share to show."],
     ["short", "Your share needs a call of 10 minutes or more."],
     ["littleSpeech", "Your share needs 5 minutes of speech or more."],
     ["nothingSaid", "The transcript shows no speech."],
-    ["noneFromYou", "The transcript shows no speech from you."],
-    ["noneFromOthers", "The transcript shows no speech from anyone else."],
+    ["noneFromYou", "The transcript shows no speech from the microphone."],
+    ["noneFromOthers", "The transcript shows no speech from the computer."],
   ])("says why there are none: %s", async (reason, line) => {
     getSessionStats.mockResolvedValue(without(reason));
     await open();
@@ -124,7 +124,7 @@ describe("SessionStatsButton", () => {
     getSessionStats.mockResolvedValue(without("copiedLines"));
     await open({ onReview });
     await screen.findByText(
-      "Your share isn't shown until you hide the lines that came from the speakers.",
+      "The microphone picked up the speakers, so your share isn't shown until you hide those lines.",
     );
     await userEvent.click(screen.getByRole("button", { name: "Review copied lines" }));
     expect(onReview).toHaveBeenCalledOnce();
@@ -135,7 +135,7 @@ describe("SessionStatsButton", () => {
     getSessionStats.mockResolvedValue(without("copiesWithoutShare"));
     await open({ onReview });
     await screen.findByText(
-      "Some lines marked as yours came from the speakers, so your share can't be worked out.",
+      "The microphone picked up the speakers, so your share can't be worked out.",
     );
     expect(screen.queryByRole("button", { name: "Review copied lines" })).toBeNull();
   });
@@ -143,7 +143,7 @@ describe("SessionStatsButton", () => {
   it("works the stats out again when the lines change", async () => {
     getSessionStats.mockResolvedValueOnce(without("copiedLines"));
     const { rerender } = await open();
-    await screen.findByText(/until you hide the lines/);
+    await screen.findByText(/until you hide those lines/);
     rerender(element());
     await screen.findByText("You 8%");
   });
