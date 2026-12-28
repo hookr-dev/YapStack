@@ -7,13 +7,13 @@
 //! long when the clocks change. The database doesn't keep the zone a row was
 //! made in, so after travel older rows are read in the new zone.
 
-use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone};
+use chrono::{DateTime, Duration, NaiveDate, TimeZone};
 use rusqlite::Connection;
 use unicode_segmentation::UnicodeSegmentation;
 use yapstack_schema::DeviceType;
 
 use crate::sql::Sql;
-use crate::time::{at, db_time, parse_db};
+use crate::time::{at, db_time, monday_of, parse_db};
 use crate::Result;
 
 const WEEKS: i64 = 4;
@@ -102,10 +102,6 @@ pub struct Recording {
 /// without spaces, such as Chinese, count by character.
 pub fn word_count(text: &str) -> u32 {
     text.unicode_words().count() as u32
-}
-
-fn monday_of(date: NaiveDate) -> NaiveDate {
-    date - Duration::days(date.weekday().num_days_from_monday().into())
 }
 
 /// The first day of the four weeks up to `today`.

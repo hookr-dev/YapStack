@@ -1,6 +1,6 @@
 # 0017. Dictations say what kind of device made them
 
-- **Status**: Proposed
+- **Status**: Accepted
 - **Date**: 2026-12-27
 - **Companion**: ADR 0006 (synced schema evolution), ADR 0014 (Rust owns the schema), ADR 0016 (the same way of adding a synced column).
 
