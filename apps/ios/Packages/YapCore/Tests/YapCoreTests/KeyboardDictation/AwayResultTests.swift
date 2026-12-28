@@ -8,46 +8,46 @@ struct AwayResultTests {
     static let privateOrigin = DictationOrigin(requestID: UUID(), startedInPrivateField: true)
 
     @Test func wordsTheAppGroupTakesLeaveNothingToShow() {
-        var handedOff: String?
-        let away = AwayResult.of(.text("Hi there."), from: Self.origin) { handedOff = $0; return true }
+        var handedOff: (String, TimeInterval)?
+        let away = AwayResult.of(.text("Hi there.", duration: 2.5), from: Self.origin) { handedOff = ($0, $1); return true }
         #expect(away == nil)
-        #expect(handedOff == "Hi there.")
+        #expect(handedOff?.0 == "Hi there." && handedOff?.1 == 2.5)
     }
 
     /// The App Group couldn't take the words. The recording didn't stop early, and the words
     /// must still reach the next appearance.
     @Test(arguments: [origin, privateOrigin])
     func wordsTheAppGroupRefusesAreKeptForTheNextAppearance(_ origin: DictationOrigin) {
-        let away = AwayResult.of(.text("Hi there."), from: origin) { _ in false }
-        #expect(away == .words("Hi there.", origin: origin))
+        let away = AwayResult.of(.text("Hi there.", duration: 2.5), from: origin) { _, _ in false }
+        #expect(away == .words("Hi there.", duration: 2.5, origin: origin))
     }
 
     @Test func recordingThatStoppedEarlySaysSo() {
-        #expect(AwayResult.of(.failed(.stoppedEarly), from: Self.origin) { _ in true } == .failure(.inKeyboard(.stoppedEarly, audioSaved: true)))
-        #expect(AwayResult.of(.failed(.recognition), from: Self.privateOrigin) { _ in true } == .failure(.inKeyboard(.recognition, audioSaved: false)))
+        #expect(AwayResult.of(.failed(.stoppedEarly), from: Self.origin) { _, _ in true } == .failure(.inKeyboard(.stoppedEarly, audioSaved: true)))
+        #expect(AwayResult.of(.failed(.recognition), from: Self.privateOrigin) { _, _ in true } == .failure(.inKeyboard(.recognition, audioSaved: false)))
     }
 
     @Test func soundWithoutWordsKeepsItsAudioUnlessPrivate() {
-        #expect(AwayResult.of(.noWords, from: Self.origin) { _ in true } == .failure(.dictation(.transcription(.noSpeech, audio: .saved))))
-        #expect(AwayResult.of(.noWords, from: Self.privateOrigin) { _ in true } == .failure(.dictation(.transcription(.noSpeech, audio: .nothingToSave))))
+        #expect(AwayResult.of(.noWords, from: Self.origin) { _, _ in true } == .failure(.dictation(.transcription(.noSpeech, audio: .saved))))
+        #expect(AwayResult.of(.noWords, from: Self.privateOrigin) { _, _ in true } == .failure(.dictation(.transcription(.noSpeech, audio: .nothingToSave))))
     }
 
     @Test(arguments: [InKeyboardOutcome.noSpeech, .discarded])
     func silenceAndDiscardShowNothing(_ outcome: InKeyboardOutcome) {
         var asked = false
-        #expect(AwayResult.of(outcome, from: Self.origin) { _ in asked = true; return true } == nil)
+        #expect(AwayResult.of(outcome, from: Self.origin) { _, _ in asked = true; return true } == nil)
         #expect(!asked)
     }
 
     /// The record left on disk while the words are only in memory names the request, never the words.
     @Test func heldWordsLeaveARecordWithoutTheirText() throws {
         let now = Date()
-        let held = try #require(AwayResult.of(.text("Hi there."), from: Self.origin) { _ in false })
+        let held = try #require(AwayResult.of(.text("Hi there.", duration: 2.5), from: Self.origin) { _, _ in false })
         let record = try #require(held.record(heldAt: now))
         #expect(record == HeldWordsRecord(result: UndeliveredResult(requestID: Self.origin.requestID, audio: .saved), heldAt: now))
         let data = try JSONEncoder().encode(record)
         #expect(!String(decoding: data, as: UTF8.self).contains("Hi there"))
-        let privateHeld = try #require(AwayResult.of(.text("Hi."), from: Self.privateOrigin) { _ in false })
+        let privateHeld = try #require(AwayResult.of(.text("Hi.", duration: 1), from: Self.privateOrigin) { _, _ in false })
         #expect(privateHeld.record()?.result.audio == .nothingToSave)
         #expect(AwayResult.failure(.inKeyboard(.stoppedEarly, audioSaved: true)).record() == nil)
     }

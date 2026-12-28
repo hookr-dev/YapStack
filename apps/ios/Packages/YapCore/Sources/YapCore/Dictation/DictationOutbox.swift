@@ -15,10 +15,13 @@ public struct DictationRecord: Codable, Equatable, Sendable {
     /// True only when the AI actually rewrote the text.
     public let aiRewrote: Bool
     public let createdAt: Date
+    /// How long the captured audio was, pauses in speech included, which is what the desktop
+    /// saves. Nil when it isn't known, as in a file written before the length was kept.
+    public let duration: TimeInterval?
 
     public init(
         id: UUID = UUID(), slotID: String, slotName: String, raw: String, output: String,
-        aiPrompt: String?, aiRewrote: Bool, createdAt: Date = Date()
+        aiPrompt: String?, aiRewrote: Bool, createdAt: Date = Date(), duration: TimeInterval? = nil
     ) {
         self.id = id
         self.slotID = slotID
@@ -28,6 +31,7 @@ public struct DictationRecord: Codable, Equatable, Sendable {
         self.aiPrompt = aiPrompt
         self.aiRewrote = aiRewrote
         self.createdAt = createdAt
+        self.duration = duration
     }
 
     /// The record of a held or finished dictation, or nil when it started in a private field or
@@ -35,17 +39,20 @@ public struct DictationRecord: Codable, Equatable, Sendable {
     public init?(_ input: RewriteInput, ai: AIStep, fieldNowPrivate: Bool) {
         guard !input.startedInPrivateField, !fieldNowPrivate else { return nil }
         let text = DictatedText(slotID: input.slot.id, slotName: input.slot.name, raw: input.raw, polished: input.polished, ai: ai)
-        self.init(text, slot: input.slot, id: input.id, createdAt: input.createdAt)
+        self.init(text, slot: input.slot, id: input.id, createdAt: input.createdAt, duration: input.duration)
     }
 
     /// The record of a dictation under `slot`, or nil for a private field, which leaves none.
-    public init?(_ text: DictatedText, slot: DictationSlot, id: UUID = UUID(), createdAt: Date = Date()) {
+    public init?(
+        _ text: DictatedText, slot: DictationSlot, id: UUID = UUID(), createdAt: Date = Date(),
+        duration: TimeInterval? = nil
+    ) {
         if case .privateField = text.ai { return nil }
         let rewrote = if case .rewritten = text.ai { true } else { false }
         self.init(
             id: id, slotID: text.slotID, slotName: text.slotName, raw: text.raw, output: text.text,
             aiPrompt: slot.rewritesText ? slot.prompt : nil, aiRewrote: rewrote,
-            createdAt: createdAt
+            createdAt: createdAt, duration: duration
         )
     }
 }

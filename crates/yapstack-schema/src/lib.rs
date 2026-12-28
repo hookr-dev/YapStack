@@ -8,10 +8,12 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags};
 
+mod device_type;
 mod migrations;
 pub mod paths;
 pub mod search_index;
 
+pub use device_type::DeviceType;
 pub use migrations::{migrations, Migration, MigrationKind, SchemaObject};
 
 /// SQL that is true for a `segments` row the user should see: not deleted, not hidden

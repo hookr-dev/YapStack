@@ -4,7 +4,68 @@
 //! hazards), a populator, and a deterministic content fingerprint.
 #![allow(dead_code)]
 
+use std::path::Path;
+
 use rusqlite::Connection;
+use uuid::Uuid;
+use yapstack_sync::crypto::ChangesetCipher;
+use yapstack_sync::transport::MockRelay;
+use yapstack_sync::{outbox, schema, CrsqlDb, CRSQLITE_ENGINE_VERSION, SYNC_SCHEMA_VERSION};
+
+/// Applies the app's own migrations in `versions`. A synced table takes a new column
+/// through `crsql_alter`, as the desktop's migration runner does it.
+pub fn migrate(conn: &Connection, versions: std::ops::RangeInclusive<i64>) {
+    for m in yapstack_schema::migrations() {
+        if !versions.contains(&m.version) {
+            continue;
+        }
+        let sql = m.sql.trim().trim_end_matches(';');
+        let altered = sql
+            .strip_prefix("ALTER TABLE ")
+            .and_then(|s| s.split_whitespace().next())
+            .filter(|t| schema::is_crr(conn, t).unwrap());
+        match altered {
+            Some(table) => schema::crsql_alter(conn, table, sql).unwrap(),
+            None => conn
+                .execute_batch(m.sql)
+                .unwrap_or_else(|e| panic!("v{}: {e}", m.version)),
+        }
+    }
+}
+
+pub fn open_library(path: &Path) -> CrsqlDb {
+    let db = CrsqlDb::open(path).unwrap();
+    yapstack_schema::apply_pragmas(db.conn()).unwrap();
+    db
+}
+
+pub fn turn_sync_on(conn: &Connection) {
+    schema::apply_out_of_band_alters(conn).unwrap();
+    schema::crr_migrate(conn).unwrap();
+}
+
+/// A synced library as the build with migrations up to `newest` keeps it.
+pub fn synced_library(path: &Path, newest: i64) -> CrsqlDb {
+    let db = open_library(path);
+    migrate(db.conn(), 1..=newest);
+    turn_sync_on(db.conn());
+    db
+}
+
+/// One push and pull of device `id`.
+pub async fn sync(conn: &Connection, relay: &MockRelay, id: u128) {
+    let cipher = ChangesetCipher::new(
+        [7u8; 32],
+        1,
+        Uuid::nil(),
+        SYNC_SCHEMA_VERSION,
+        CRSQLITE_ENGINE_VERSION,
+    );
+    let r = outbox::drain_once(conn, &cipher, relay, Uuid::from_u128(id), 1, 1)
+        .await
+        .unwrap();
+    assert!(r.first_transport_error().is_none(), "{r:?}");
+}
 
 /// Create the 12 sync tables in their ORIGINAL (pre-CRR) shape — column order
 /// identical to `schema::rebuild_body` but carrying the real constraints the

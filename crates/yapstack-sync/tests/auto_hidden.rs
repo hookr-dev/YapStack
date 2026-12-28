@@ -2,48 +2,20 @@
 //! ADR 0016 between devices: the app's hides and the user's never undo each other,
 //! in whatever order they meet, and with a device that only knows `hidden`.
 
-use std::path::Path;
-
 use rusqlite::Connection;
-use uuid::Uuid;
-use yapstack_schema::{MigrationKind, VISIBLE_SEGMENT};
-use yapstack_sync::crypto::ChangesetCipher;
+use yapstack_schema::VISIBLE_SEGMENT;
 use yapstack_sync::transport::MockRelay;
-use yapstack_sync::{
-    outbox, quarantine, schema, CrsqlDb, CRSQLITE_ENGINE_VERSION, SYNC_SCHEMA_VERSION,
-};
+use yapstack_sync::{quarantine, schema, CrsqlDb};
+
+mod support;
+use support::{migrate, sync, synced_library};
 
 const OLD: i64 = 34;
 const NEW: i64 = i64::MAX;
 
-/// A synced library as the build with migrations up to `newest` keeps it.
-fn device(dir: &Path, name: &str, newest: i64) -> CrsqlDb {
-    let db = CrsqlDb::open(&dir.join(name)).unwrap();
-    let conn = db.conn();
-    yapstack_schema::apply_pragmas(conn).unwrap();
-    for m in yapstack_schema::migrations() {
-        if m.version <= newest {
-            conn.execute_batch(m.sql).unwrap();
-        }
-    }
-    schema::apply_out_of_band_alters(conn).unwrap();
-    schema::crr_migrate(conn).unwrap();
-    db
-}
-
-/// The app update, as the desktop's migration runner applies it to a synced library.
+/// The app update, as it reaches a synced library.
 fn update_app(conn: &Connection) {
-    for m in yapstack_schema::migrations() {
-        if m.version <= OLD {
-            continue;
-        }
-        match m.kind {
-            MigrationKind::Plain => {
-                schema::crsql_alter(conn, "segments", m.sql.trim().trim_end_matches(';')).unwrap()
-            }
-            _ => conn.execute_batch(m.sql).unwrap(),
-        }
-    }
+    migrate(conn, OLD + 1..=NEW);
 }
 
 struct Pair {
@@ -58,8 +30,8 @@ impl Pair {
     async fn new(b_newest: i64) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let pair = Pair {
-            a: device(dir.path(), "a.db", NEW),
-            b: device(dir.path(), "b.db", b_newest),
+            a: synced_library(&dir.path().join("a.db"), NEW),
+            b: synced_library(&dir.path().join("b.db"), b_newest),
             relay: MockRelay::new(),
             _dir: dir,
         };
@@ -81,18 +53,7 @@ impl Pair {
     async fn meet(&self) {
         for _ in 0..2 {
             for (id, db) in [(1, &self.a), (2, &self.b)] {
-                let cipher = ChangesetCipher::new(
-                    [7u8; 32],
-                    1,
-                    Uuid::nil(),
-                    SYNC_SCHEMA_VERSION,
-                    CRSQLITE_ENGINE_VERSION,
-                );
-                let r =
-                    outbox::drain_once(db.conn(), &cipher, &self.relay, Uuid::from_u128(id), 1, 1)
-                        .await
-                        .unwrap();
-                assert!(r.first_transport_error().is_none(), "{r:?}");
+                sync(db.conn(), &self.relay, id).await;
             }
         }
     }

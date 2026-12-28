@@ -2,7 +2,9 @@ import Foundation
 
 public struct DictationResult: Codable, Equatable, Sendable {
     public enum Outcome: Codable, Equatable, Sendable {
-        case transcribed(String)
+        /// The words, and how long the captured audio was. Nil in a file written before the
+        /// length was kept.
+        case transcribed(String, duration: TimeInterval? = nil)
         case failed(DictationFailure)
     }
 

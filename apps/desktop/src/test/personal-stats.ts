@@ -4,7 +4,7 @@ const pad = (n: number) => String(n).padStart(2, "0");
 export const isoDay = (d: Date) =>
   `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
-/** Stats that add up for `days`, which begin on the Monday three weeks before this one. */
+/** Stats that add up for `days`, all from a Mac and 30 seconds each. `days` begin on the Monday three weeks before this one. */
 export function statsFor(
   days: StatsDay[],
   recordings: PersonalStats["recordings"] = [],
@@ -12,12 +12,15 @@ export function statsFor(
   const period = (from: number): StatsPeriod => {
     const span = days.slice(from);
     const recorded = recordings.filter((r) => r.date >= span[0].date);
+    const dictations = span.reduce((n, d) => n + d.dictations, 0);
+    const words = span.reduce((n, d) => n + d.words, 0);
     return {
       start: span[0].date,
-      days: span.length,
-      dictations: span.reduce((n, d) => n + d.dictations, 0),
-      words: span.reduce((n, d) => n + d.words, 0),
-      activeDays: span.filter((d) => d.dictations > 0).length,
+      dictations,
+      words,
+      dictatedSeconds: dictations * 30,
+      timedDictations: dictations,
+      devices: words > 0 ? [{ device: "mac", words }] : [],
       recordings: recorded.length,
       recordedSeconds: recorded.reduce((n, r) => n + r.seconds, 0),
     };

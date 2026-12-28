@@ -6,6 +6,7 @@ use serde::Serialize;
 use specta::Type;
 use tauri::State;
 use yapstack_library::{conversation, stats};
+use yapstack_schema::DeviceType;
 
 use crate::db_service::{DbService, DbServiceState};
 
@@ -30,13 +31,31 @@ pub struct PersonalStats {
 #[serde(rename_all = "camelCase")]
 pub struct StatsPeriod {
     pub start: String,
-    /// Days so far, today included.
-    pub days: u32,
     pub dictations: u32,
     pub words: u32,
-    pub active_days: u32,
+    /// How long the dictations that have a length ran, and how many those are.
+    pub dictated_seconds: f64,
+    pub timed_dictations: u32,
+    /// Only devices with words, the unknown last.
+    pub devices: Vec<StatsDeviceWords>,
     pub recordings: u32,
     pub recorded_seconds: f64,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum StatsDevice {
+    Mac,
+    Windows,
+    Iphone,
+}
+
+#[derive(Clone, Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StatsDeviceWords {
+    /// Null where the device isn't known.
+    pub device: Option<StatsDevice>,
+    pub words: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Type)]
@@ -70,14 +89,28 @@ pub struct StatsRecording {
     pub seconds: f64,
 }
 
+impl From<stats::DeviceWords> for StatsDeviceWords {
+    fn from(d: stats::DeviceWords) -> Self {
+        StatsDeviceWords {
+            device: d.device.map(|device| match device {
+                DeviceType::Mac => StatsDevice::Mac,
+                DeviceType::Windows => StatsDevice::Windows,
+                DeviceType::Iphone => StatsDevice::Iphone,
+            }),
+            words: d.words,
+        }
+    }
+}
+
 impl From<stats::Period> for StatsPeriod {
     fn from(p: stats::Period) -> Self {
         StatsPeriod {
             start: p.start.to_string(),
-            days: p.days,
             dictations: p.dictations,
             words: p.words,
-            active_days: p.active_days,
+            dictated_seconds: p.dictated_seconds,
+            timed_dictations: p.timed_dictations,
+            devices: p.devices.into_iter().map(Into::into).collect(),
             recordings: p.recordings,
             recorded_seconds: p.recorded_seconds,
         }

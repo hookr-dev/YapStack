@@ -933,7 +933,7 @@ When 3 seconds pass with no sound and no words yet, the pill shows "No sound fro
 
 ### Dictation History
 
-Dictation entries are persisted to SQLite via the `dictation_history` table (DB migration v10). Each entry stores: slot metadata (name, AI config, output action), input/output text, optional WAV file path and duration, and optional session ID correlation.
+Dictation entries are persisted to SQLite via the `dictation_history` table (DB migration v10). Each entry stores: slot metadata (name, AI config, output action), input/output text, optional WAV file path and duration, optional session ID correlation, and the kind of device it was made on (ADR 0017).
 
 - **DB CRUD**: `insertDictationHistory`, `listDictationHistory`, `listDictationAudio`, `deleteDictations`, `updateDictationHistorySessionId` in `lib/db.ts`
 - **Store**: `dictationHistory` state with `loadDictationHistory`, `deleteDictationHistoryEntry`, `clearDictationHistory` actions. Both read the audio paths from the database, delete the audio, then the rows. A row whose audio couldn't be deleted stays
@@ -947,7 +947,8 @@ The Stats page (`ListFilter { type: "stats" }`) and Dictation History's "This we
 
 - **Days** are local days on this computer. A row belongs to the day its UTC timestamp falls in under the offset in force at that moment, so a day with a clock change is 23 or 25 hours long. Weeks start on Monday. "Last 4 weeks" is this week and the three before it.
 - **Words** are Unicode words of `input_text`, what was said rather than what AI made of it. An entry with no text doesn't count as a dictation.
-- **Pace** is total words over total minutes across the newest 100 dictations of 3 seconds and 5 words or more, shown from 10 dictations and 200 words. iPhone dictations carry no duration, so they count everywhere but here.
+- **Pace** is total words over total minutes across the newest 100 dictations of 3 seconds and 5 words or more, shown from 10 dictations and 200 words. iPhone dictations saved before v38 have no length, so they count everywhere but here and in the time spent dictating, which says how many it comes from.
+- **Devices** are kinds, from `recording_device_type` (ADR 0017). The page splits the words by device only once two kinds have dictated in the four weeks. Pace isn't split: the iPhone keyboard hasn't been compared with a computer on the same passages.
 - **Recordings** are completed `transcription` sessions. A session with no stored duration uses the sum of its audio parts.
 - **Calls** (`conversation.rs`) are finished recordings of 10 minutes or more with both sides and at least 5 minutes of speech. Only visible lines count, by `VISIBLE_SEGMENT`. It is always the user's own part: nobody else is measured or compared.
   - *Share*: the user's speech over all speech, in time, with overlapping lines of one side counted once. A line's length is its first word to its last. Windows and Intel Macs lose the last word's length, on both sides alike, so a share of time is nearer the truth than a share of words. The microphone hears anyone near it, so their speech counts as the user's; the popover says so.

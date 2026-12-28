@@ -66,13 +66,13 @@ struct DictationHandOffTests {
     @Test func aHandedOffResultIsTakenExactlyOnce() throws {
         let field = fingerprint("Sure, ", "")
         let origin = DictationOrigin(requestID: UUID(), startedInPrivateField: false, document: field)
-        try exchange.handOff(.transcribed("see you at six"), from: origin)
+        try exchange.handOff(.transcribed("see you at six", duration: 2.5), from: origin)
 
         let pending = try #require(exchange.pendingRequest.read())
         #expect(pending == origin.requestID)
         #expect(exchange.origin.read() == origin)
         #expect(DictationOrigin.insertsInPlace(pending, stored: exchange.origin.read(), document: field))
-        #expect(exchange.mailbox.take(requestID: pending)?.outcome == .transcribed("see you at six"))
+        #expect(exchange.mailbox.take(requestID: pending)?.outcome == .transcribed("see you at six", duration: 2.5))
         #expect(exchange.mailbox.take(requestID: pending) == nil)
     }
 }
