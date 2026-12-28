@@ -575,6 +575,9 @@
   .ai-chat-markdown.markdown-overlay li > p {
     margin: 0;
   }
+  .ai-chat-markdown.markdown-overlay code {
+    font-size: var(--text-2xs);
+  }
   .ai-chat-markdown.markdown-overlay > *:first-child {
     margin-top: 0;
   }

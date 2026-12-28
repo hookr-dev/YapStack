@@ -19,7 +19,7 @@ const RESULT = `The team is choosing a date for the beta and what has to be in i
 
 ### Next steps
 1. Priya writes the invitation and sends it round by Friday.
-2. Sam checks the import tool with two large files.`;
+2. Sam runs `import --check` on two large files.`;
 
 const base: InsightStateEvent = {
   insightName: "Key points",
