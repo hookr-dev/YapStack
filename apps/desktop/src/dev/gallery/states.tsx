@@ -11,6 +11,7 @@ import { seededLibrary, type Library } from "./library";
 import { EmitOnMount } from "./EmitOnMount";
 import { AGENT_STATES } from "./agent-states";
 import { COPIED_LINE_STATES } from "./copied-line-states";
+import { STATS_STATES } from "./stats-states";
 import { SIDEBAR_SYNC_STATES, SYNC_STATES } from "./sync-states";
 
 type AppState = ReturnType<typeof useAppStore.getState>;
@@ -200,6 +201,7 @@ export const GALLERY: GalleryGroup[] = [
     ] satisfies Omit<GalleryState, "width" | "height">[]).map((s) => ({ ...s, width: 380, height: 460 })),
   },
   { title: "Copied lines", states: COPIED_LINE_STATES },
+  { title: "Stats", states: STATS_STATES },
   {
     title: "Toasts",
     states: ([

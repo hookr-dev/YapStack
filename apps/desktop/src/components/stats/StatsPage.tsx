@@ -1,0 +1,266 @@
+import type { ReactNode } from "react";
+import { ChartNoAxesColumn } from "lucide-react";
+import { SettingRow, SettingsSection } from "@/components/settings/SettingRow";
+import { Button } from "@/components/ui/button";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { SegmentedControl } from "@/components/ui/segmented-control";
+import { usePersonalStats } from "@/hooks/usePersonalStats";
+import { useScrollPositionMemory } from "@/hooks/useScrollPositionMemory";
+import type { PersonalStats, StatsPeriod } from "@/lib/types";
+import { useAppStore, type StatsPeriodKey } from "@/stores/appStore";
+import { DayGrid } from "./DayGrid";
+import { minutes, shortDate } from "./format";
+
+const PERIODS: { value: StatsPeriodKey; label: string }[] = [
+  { value: "thisWeek", label: "This week" },
+  { value: "fourWeeks", label: "Last 4 weeks" },
+];
+
+/** What `stats.rs` needs before it gives a pace. */
+const PACE_NEEDS = { dictations: 10, words: 200 };
+
+/** Recordings listed before "Show all". */
+const LISTED = 5;
+
+export function StatsPage() {
+  const { stats, error, reload } = usePersonalStats();
+  const listFilter = useAppStore((s) => s.listFilter);
+  const setListFilter = useAppStore((s) => s.setListFilter);
+  const periodKey = listFilter.period ?? "fourWeeks";
+  const nothingYet = stats && !stats.hasDictations && !stats.hasRecordings;
+
+  let body: ReactNode;
+  if (error) {
+    body = (
+      <Centered>
+        <p role="alert" className="text-center text-sm text-foreground">
+          Couldn&apos;t load your stats
+        </p>
+        <p className="max-w-[60ch] text-center text-xs break-words text-muted-foreground select-text">
+          {error}
+        </p>
+        <Button variant="outline" size="sm" onClick={() => void reload()}>
+          Try again
+        </Button>
+      </Centered>
+    );
+  } else if (!stats) {
+    body = <Loading />;
+  } else if (nothingYet) {
+    body = (
+      <Centered>
+        <ChartNoAxesColumn className="h-8 w-8 text-muted-foreground/40" />
+        <p className="text-center text-sm text-muted-foreground">Nothing to show yet</p>
+        <p className="text-center text-xs text-muted-foreground">
+          Dictate or record something to start.
+        </p>
+      </Centered>
+    );
+  } else {
+    body = <Loaded stats={stats} periodKey={periodKey} />;
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <header className="flex shrink-0 items-center justify-between border-b px-4 py-2 text-xs">
+        <h2 className="flex h-6 items-center gap-1 font-medium text-foreground">
+          <ChartNoAxesColumn className="h-3 w-3" />
+          Stats
+        </h2>
+        {stats && !error && !nothingYet && (
+          <SegmentedControl
+            aria-label="Period"
+            value={periodKey}
+            onValueChange={(period) => setListFilter({ ...listFilter, period })}
+            options={PERIODS}
+          />
+        )}
+      </header>
+      {body}
+    </div>
+  );
+}
+
+function Centered({ children }: { children: ReactNode }) {
+  return (
+    <div className="flex flex-1 flex-col items-center justify-center gap-4 p-8 pb-20">
+      {children}
+    </div>
+  );
+}
+
+const COLUMN = "mx-auto flex w-full max-w-170 flex-col gap-8 px-6 pt-6 pb-12 text-sm";
+
+function Loading() {
+  return (
+    <div role="status" className={COLUMN}>
+      <span className="sr-only">Loading your stats</span>
+      {["h-87", "h-64"].map((height) => (
+        <div
+          key={height}
+          className={`${height} animate-pulse rounded-lg border bg-muted/50 motion-reduce:animate-none`}
+        />
+      ))}
+    </div>
+  );
+}
+
+function Loaded({ stats, periodKey }: { stats: PersonalStats; periodKey: StatsPeriodKey }) {
+  const scrollRef = useScrollPositionMemory<HTMLDivElement>("stats");
+  const period = stats[periodKey];
+  return (
+    <ScrollArea ref={scrollRef} className="min-h-0 flex-1">
+      <div className={COLUMN}>
+        <Dictation stats={stats} period={period} />
+        <Sessions stats={stats} period={period} />
+        <p className="-mt-4 px-1 text-xs text-muted-foreground">Worked out on this device.</p>
+      </div>
+    </ScrollArea>
+  );
+}
+
+function Figures({ children }: { children: ReactNode }) {
+  return <dl className="grid grid-cols-3 gap-4 py-3">{children}</dl>;
+}
+
+function Figure({ label, value, of }: { label: string; value: string; of?: string }) {
+  return (
+    <div>
+      <dt className="text-xs text-muted-foreground">{label}</dt>
+      <dd className="text-lg font-semibold tabular-nums">
+        {value}
+        {of && <span className="text-xs font-normal text-muted-foreground"> {of}</span>}
+      </dd>
+    </div>
+  );
+}
+
+function None({ children }: { children: ReactNode }) {
+  return <p className="flex min-h-12 items-center text-muted-foreground">{children}</p>;
+}
+
+function Dictation({ stats, period }: { stats: PersonalStats; period: StatsPeriod }) {
+  const listFilter = useAppStore((s) => s.listFilter);
+  const setListFilter = useAppStore((s) => s.setListFilter);
+  if (!stats.hasDictations) {
+    return (
+      <SettingsSection title="Dictation">
+        <None>No dictations yet</None>
+      </SettingsSection>
+    );
+  }
+  const { wordsPerMinute, dictations } = stats.pace;
+  // Enough was dictated, yet too little of it can be timed.
+  const untimed =
+    stats.fourWeeks.dictations >= PACE_NEEDS.dictations &&
+    stats.fourWeeks.words >= PACE_NEEDS.words;
+  return (
+    <SettingsSection title="Dictation">
+      <Figures>
+        <Figure label="Dictations" value={period.dictations.toLocaleString()} />
+        <Figure label="Words" value={period.words.toLocaleString()} />
+        <Figure
+          label="Active days"
+          value={period.activeDays.toLocaleString()}
+          of={`of ${period.days}`}
+        />
+      </Figures>
+      <DayGrid
+        days={stats.days.filter((d) => d.date >= period.start)}
+        onOpenDay={(day) => setListFilter({ type: "dictation", day, backTo: listFilter })}
+      />
+      <SettingRow
+        label="Pace, including pauses"
+        description={
+          wordsPerMinute !== null
+            ? `From ${dictations} recent dictations of 3 seconds or more`
+            : `Shown after ${PACE_NEEDS.dictations} dictations and ${PACE_NEEDS.words} words${
+                untimed ? ". iPhone and very short dictations don't count." : ""
+              }`
+        }
+        control={
+          wordsPerMinute !== null ? (
+            <span className="font-semibold tabular-nums">
+              {wordsPerMinute.toLocaleString()} words per minute
+            </span>
+          ) : (
+            <span className="text-muted-foreground">Not yet</span>
+          )
+        }
+      />
+    </SettingsSection>
+  );
+}
+
+function Sessions({ stats, period }: { stats: PersonalStats; period: StatsPeriod }) {
+  const openSession = useAppStore((s) => s.openSession);
+  const listFilter = useAppStore((s) => s.listFilter);
+  const setListFilter = useAppStore((s) => s.setListFilter);
+  if (period.recordings === 0) {
+    return (
+      <SettingsSection title="Sessions">
+        <None>
+          {!stats.hasRecordings
+            ? "No recordings yet"
+            : period === stats.thisWeek
+              ? "No recordings this week"
+              : "No recordings in the last 4 weeks"}
+        </None>
+      </SettingsSection>
+    );
+  }
+  const recordings = stats.recordings.filter((r) => r.date >= period.start);
+  const shown = listFilter.allRecordings ? recordings : recordings.slice(0, LISTED);
+  const hours = period.recordedSeconds / 3600;
+  return (
+    <SettingsSection title="Sessions">
+      <Figures>
+        <Figure label="Recorded" value={period.recordings.toLocaleString()} />
+        {hours >= 1 ? (
+          <Figure
+            label="Hours"
+            value={hours.toLocaleString(undefined, {
+              minimumFractionDigits: 1,
+              maximumFractionDigits: 1,
+            })}
+          />
+        ) : (
+          <Figure
+            label="Minutes"
+            value={Math.round(period.recordedSeconds / 60).toLocaleString()}
+          />
+        )}
+      </Figures>
+      <ul className="-mx-4 divide-y">
+        {shown.map((r) => (
+          <li key={r.id}>
+            <button
+              type="button"
+              onClick={() => void openSession(r.id)}
+              className="flex min-h-10 w-full items-center gap-4 px-4 py-2 text-left outline-none transition-colors hover:bg-accent/50 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset"
+            >
+              <span className="min-w-0 flex-1 truncate">{r.title || "Untitled"}</span>
+              <span className="w-14 shrink-0 text-xs tabular-nums text-muted-foreground">
+                {shortDate(r.date)}
+              </span>
+              <span className="w-14 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
+                {minutes(r.seconds)}
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      {recordings.length > shown.length && (
+        <div className="py-3">
+          <Button
+            variant="inline"
+            size="inline"
+            onClick={() => setListFilter({ ...listFilter, allRecordings: true })}
+          >
+            Show all {recordings.length}
+          </Button>
+        </div>
+      )}
+    </SettingsSection>
+  );
+}

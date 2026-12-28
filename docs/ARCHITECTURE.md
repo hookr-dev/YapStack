@@ -18,7 +18,7 @@ yapstack/
 │   ├── yapstack-sync/             # Sync engine: CRDT capture/merge, outbox, audio blobs, transport
 │   ├── yapstack-schema/           # Local SQLite schema: migration list, open policy, read-only open
 │   ├── yapstack-duplicates/       # Which microphone lines repeat the system audio
-│   ├── yapstack-library/          # Read-only queries over the local library, for agent access
+│   ├── yapstack-library/          # Read-only queries over the local library, for agent access, search and stats
 │   ├── yapstack-mcp/              # Read-only stdio MCP server binary over yapstack-library
 │   ├── yapstack-server/           # Self-hostable blind relay (axum + Postgres + MinIO)
 │   └── yapstack-entitlements/     # Typed quantitative limits (Limit::Unlimited | Max) + admin contract
@@ -92,6 +92,7 @@ Read-only queries over `yapstack.db` for processes other than the app (ADR 0009)
 - `sessions.rs`, `search.rs`, `transcript.rs`, `notes.rs`, `dictations.rs`, `status.rs` — the bounded, paged queries. Search goes through the FTS5 tables; `EXPLAIN QUERY PLAN` tests pin index use.
 - `search.rs`, `fts.rs` — the search (ADR 0015). Any word matches. Every result, whatever its kind, is scored on one scale: how rare the query's words in that passage are, plus how much its whole session (transcript, notes and title together) is about them for its length. A fixed order above that puts a passage with everything typed first, then a passage with every word, then (for up to three significant words) a session with every word somewhere, then a quoted phrase. In longer queries a session has every word by chance too often for that to lead. Word rarity counts visible matches only. `search(&Connection, …)` takes the caller's connection, as the app does for ⌘K and AI chat (`commands/search.rs`); `Library::search` opens one, for the agent server.
 - `time.rs` — `Window`: `when` keywords and ISO bounds in local time, echoed back with each result.
+- `stats.rs` — the person's own dictation and recording stats, for the app's Stats page. Takes the app's connection and the time now, whose zone decides the days. No text leaves it: words are counted in memory. See [Personal stats](#personal-stats).
 - `markdown.rs` — note HTML to Markdown; segment pills become `[seg:ID]`.
 - `speakers.rs` — the speaker-label rule the app's TypeScript also implements; `vectors/speaker_labels.json` runs in both cargo and vitest.
 - `fixture.rs` (feature `fixture`) — a migrated library on disk for tests.
@@ -509,7 +510,7 @@ Startup also runs `db::ensure_runtime_schema()` *before* the command backend ser
 - **Type generation**: Specta-generated types in `src/lib/types.ts` (auto-generated, excluded from tsconfig). Tauri command wrappers in `src/lib/tauri.ts`.
 - **Serialization queue**: `onLiveSegment` uses a promise queue (`segmentQueueTail`) to prevent concurrent backfill + live events from racing on DB writes.
 - **Hooks**: `useAutoSetup` (engine init), `useCaptureEvents` (backend status push), `useLiveTranscriptionEvents` (segment/phase/backfill/session-part-ready/session-wav-error events), `useCreateSession` (session creation guard), `useDownloadProgress` (model download), `useKeyboardShortcuts` (in-app capture-phase keydown in AppLayout), `useGlobalShortcuts` (Tauri global-shortcut plugin in App.tsx), `useDictation` (hold-to-talk or toggle mode voice dictation lifecycle in App.tsx; also registers Escape as a global hotkey while non-idle for cancel), `useDictationEntry` (per-row state for `DictationFeedEntry` and `DictationTrayItem` — copy/play/move-to-note/delete handlers), `useInsightController` (live insights' picks from the surfaces, and the torn-off Insight card's window, in App.tsx), `useTrayEvents` (listen for tray menu actions, in AppLayout), `useChatMessages` (chat message lifecycle: send, stream, tool execution, undo, DB persistence).
-- **Navigation**: Three views: `"note-list"` | `"note-detail"` | `"settings"`. `ListFilter` supports `{ type: "all" | "pinned" | "folder" | "dictation", folderId?: string }`.
+- **Navigation**: Three views: `"note-list"` | `"note-detail"` | `"settings"`. `ListFilter` supports `{ type: "all" | "pinned" | "folder" | "dictation" | "stats", folderId?: string }`, plus the day Dictation History starts at, where its Back goes, and what the Stats page shows.
 - **Views**: `AppLayout` → `AppSidebar` + main content (`NoteCardList` | `NoteDetailView` | `SettingsPanel`). `NoteDetailView` handles multiple layouts:
   - **Active recording**: `SessionHeader` + `AutoTagSuggestions` + resizable split pane (`ChatView` left with backfill indicator, `NoteEditor` right). Stop / pause-style controls live in `SessionHeader`; the ambient surface (notch, menu-bar pill or taskbar pill) is the one recording indicator outside the app, and its card holds the cross-app Stop.
   - **Completed transcription**: `SessionHeader` + `AudioPlayer` + resizable split pane (`ChatView` left, `NoteEditor` + `NoteHistoryPanel` right)
@@ -929,11 +930,22 @@ When 3 seconds pass with no sound and no words yet, the pill shows "No sound fro
 
 Dictation entries are persisted to SQLite via the `dictation_history` table (DB migration v10). Each entry stores: slot metadata (name, AI config, output action), input/output text, optional WAV file path and duration, and optional session ID correlation.
 
-- **DB CRUD**: `insertDictationHistory`, `listDictationHistory`, `getDictationHistory`, `deleteDictationHistory`, `clearDictationHistory`, `updateDictationHistorySessionId` in `lib/db.ts`
-- **Store**: `dictationHistory` state with `loadDictationHistory`, `deleteDictationHistoryEntry`, `clearDictationHistoryEntries` actions
+- **DB CRUD**: `insertDictationHistory`, `listDictationHistory`, `listDictationAudio`, `deleteDictations`, `updateDictationHistorySessionId` in `lib/db.ts`
+- **Store**: `dictationHistory` state with `loadDictationHistory`, `deleteDictationHistoryEntry`, `clearDictationHistory` actions. Both read the audio paths from the database, delete the audio, then the rows. A row whose audio couldn't be deleted stays
 - **WAV correlation**: On the `session-part-ready` event, matches by UUID to update the history entry's `wav_file_path`/`wav_duration_seconds` (and `session_id` when the dictation slot's output action is `new-note`).
 - **UI**: `DictationHistoryList` (grouped by day, clear all button) + `DictationFeedEntry` (full-width entries in the history list — badges for slot/AI/action, audio playback, context menu with delete/move-to-note). The compact `DictationTrayItem` variant appears in the tray/popover surface; both share state via the `useDictationEntry` hook.
-- **Navigation**: "Dictation" button in `AppSidebar` sets `ListFilter { type: "dictation" }`. `NoteCardList` routes to `DictationHistoryList` when filter is dictation.
+- **Navigation**: "Dictation" button in `AppSidebar` sets `ListFilter { type: "dictation" }`. `NoteCardList` routes to `DictationHistoryList` when filter is dictation. With a `day`, the list starts at that day and reads its own entries (`listDictationHistoryFromDay`), because the store holds only the newest 200.
+
+### Personal stats
+
+The Stats page (`ListFilter { type: "stats" }`) and Dictation History's "This week" line. Unrelated to the anonymous product analytics (`lib/analytics.ts`): nothing here is sent or logged. No tables: `get_personal_stats` works it all out from `dictation_history` and `sessions` on each call, in `yapstack-library`'s `stats.rs`.
+
+- **Days** are local days on this computer. A row belongs to the day its UTC timestamp falls in under the offset in force at that moment, so a day with a clock change is 23 or 25 hours long. Weeks start on Monday. "Last 4 weeks" is this week and the three before it.
+- **Words** are Unicode words of `input_text`, what was said rather than what AI made of it. An entry with no text doesn't count as a dictation.
+- **Pace** is total words over total minutes across the newest 100 dictations of 3 seconds and 5 words or more, shown from 10 dictations and 200 words. iPhone dictations carry no duration, so they count everywhere but here.
+- **Recordings** are completed `transcription` sessions. A session with no stored duration uses the sum of its audio parts.
+- **Refresh**: `usePersonalStats` reloads while mounted when the dictation list, the session list, `syncAppliedSeq`, the local date or the time zone changes. `loadPersonalStats` runs one load at a time, and once more for changes during it.
+- **UI**: `components/stats/`. `DayGrid` shades a day in thirds of the four weeks' busiest day.
 
 ### Dynamic Slots
 
@@ -958,6 +970,8 @@ idle → recording → transcribing → processing → done → idle
 
 1. **recording**: Key pressed → validate (dictation enabled, engine ready, not in active recording) → start a live transcription against a synthetic per-dictation session id (reuses the live VAD / chunk / streaming-WAV pipeline) → show bubble, start timing
 2. **transcribing**: Key released → `stopLiveTranscription()` finalizes the part → wait up to 1.5 s for the loop's `session-part-ready` event → collect the live segments accumulated during recording into the dictation transcript
+   - **No words**: the `Stopped` status's `speech_outcome` decides. `no_speech`: show "Didn't catch that" and delete the audio. `heard`, which includes sounds too faint to transcribe: show "Didn't catch that" and keep the audio, since the engine can return no text for real words. `incomplete`, or no status within 5 s: show "Dictation failed" and keep the audio, adding "audio kept" once the file is saved.
+   - **Quick tap**: the backend refuses a stop until the start is through, so `handleStop` waits for the start before it stops, for up to 5 s.
 3. **processing**: If `slot.aiEnabled && slot.prompt` → call AI API with transcription + system prompt
 4. **done**: Route output based on `slot.outputAction`:
    - `"paste"`: `clipboard_paste(text, true)` — copies to clipboard + auto-pastes via osascript
@@ -967,12 +981,13 @@ idle → recording → transcribing → processing → done → idle
 
 ### Cancellation
 
-Pressing **Escape** while a Dictation is in any non-idle phase (`recording`, `transcribing`, `processing`, or post-failure `done`) fully aborts the Dictation. Implemented entirely in the frontend — no backend changes.
+Pressing **Escape** while a Dictation is in any non-idle phase (`recording`, `transcribing`, `processing`, or post-failure `done`) fully aborts the Dictation. Once the output action begins (`delivering`), Escape only hides the pill: the words go out, and the history entry and its audio are saved. Implemented entirely in the frontend — no backend changes.
 
 - **Hotkey scope**: `useDictation` registers Escape as a Global hotkey via `@tauri-apps/plugin-global-shortcut` only while a Dictation is non-idle, and unregisters it in `setIdle`. While idle, Escape behaves as the OS / focused app would normally handle it. This is what makes cancel work while the user is focused in another app (the realistic dictation case for `paste` and `clipboard` Output actions).
-- **Cancel reducer** (`handleCancel`): takes ownership by setting `phase = "cancelling"` synchronously, then runs a single linear teardown: abort the AI `AbortController`, resolve the stop-deferred so any waiting `handleStop` unblocks, emit the `cancelled` Bubble state, call `commands.stopLiveTranscription()`, wait up to 1.5 s for the part to finalize (`session-part-ready`), delete it via `commands.deleteAudioFiles`, hold the Bubble for 450 ms, hide, idle.
-- **Cooperative bail-points**: every `await` in `handleStop` and the ghost-transcription guard in `handleStart` are followed by `if (phase() === "cancelling") return;`, so a cancel that arrives mid-stop bails cleanly without double-running teardown.
+- **Cancel reducer** (`handleCancel`): takes ownership by setting `phase = "cancelling"` synchronously, then runs a single linear teardown: abort the AI `AbortController`, resolve the stop-deferred so any waiting `handleStop` unblocks, emit the `cancelled` Bubble state, call `commands.stopLiveTranscription()`, wait up to 1.5 s for the part to finalize (`session-part-ready`), delete it via `commands.deleteAudioFiles` (tried once more after 2 s if the file is left behind, then logged), hold the Bubble for 450 ms, hide, idle.
+- **Cooperative bail-points**: every `await` in `handleStop` and the ghost-transcription guard in `handleStart` are followed by `if (isCancelled(run)) return;`, so a cancel that arrives mid-stop bails cleanly without double-running teardown.
 - **What is suppressed**: the Output action (`paste` / `clipboard` / `new-note`) does not fire, no `dictation_history` row is written, the finalized session part is deleted, and toggle-mode state is cleared via the existing `dictation-idle` event.
+- **Late audio**: a part finished after the reducer stopped waiting for it is deleted when `session-part-ready` arrives.
 - **What still happens**: the Sidecar's currently-in-flight Chunk transcribe is allowed to finish; its result is discarded by the cancel reducer (no per-request abort IPC). Capture itself is app-wide and stays running, so the next Dictation can start immediately.
 - **Scope**: a regular Session and a Dictation cannot run concurrently (`LiveTranscriptionState` is single-occupancy on the Rust side), so cancel cannot affect a Session's stream. Pressing Escape during a Session does nothing dictation-related — the hotkey isn't registered.
 

@@ -33,11 +33,12 @@ ADR 0007 names `session_jobs` and `recording_runs`. Neither exists in code yet.
 ## Dictation
 
 - **Owner.** Split. The renderer owns the run: `hooks/useDictation.ts`, started by the `yapstack:dictation-start|stop|cancel|idle` window events from `hooks/useGlobalShortcuts.ts`. Rust owns the `dictation` slot in `LiveTranscriptionSlots` and the dictation mic window (`DictationOwnsMic`, `MicOwnershipGuard` in `commands/transcription.rs`).
-- **States.** Renderer ref `DictationState`: `idle → recording → transcribing → processing → done`, or `cancelling`. Rust slot uses the same `RuntimeSlot` as sessions. The overlay shows `BubbleState`.
+- **States.** Renderer: each run has its own `RunState`, `recording → transcribing → processing → delivering → done`, or `cancelling`. No current run means idle. Rust slot uses the same `RuntimeSlot` as sessions. The overlay shows `BubbleState`.
 - **Boundary.** Commands `start_live_transcription` with `source_kind: dictation`, `stop_live_transcription("dictation")`, `apply_volume_duck`, `restore_volume`, `clipboard_paste`, `show_overlay_panel`, `hide_overlay_panel`. `dictation:state` goes from the renderer to the overlay window only.
 - **Rules.**
   - Each run has a fresh id. Listeners filter on `source_kind` and that id.
-  - If the run left `recording` before the start resolved, the renderer stops the orphaned Rust run.
+  - A stop that comes before the start resolved waits up to 5 s for it, then stops as usual or fails. A run that was cancelled or timed out by then is stopped once its start resolves, and a late failure is only logged. The next run's start is sent after that, because the stop command names no run.
+  - `delivering` begins just before the output action and can't be cancelled. The history entry owns the audio from there; Escape only hides the pill.
   - Volume duck and restore are ordered. A restore never runs before its duck.
   - Dictation segments never enter the session tables (`dictationSessionId`).
   - A session start clears a stale dictation mic flag only when the dictation slot is `Idle`.

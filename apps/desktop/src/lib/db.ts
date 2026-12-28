@@ -4,7 +4,7 @@ import { commands } from "./tauri";
 import type { RecordingFile } from "./types";
 import { enqueueAudioForDictation } from "./sync";
 import type { ModelRef } from "./ai";
-import type { DuplicateLines, LibraryResults, LibrarySearch } from "./types";
+import type { DuplicateLines, LibraryResults, LibrarySearch, PersonalStats, StatsDay } from "./types";
 
 // --- Types ---
 
@@ -848,6 +848,11 @@ export async function searchLibrary(
   });
 }
 
+export async function getPersonalStats(): Promise<PersonalStats> {
+  const db = await getReadyDb();
+  return await db.personalStats();
+}
+
 export async function searchFolders(
   query: string,
 ): Promise<{ id: string; name: string }[]> {
@@ -1267,27 +1272,47 @@ export async function listDictationHistory(
   );
 }
 
-export async function getDictationHistoryEntry(
-  id: string,
-): Promise<DbDictationHistory | null> {
+/** Dictations from the end of `day` back: all of that day's, and at least 200
+ *  where there are as many. */
+export async function listDictationHistoryFromDay(
+  day: Pick<StatsDay, "startUtc" | "endUtc">,
+): Promise<DbDictationHistory[]> {
   const db = await getDb();
-  const rows = await db.select<DbDictationHistory[]>(
-    "SELECT * FROM dictation_history WHERE id = $1",
+  return await db.select<DbDictationHistory[]>(
+    `SELECT * FROM dictation_history
+     WHERE created_at < $1 AND created_at >= MIN($2, COALESCE(
+       (SELECT created_at FROM dictation_history WHERE created_at < $1
+        ORDER BY created_at DESC LIMIT 1 OFFSET 199), ''))
+     ORDER BY created_at DESC`,
+    [day.endUtc, day.startUtc],
+  );
+}
+
+/** One dictation, or all of them however many the app has loaded, each with the
+ *  audio file to delete along with it. `path` is null without audio, and for a
+ *  file that a session, or a dictation not listed here, still uses. */
+export async function listDictationAudio(
+  id: string | null,
+): Promise<{ id: string; path: string | null }[]> {
+  const db = await getReadyDb();
+  return await db.select(
+    `SELECT id, CASE
+       WHEN wav_file_path IN (SELECT file_path FROM session_audio_parts)
+         OR wav_file_path IN (SELECT wav_file_path FROM sessions WHERE wav_file_path IS NOT NULL)
+         OR ($1 IS NOT NULL AND wav_file_path IN
+           (SELECT wav_file_path FROM dictation_history WHERE id <> $1 AND wav_file_path IS NOT NULL))
+       THEN NULL ELSE NULLIF(wav_file_path, '') END AS path
+     FROM dictation_history WHERE $1 IS NULL OR id = $1`,
     [id],
   );
-  return rows[0] ?? null;
 }
 
-export async function deleteDictationHistoryEntry(
-  id: string,
-): Promise<void> {
+export async function deleteDictations(ids: string[]): Promise<void> {
   const db = await getReadyDb();
-  await db.execute("DELETE FROM dictation_history WHERE id = $1", [id]);
-}
-
-export async function clearDictationHistory(): Promise<void> {
-  const db = await getReadyDb();
-  await db.execute("DELETE FROM dictation_history");
+  await db.execute(
+    "DELETE FROM dictation_history WHERE id IN (SELECT value FROM json_each($1))",
+    [JSON.stringify(ids)],
+  );
 }
 
 export async function updateDictationHistorySessionId(

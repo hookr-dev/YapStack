@@ -124,10 +124,11 @@ async deleteSessionWav(sessionId: string, audioSaveLocation: string | null) : Pr
  * after its owner.
  *
  * A path that leads to no recording here is skipped: the note was recorded
- * elsewhere. Returns `Err(CommandError)` listing every recording that is
- * still here, or may be on a disk that isn't connected, so the caller can say so.
+ * elsewhere. Returns the path of every recording that is still here, or may be
+ * on a disk that isn't connected, so the caller can say so and keep what it
+ * needs to try again.
  */
-async deleteAudioFiles(files: RecordingFile[]) : Promise<Result<null, CommandError>> {
+async deleteAudioFiles(files: RecordingFile[]) : Promise<Result<string[], CommandError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("delete_audio_files", { files }) };
 } catch (e) {
@@ -645,6 +646,17 @@ async hideDuplicateLines(sessionId: string, ids: string[]) : Promise<Result<numb
 async showDuplicateLines(sessionId: string, runs: string[]) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("show_duplicate_lines", { sessionId, runs }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * How much the person dictated and recorded in the last four weeks. Read-only.
+ */
+async getPersonalStats() : Promise<Result<PersonalStats, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_personal_stats") };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1747,7 +1759,11 @@ live_drain_backlog_seconds: number;
  * in the frontend filter by this so a dictation runtime's `Stopped`
  * or `Error` does not flow into the session UI's phase machine.
  */
-source_kind: LiveSourceKind }
+source_kind: LiveSourceKind;
+/**
+ * Set on `Stopped` only. `None` means not known.
+ */
+speech_outcome: SpeechOutcome | null }
 /**
  * One log line visible to the frontend. `ts_ms` is unix-epoch milliseconds.
  */
@@ -1831,6 +1847,26 @@ export type ParakeetModelInfoDto = { variant: ParakeetVariantDto; downloaded: bo
  */
 export type ParakeetVariantDto = "TdtV3Int8" | "TdtV3CoreMl"
 export type PermissionStatusDto = "Granted" | "Denied" | "NotDetermined" | "Unavailable"
+/**
+ * Dates are local days, `YYYY-MM-DD`.
+ */
+export type PersonalStats = {
+/**
+ * Whether there is any dictation or recording at all, however old.
+ */
+hasDictations: boolean; hasRecordings: boolean; thisWeek: StatsPeriod;
+/**
+ * This week and the three before it.
+ */
+fourWeeks: StatsPeriod;
+/**
+ * Every day of the four weeks up to today, oldest first, from a Monday.
+ */
+days: StatsDay[]; pace: StatsPace;
+/**
+ * The recordings of the four weeks, newest first.
+ */
+recordings: StatsRecording[] }
 export type PersonalWordDto = { spelling: string; soundsLike: string[] }
 /**
  * A dictation slot's style. `docs/DICTATION_STYLES.md` defines each one.
@@ -2012,6 +2048,26 @@ matched: boolean }
 export type SortformerModelInfoDto = { variant: SortformerVariantDto; downloaded: boolean; display_name: string; approximate_size_bytes: number }
 export type SortformerVariantDto = "V2_1"
 /**
+ * What became of the speech in a recording. It says nothing about the text:
+ * the engine can return none for real words.
+ */
+export type SpeechOutcome =
+/**
+ * The speech detector checked all of the audio and heard nothing that
+ * could be speech, and nothing was sent to the engine.
+ */
+"no_speech" |
+/**
+ * The detector heard something that could be speech, or a chunk was sent,
+ * and nothing failed.
+ */
+"heard" |
+/**
+ * Some audio couldn't be checked, or a chunk failed, timed out or was
+ * cancelled.
+ */
+"incomplete"
+/**
  * The question in step 14, for the screen.
  */
 export type StagedQuestionDto = { number: string; name: string; email: string; relay: string;
@@ -2019,6 +2075,30 @@ export type StagedQuestionDto = { number: string; name: string; email: string; r
  * The address the account is saved under, for "Forget that account".
  */
 serverUrl: string }
+export type StatsDay = { date: string; dictations: number; words: number;
+/**
+ * 0 without a dictation, else 1 to 3 by how many words.
+ */
+level: number;
+/**
+ * The day as a half-open span of database timestamps.
+ */
+startUtc: string; endUtc: string }
+export type StatsPace = {
+/**
+ * Null until there is enough to go on.
+ */
+wordsPerMinute: number | null;
+/**
+ * How many dictations it covers.
+ */
+dictations: number }
+export type StatsPeriod = { start: string;
+/**
+ * Days so far, today included.
+ */
+days: number; dictations: number; words: number; activeDays: number; recordings: number; recordedSeconds: number }
+export type StatsRecording = { id: string; title: string; date: string; seconds: number }
 export type StopReason = "requested" | "device_lost" | "engine_failed"
 /**
  * A sync capability notice (ADR 0006 §5.4, §5.7), tagged on `kind`.

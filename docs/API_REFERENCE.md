@@ -574,13 +574,13 @@ Every `check_*` reads status without prompting; only `request_screen_capture_per
 | Command | Args | Returns |
 |---------|------|---------|
 | `delete_session_wav` | `session_id, audio_save_location?` | `()` |
-| `delete_audio_files` | `files: Vec<RecordingFile>` (`{ owner_id, path }`) | `()` (or `Err(CommandError)` whose message lists every path that failed) |
+| `delete_audio_files` | `files: Vec<RecordingFile>` (`{ owner_id, path }`) | `Vec<String>`, the path of every recording that wasn't deleted |
 
 `delete_session_wav` is the legacy session-glob cleanup path used by `clearAllSessions` and for sessions that pre-date the v15 `session_audio_parts` migration. Real per-part cleanup goes through `delete_audio_files`.
 
 The session lifecycle (start, finalize, export) is owned by `start_live_transcription` / `stop_live_transcription` — there is no separate "instant capture" or `start_session` / `end_session` Tauri surface anymore. Audio finalization is driven by the live loop's streaming `SessionWavWriter` and the `session-part-ready` event; `session_audio_parts` is the durable source of truth.
 
-`delete_audio_files` deletes a file only if it is directly in a `TrustedAudioDirs` folder and named after `owner_id`, the session or dictation it belongs to. A path that leads to no recording here is skipped, because the note was recorded elsewhere. The error lists every recording left behind, and the app says so.
+`delete_audio_files` deletes a file only if it is directly in a `TrustedAudioDirs` folder and named after `owner_id`, the session or dictation it belongs to. A path that leads to no recording here is skipped, because the note was recorded elsewhere. The result lists every recording left behind, and the app says so. A dictation whose audio is left behind stays in the history, so deleting can be tried again.
 
 ### Transcription Commands (`commands/transcription.rs`)
 | Command | Args | Returns |
@@ -626,7 +626,7 @@ Other contract points on `LiveSegmentEvent`: `session_id` mirrors `LiveTranscrip
 
 `stop_live_transcription` snapshots `AudioManager::buffer_positions()` plus a short tail grace into a `StopRequest` for the targeted slot. After that point, the targeted live loop skips normal VAD polling, idle cursor advancement, stream-health restarts, and unbounded WAV flushing. Final live chunks and the session WAV tail are read only up to that bounded stop position; later samples are ignored for the stopped runtime. The other slot's runtime (e.g. a session running while a dictation stops) is unaffected.
 
-`LiveTranscriptionStatus` includes `lag_seconds`, `live_drain_backlog_chunks`, `live_drain_backlog_seconds`, and `source_kind`. The `source_kind` is load-bearing for the frontend's two-prong filter: status events without it would let a dictation `Stopped` flip the session UI's phase machine. The backlog fields signal that live audio is being preserved and drained because inference fell behind real time. `LiveTranscriptionPressureEvent` also carries `drain_backlog_seconds` per chunk.
+`LiveTranscriptionStatus` includes `lag_seconds`, `live_drain_backlog_chunks`, `live_drain_backlog_seconds`, `source_kind`, and `speech_outcome`. The `source_kind` is load-bearing for the frontend's two-prong filter: status events without it would let a dictation `Stopped` flip the session UI's phase machine. The backlog fields signal that live audio is being preserved and drained because inference fell behind real time. `speech_outcome` is set on `Stopped` only. `no_speech`: the speech detector checked all of the audio, no frame scored 0.1 or more, and nothing was sent to the engine. `heard`: a frame scored 0.1 or more or a chunk was sent, and nothing failed. That cutoff is lower than the 0.5 that starts a chunk, so faint speech is kept even when it isn't transcribed; the engine can still have returned no text for real words. `incomplete`: some audio couldn't be checked, or a chunk failed, timed out or was cancelled. Treat `null` as `incomplete`. `LiveTranscriptionPressureEvent` also carries `drain_backlog_seconds` per chunk.
 
 Emits `"backfill-complete"` event (empty payload) when backfill processing finishes for a `Session` runtime. Suppressed for `Dictation` runtimes — dictation has `backfill_seconds == 0` so the event is meaningless, and emitting would clobber session backfill UI state when both runtimes are concurrent.
 
@@ -636,7 +636,7 @@ Emits `"session-wav-error"` event with `SessionWavErrorEvent { session_id, messa
 
 Emits `"stream-health"` events with `StreamHealthEvent { source: AudioSourceLabel, status: String, message: String }` when a stream error or stall is detected and restart is attempted. Status values: `"restarted"`, `"restart_failed"`, `"restart_abandoned"`.
 
-Emits `"live-transcription-warning"` event with `{ message }` when the sidecar is auto-restarted mid-session after a transcription failure (transient); the loop continues.
+Emits `"live-transcription-warning"` event with `{ message, source_kind, session_id }` when the sidecar is auto-restarted mid-session after a transcription failure (transient); the loop continues.
 
 **`LiveTranscriptionConfig`** field-level shape is the source-of-truth on the Rust struct. Notable fields the frontend touches:
 - `source_kind: LiveSourceKind` (default `Session`) — routing identity; the dictation hook passes `Dictation` explicitly. Drives every downstream filter.
@@ -733,6 +733,12 @@ The active display (see Overlay Panel Commands) as the ambient surface would dra
 | `show_duplicate_lines` | `sessionId: String, runs: Vec<String>` | `()` |
 
 `DuplicateLines` is `{ copies, offered, partlyCopied }`: the ids of microphone lines that repeat the system audio, whether there are enough to offer hiding them, and how many more are only partly copied (never hidden). The runs to bring back are the rows' own `auto_hidden_by`. A session that isn't `completed` has none. `hide_duplicate_lines` leaves out any id that is no longer a copy or that the user has edited, hidden or shown.
+
+### Personal Stats Commands (`commands/stats.rs`)
+
+| Command | Parameters | Returns | Description |
+|---------|-----------|---------|-------------|
+| `get_personal_stats` | (none) | `Result<PersonalStats, String>` | Read-only. Dictations, words, active days, pace and recordings for this week and the last four, by local day. See [ARCHITECTURE.md](ARCHITECTURE.md#personal-stats). |
 
 ### Tray Panel Commands (`commands/tray_panel.rs`)
 | Command | Args | Returns |
@@ -1342,9 +1348,8 @@ These replace raw strings in `DbSession.status` and `DbSession.session_type` res
 |----------|-----------|-------------|
 | `insertDictationHistory` | `(entry: DbDictationHistory) → Promise<void>` | Insert new dictation history entry |
 | `listDictationHistory` | `(limit?: number) → Promise<DbDictationHistory[]>` | List entries ordered by created_at DESC |
-| `getDictationHistory` | `(id: string) → Promise<DbDictationHistory \| null>` | Get single entry by ID |
-| `deleteDictationHistory` | `(id: string) → Promise<void>` | Delete single entry |
-| `clearDictationHistory` | `() → Promise<void>` | Delete all entries |
+| `deleteDictations` | `(ids: string[]) → Promise<void>` | Delete these entries. The store deletes their audio first |
+| `listDictationAudio` | `(id: string \| null) → Promise<{ id, path }[]>` | One entry, or with null all, with the audio file to delete along with each |
 | `updateDictationHistorySessionId` | `(id: string, sessionId: string) → Promise<void>` | Correlate entry with a session (for WAV linkage) |
 
 ---
@@ -1382,7 +1387,7 @@ These replace raw strings in `DbSession.status` and `DbSession.session_type` res
 export function useKeyboardShortcuts(): void
 ```
 
-In-app shortcuts via capture-phase `keydown` listener. Mounted in `AppLayout`. Skips when `shortcutCaptureActive.current` is true or when input/textarea/contenteditable is focused. 12 in-app actions: command-palette, toggle-sidebar, open-settings, go-back, filter-all, filter-pinned, new-note, stop-recording, toggle-chat, pin-session, delete-session.
+In-app shortcuts via capture-phase `keydown` listener. Mounted in `AppLayout`. Leaves Escape to an open menu, popover, dialog, select or command palette, so it closes that first. Skips when `shortcutCaptureActive.current` is true or when input/textarea/contenteditable is focused. 12 in-app actions: command-palette, toggle-sidebar, open-settings, go-back, filter-all, filter-pinned, new-note, stop-recording, toggle-chat, pin-session, delete-session.
 
 ### `hooks/useGlobalShortcuts.ts`
 

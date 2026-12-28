@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { DuplicateLines, LibraryResults, LibrarySearch } from "./types";
+import type { DuplicateLines, LibraryResults, LibrarySearch, PersonalStats } from "./types";
 
 /**
  * Thin adapter over the repo-owned Rust DB command backend (`db_service`),
@@ -29,6 +29,8 @@ export interface DbConnection {
   findDuplicateLines(sessionId: string): Promise<DuplicateLines>;
   hideDuplicateLines(sessionId: string, ids: string[]): Promise<number>;
   showDuplicateLines(sessionId: string, runs: string[]): Promise<void>;
+  /** The person's own stats, with the same retries. */
+  personalStats(): Promise<PersonalStats>;
 }
 
 /**
@@ -152,6 +154,9 @@ const connection: DbConnection = {
   },
   async showDuplicateLines(sessionId: string, runs: string[]): Promise<void> {
     await invokeWithSwapRetry<null>("show_duplicate_lines", { sessionId, runs });
+  },
+  async personalStats(): Promise<PersonalStats> {
+    return await invokeWithSwapRetry<PersonalStats>("get_personal_stats", {});
   },
 };
 

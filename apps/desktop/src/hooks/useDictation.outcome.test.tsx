@@ -71,6 +71,7 @@ async function dictate() {
     source_kind: "dictation",
     session_id: sessionId,
     phase: "Stopped",
+    speech_outcome: "heard",
   });
   await waitFor(() => expect(insertDictationHistoryMock).toHaveBeenCalled(), { timeout: 3000 });
 }
