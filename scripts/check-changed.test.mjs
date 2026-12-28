@@ -40,6 +40,12 @@ test("data shared by the Rust and interface tests selects both", () => {
   }
 });
 
+test("the other files the interface tests read select the frontend", () => {
+  for (const file of ["docs/DESIGN.md", "scripts/check-model-catalogue.mjs"]) {
+    assert.equal(scopes(file), "rust=false\nfrontend=true\n");
+  }
+});
+
 test("Cargo.lock selects Rust for the whole workspace", () => {
   assert.equal(scopes("Cargo.lock"), "rust=true\nfrontend=false\n");
   assert.match(run("--dry-run", "--files", "Cargo.lock"), /whole workspace/);
