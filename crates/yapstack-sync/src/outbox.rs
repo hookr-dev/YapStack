@@ -780,17 +780,20 @@ fn settle_acks<'a>(
 /// Remove the acked entries earlier versions kept, a few at a time so the app's own writes get
 /// their turn. SQLite reuses the space.
 fn delete_acked_entries(conn: &Connection) -> Result<(), SyncError> {
-    loop {
+    // Looked for first: most cycles have none, and a delete takes the write lock regardless.
+    while conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM _yapstack_outbox WHERE acked=1)",
+        [],
+        |r| r.get(0),
+    )? {
         let _turn = WriteTurnstile::process().acquire();
-        let deleted = conn.execute(
+        conn.execute(
             "DELETE FROM _yapstack_outbox WHERE client_seq IN \
              (SELECT client_seq FROM _yapstack_outbox WHERE acked=1 LIMIT 16)",
             [],
         )?;
-        if deleted == 0 {
-            return Ok(());
-        }
     }
+    Ok(())
 }
 
 /// Push unacked outbox entries in as many back-to-back batches as it takes to drain them
@@ -4738,6 +4741,31 @@ mod tests {
             .unwrap()
             .is_empty());
         drop((app, dev));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn writes_made_just_after_the_last_read_wait_for_the_next_capture() {
+        let (dir, dev) = capture_backlog_fixture("capture-tail", 1, 10, 1);
+        let conn = dev.conn();
+        let cid = state::client_id(conn).unwrap();
+        let cipher = f1_cipher();
+        let (sv, ev) = (SYNC_SCHEMA_VERSION as i32, CRSQLITE_ENGINE_VERSION as i32);
+        // Two versions: the capture never passes the newest, so one alone can't be skipped.
+        let app = CrsqlDb::open(dir.join("cap.db")).unwrap();
+        crate::change::AFTER_LAST_READ.set(Some(Box::new(move || {
+            for id in ["late", "later"] {
+                app.conn()
+                    .execute("INSERT INTO kv(id, v) VALUES (?1, 'x')", [id])
+                    .unwrap();
+            }
+        })));
+
+        enqueue_local(conn, &cipher, cid, sv, ev).unwrap();
+        assert_eq!(captured_rows(conn, &cipher, cid).len(), 1);
+        enqueue_local(conn, &cipher, cid, sv, ev).unwrap();
+        assert_eq!(captured_rows(conn, &cipher, cid).len(), 3);
+        drop(dev);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

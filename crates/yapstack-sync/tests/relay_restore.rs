@@ -723,6 +723,22 @@ async fn a_device_that_only_downloads_reads_its_history_once() {
     assert_eq!(settle(&relay, &[&a, &b]).await.len(), 6);
 }
 
+#[tokio::test]
+async fn an_idle_cycle_does_not_wait_for_the_write_lock() {
+    let relay = Relay::new();
+    let a = Device::new(1);
+    a.publish(&relay, "a").await;
+    settle(&relay, &[&a]).await;
+    let app = CrsqlDb::open(a.dir.path().join("library.db")).unwrap();
+    app.conn().execute_batch("BEGIN IMMEDIATE").unwrap();
+    a.db.conn().busy_timeout(std::time::Duration::ZERO).unwrap();
+
+    let report = a.sync(&relay).await;
+
+    assert!(report.push_error.is_none(), "{:?}", report.push_error);
+    assert!(report.pull_error.is_none(), "{:?}", report.pull_error);
+}
+
 /// A table rebuild stamps the values it backfills with the current version, not a new one.
 #[tokio::test]
 async fn values_backfilled_after_a_download_are_sent() {

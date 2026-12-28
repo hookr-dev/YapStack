@@ -372,8 +372,19 @@ impl LocalChanges {
                 rows.push(row);
             }
         }
+        #[cfg(test)]
+        if let Some(hook) = AFTER_LAST_READ.take() {
+            hook();
+        }
         Ok(rows)
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Runs once, right after the last piece of a capture on this thread is read.
+    pub(crate) static AFTER_LAST_READ: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// The current local max `db_version` (the outbox push watermark).
