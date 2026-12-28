@@ -17,7 +17,7 @@ The type names below are the source of truth for the exact states. This doc reco
   - The status listener drops events from dictation and from any session that is not `activeSessionId`.
   - Segment writes are serialized before finalize. Rust inserts the audio-part row before it emits `session-part-ready`.
   - Resume refuses a row that is not `completed`, or one that another device still records (`isRecordingStale`).
-  - At boot, Rust sweeps orphaned rows this device owns and reconciles audio parts before the webview loads.
+  - At boot, Rust reconciles audio parts and then sweeps orphaned rows this device owns, before the webview loads.
 - **Tests.** Vitest under `apps/desktop/src/`: `stores/*Session*.test.ts`, `lib/session-*.test.ts`, `components/{Session,Recording}*.test.tsx`. Rust: the `tests` modules in `src-tauri/src/commands/live_transcription*` and `transcription_scheduler.rs`. Gap: no test drives the `RuntimeSlot` transitions themselves.
 
 ADR 0007 names `session_jobs` and `recording_runs`. Neither exists in code yet.

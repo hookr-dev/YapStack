@@ -948,17 +948,15 @@ pub fn run() {
             let me = sync::current_device_fingerprint();
             #[cfg(not(feature = "sync"))]
             let me: Option<String> = None;
-            let interrupted = db::ensure_runtime_schema(&db_path, me.as_deref());
+            let app_audio_dir = app_data_dir.join("audio");
+            let interrupted = db::ensure_runtime_schema(&db_path, &app_audio_dir, me.as_deref());
             if let Ok(mut inbox) = app.state::<commands::InterruptedRecordingInbox>().lock() {
                 *inbox = interrupted;
             }
 
             // Seed the trusted-audio-dirs set from the folders this device has
-            // recorded into, then sweep those dirs for orphan files left by a
-            // crash between WAV finalize and the prior FE-driven INSERT.
-            let app_audio_dir = app_data_dir.join("audio");
+            // recorded into.
             let trusted_dirs = db::list_audio_part_directories(&db_path, &app_audio_dir);
-            db::reconcile_audio_parts(&db_path, &trusted_dirs);
             if let Some(state) = app.try_state::<TrustedAudioDirs>() {
                 if let Ok(mut guard) = state.lock() {
                     guard.extend(trusted_dirs);

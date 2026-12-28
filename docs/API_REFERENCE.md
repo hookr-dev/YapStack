@@ -308,11 +308,11 @@ pub fn write_wav_to_temp(samples: &[f32], sample_rate: u32, channels: u16) -> Re
 // Temp files use prefix "yapstack_capture_", suffix ".wav", persisted (caller must clean up).
 
 /// Incremental streaming WAV writer for long sessions.
-pub struct SessionWavWriter { /* WavWriter<BufWriter<File>>, path, sample_rate, samples_written */ }
+pub struct SessionWavWriter { /* WavWriter<BufWriter<File>>, path, sample_rate, samples_written, header_due_at_sample */ }
 
 impl SessionWavWriter {
     pub fn new(path: PathBuf, sample_rate: u32) -> Result<Self>;  // mono 16-bit PCM
-    pub fn write_samples(&mut self, samples: &[f32]) -> Result<()>;  // append f32→i16
+    pub fn write_samples(&mut self, samples: &[f32]) -> Result<()>;  // append f32→i16; keeps the header's length within seconds of the audio
     pub fn finalize(self) -> Result<(PathBuf, f32)>;  // flush + update header, returns (path, duration_seconds)
     pub fn duration_seconds(&self) -> f32;
 }
@@ -1064,8 +1064,9 @@ Indexes: `idx_dictation_history_created(created_at)`, `idx_dictation_history_slo
 
 **Runtime schema patches** (in `db::ensure_runtime_schema()`, applied at startup before the command backend serves queries):
 
-- Sweeps stale `recording`-status sessions left by a prior crash (recomputes duration from `session_audio_parts` or `segments`, marks them `completed`).
-- Creates `audio_save_locations` table (idempotent) — every directory the app has written audio into. Used by `scan_missing_audio_parts()` on next startup to recover orphan part files if a row insert was missed.
+- Creates `audio_save_locations` table (idempotent) — every directory the app has written audio into. Startup scans these folders.
+- Adds the missing `session_audio_parts` row for each recording file there that has audio and a session.
+- Then sweeps stale `recording`-status sessions left by a prior crash: deletes those with no transcript and no part row, and marks the rest `completed` with a duration from `session_audio_parts` or `segments`.
 
 The frontend runs no DDL. Every other table, column, index, FTS5 table and trigger comes from the numbered migrations ([ADR 0014](adr/0014-rust-migrations-own-local-schema.md)).
 
