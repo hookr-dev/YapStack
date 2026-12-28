@@ -14,9 +14,6 @@ import {
 } from "@/components/ui/alert-dialog";
 import { DictationFeedEntry } from "@/components/DictationFeedEntry";
 import { ArrowLeft, ArrowUp, Mic, Trash2 } from "lucide-react";
-import { plural } from "@/components/stats/format";
-import { usePersonalStats } from "@/hooks/usePersonalStats";
-import { scrollPositionStore } from "@/hooks/useScrollPositionMemory";
 import { listDictationHistoryFromDay, type DbDictationHistory } from "@/lib/db";
 import type { StatsDay } from "@/lib/types";
 
@@ -50,34 +47,6 @@ function groupByDay(entries: DbDictationHistory[]): { label: string; entries: Db
     label,
     entries,
   }));
-}
-
-function ThisWeekLine() {
-  const { stats, error } = usePersonalStats();
-  const setListFilter = useAppStore((s) => s.setListFilter);
-  const week = stats?.thisWeek;
-  return (
-    <div className="flex shrink-0 items-center justify-between gap-4 border-b px-4 py-2 text-xs">
-      <span className="tabular-nums">
-        {error
-          ? "Couldn't load this week's stats"
-          : week &&
-            (week.dictations === 0
-              ? "This week: no dictations"
-              : `This week: ${plural(week.dictations, "dictation")}, ${plural(week.words, "word")}`)}
-      </span>
-      <Button
-        variant="inline"
-        size="inline"
-        onClick={() => {
-          scrollPositionStore.clear("stats");
-          setListFilter({ type: "stats" });
-        }}
-      >
-        See stats &rarr;
-      </Button>
-    </div>
-  );
 }
 
 /** The dictations from `day` back, or null while loading. Read apart from the
@@ -236,7 +205,6 @@ export function DictationHistoryList() {
   return (
     <div className="flex flex-1 flex-col min-h-0">
       {header}
-      <ThisWeekLine />
       <ScrollArea key={day?.date} className="min-h-0 flex-1">
         <div className="pb-28">
           {day && (

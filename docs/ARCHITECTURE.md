@@ -943,7 +943,7 @@ Dictation entries are persisted to SQLite via the `dictation_history` table (DB 
 
 ### Personal stats
 
-The Stats page (`ListFilter { type: "stats" }`) and Dictation History's "This week" line. Unrelated to the anonymous product analytics (`lib/analytics.ts`): nothing here is sent or logged. No tables: `get_personal_stats` works it all out from `dictation_history` and `sessions` on each call, in `yapstack-library`'s `stats.rs`.
+The Stats page (`ListFilter { type: "stats" }`). Unrelated to the anonymous product analytics (`lib/analytics.ts`): nothing here is sent or logged. No tables: `get_personal_stats` works it all out from `dictation_history` and `sessions` on each call, in `yapstack-library`'s `stats.rs`.
 
 - **Days** are local days on this computer. A row belongs to the day its UTC timestamp falls in under the offset in force at that moment, so a day with a clock change is 23 or 25 hours long. Weeks start on Monday. "Last 4 weeks" is this week and the three before it.
 - **Words** are Unicode words of `input_text`, what was said rather than what AI made of it. An entry with no text doesn't count as a dictation.

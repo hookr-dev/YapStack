@@ -202,7 +202,6 @@ export const STATS_STATES: GalleryState[] = [
     { type: "stats", focus: "usualShare", allRecordings: true },
     { width: 800, height: 600 },
   ),
-  state("stats-history", "Dictation history with this week", full, { type: "dictation" }),
   state("stats-history-day", "Dictation history from a day", full, () => ({
     type: "dictation",
     day: full().days.find((d) => d.dictations > 0),
