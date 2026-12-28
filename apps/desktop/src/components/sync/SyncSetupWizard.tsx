@@ -41,7 +41,7 @@ import { Notice, RawDetails } from "@/components/Notice";
 import { describeSyncError } from "@/lib/syncErrors";
 import { ActionError } from "./ConfirmAction";
 import { DevicesIllustration } from "./DevicesIllustration";
-import { StepHeading, StepIcon } from "./wizard-parts";
+import { CodeBlock, StepHeading, StepIcon } from "./wizard-parts";
 import { PairThisComputer } from "./PairThisComputer";
 import { SETUP_QUESTION, SetupChoices, type SetupPath } from "./SetupChoices";
 import { SelfHostingLink } from "./SelfHostingLink";
@@ -386,25 +386,6 @@ function BackNext({
         {nextLabel}
         {!busy && <ChevronRight className="ml-1.5 h-4 w-4" />}
       </Button>
-    </div>
-  );
-}
-
-/** The one place a code is shown for a person to compare: large, spaced, centered. */
-function CodeBlock({
-  label,
-  code,
-  footnote,
-}: {
-  label: string;
-  code: string;
-  footnote?: string | null;
-}) {
-  return (
-    <div className="rounded-lg border bg-muted/40 p-3 text-center">
-      <p className="mb-1 text-2xs text-muted-foreground">{label}</p>
-      <p className="font-mono text-base tracking-wide">{code}</p>
-      {footnote && <p className="mt-1.5 text-2xs text-muted-foreground">{footnote}</p>}
     </div>
   );
 }

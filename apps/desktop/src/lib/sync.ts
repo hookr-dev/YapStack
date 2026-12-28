@@ -15,7 +15,14 @@
 // enabled the Rust command names/shapes below are the contract both sides meet.
 
 import { invoke } from "@tauri-apps/api/core";
-import type { NewPairingDto, PairingOfferDto, TrustedPairingDto } from "./types";
+import type {
+  NewPairingDto,
+  NewRecoveryCodeDto,
+  PairingOfferDto,
+  RecoveryCodeOutcome,
+  RecoveryCodeStatusDto,
+  TrustedPairingDto,
+} from "./types";
 
 /**
  * Default relay URL for a fresh install: none. Sync is self-hosted today (README), and the
@@ -424,6 +431,24 @@ export const syncCommands = {
    *  device is signed out by the relay and must sign in with the new password. */
   changePassword: (currentPassword: string | null, newPassword: string): Promise<void> =>
     invoke("sync_change_password", { currentPassword, newPassword }),
+
+  /** Where the account's recovery code stands (CRYPTO_SPEC §16.7). This and
+   *  `makeRecoveryCode` reject with a `RecoveryCodeStop`. */
+  recoveryCodeStatus: (): Promise<RecoveryCodeStatusDto> => invoke("sync_recovery_code_status"),
+
+  /** Check the owner and make a code that isn't active yet. Null asks for a fingerprint. */
+  makeRecoveryCode: (password: string | null): Promise<NewRecoveryCodeDto> =>
+    invoke("sync_make_recovery_code", { password }),
+
+  /** Replace the old code with the one just made. Safe to call again. */
+  activateRecoveryCode: (): Promise<RecoveryCodeOutcome> =>
+    invoke("sync_activate_recovery_code"),
+
+  /** Drop the code that was made. */
+  cancelRecoveryCode: (): Promise<void> => invoke("sync_cancel_recovery_code"),
+
+  dismissRecoveryCodeNotice: (version: number): Promise<void> =>
+    invoke("sync_dismiss_recovery_code_notice", { version }),
 
   /** Turn sync on (SYNC_SPEC §6.1): refuse while pending/removed, run the idempotent
    *  cutover (the live DB becomes CRR-tracked, with a `.backup` kept), bind the account,

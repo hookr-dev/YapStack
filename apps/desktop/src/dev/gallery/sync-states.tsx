@@ -22,7 +22,7 @@ const office = device("P3VZ8C5FLQ2YGA7S", "Office PC", "windows", { lastSeen: ag
 const laptop = device("W6HTE4NKJX9RMD2B", "Old laptop", "windows", { lastSeen: ago(22 * 24 * HOUR) });
 const asking = device("T5BGU7QLFA3CXZ8P", "Studio PC", "windows", { pending: true });
 
-function status(overrides: Partial<SyncStatus> = {}): SyncStatus {
+export function status(overrides: Partial<SyncStatus> = {}): SyncStatus {
   return {
     phase: "connected",
     serverUrl: SERVER_URL,
@@ -55,7 +55,14 @@ const UNAUTHORIZED = 'relay error 401: {"code":"unauthorized","message":"invalid
 const CANT_RENEW = "Your sign-in expired. Sign in again.";
 const EXPIRED = "Your session expired. Sign in again to resume sync.";
 
-const FIXTURES: { id: string; label: string; sync: SyncStatus | null; email?: string | null }[] = [
+interface SyncFixture {
+  id: string;
+  label: string;
+  sync: SyncStatus | null;
+  email?: string | null;
+}
+
+const FIXTURES: SyncFixture[] = [
   { id: "off", label: "Off", sync: null, email: null },
   { id: "checking", label: "Checking on launch", sync: null },
   { id: "waiting", label: "Waiting for approval", sync: status({ syncEnabled: false, phase: "connecting", roster: [{ ...self, pending: true }, office] }) },
@@ -107,29 +114,36 @@ const FIXTURES: { id: string; label: string; sync: SyncStatus | null; email?: st
 ];
 
 /** Settings › Sync in each state the page can be in. */
-export const SYNC_STATES: GalleryState[] = FIXTURES.map(({ id, label, sync, email = EMAIL }) => ({
-  id: `sync-${id}`,
-  label,
-  width: 1100,
-  height: 900,
-  store: () => ({
-    settingsRequest: "sync",
-    syncStatus: sync,
-    relayConn: { kind: "idle" },
-    syncConfig: {
-      serverUrl: email ? SERVER_URL : "",
-      syncEnabled: !!sync?.syncEnabled,
-      email,
-      deviceFingerprint: null,
-    },
-    refreshSyncStatus: async () => {},
-  }),
-  render: () => (
-    <div className="flex h-screen bg-background text-foreground">
-      <SettingsPanel />
-    </div>
-  ),
-}));
+export const SYNC_STATES: GalleryState[] = FIXTURES.map(syncPage);
+
+export function syncPage({ id, label, sync, email = EMAIL }: SyncFixture): GalleryState {
+  return {
+    id: `sync-${id}`,
+    label,
+    width: 1100,
+    height: 900,
+    store: () => ({
+      settingsRequest: "sync",
+      syncStatus: sync,
+      relayConn: { kind: "idle" },
+      syncConfig: {
+        serverUrl: email ? SERVER_URL : "",
+        syncEnabled: !!sync?.syncEnabled,
+        email,
+        deviceFingerprint: null,
+      },
+      refreshSyncStatus: async () => {},
+    }),
+    commands: () => ({
+      sync_recovery_code_status: { biometrics: true, changedAt: null, waiting: false, notice: null },
+    }),
+    render: () => (
+      <div className="flex h-screen bg-background text-foreground">
+        <SettingsPanel />
+      </div>
+    ),
+  };
+}
 
 /** The sidebar footer's Settings row and its sync glyph. */
 export const SIDEBAR_SYNC_STATES: GalleryState[] = (

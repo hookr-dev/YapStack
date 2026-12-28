@@ -13,6 +13,7 @@ import { AGENT_STATES } from "./agent-states";
 import { COPIED_LINE_STATES } from "./copied-line-states";
 import { STATS_STATES } from "./stats-states";
 import { SESSION_STATS_STATES } from "./session-stats-states";
+import { RECOVERY_CODE_STATES } from "./recovery-code-states";
 import { SIDEBAR_SYNC_STATES, SYNC_STATES } from "./sync-states";
 
 type AppState = ReturnType<typeof useAppStore.getState>;
@@ -29,6 +30,8 @@ export interface GalleryState {
   library?: (now: number) => Library;
   commands?: () => Record<string, unknown>;
   render: () => ReactNode;
+  /** Clicks and types its way to the state after mounting, for one that is only reached so. */
+  drive?: () => Promise<void>;
 }
 
 export interface GalleryGroup {
@@ -88,6 +91,7 @@ const persistent = { duration: Infinity } as const;
 
 export const GALLERY: GalleryGroup[] = [
   { title: "Sync settings", states: SYNC_STATES },
+  { title: "Replacing the recovery code", states: RECOVERY_CODE_STATES },
   { title: "Sidebar sync status", states: SIDEBAR_SYNC_STATES },
   {
     title: "Dictation pill",

@@ -1,0 +1,646 @@
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { AlertTriangle, Check, Copy, KeyRound, Loader2 } from "lucide-react";
+import { toast } from "sonner";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { RawDetails } from "@/components/Notice";
+import { SettingRow, SettingsSection } from "@/components/settings/SettingRow";
+import { formatRecoveryCode, normalizeCode, syncCommands } from "@/lib/sync";
+import { describeSyncError } from "@/lib/syncErrors";
+import type { RecoveryCodeNotice, RecoveryCodeOutcome, RecoveryCodeStop } from "@/lib/types";
+import { InlineError } from "./ConfirmAction";
+import { OwnerCheck } from "./OwnerCheck";
+import { lastGroup, shortDate, stopText } from "./recovery-code-text";
+import { focusSyncHeading } from "./sync-page";
+import { useAttempt } from "./useAttempt";
+import { asStop, type RecoveryCodeState } from "./useRecoveryCode";
+import { CodeBlock } from "./wizard-parts";
+
+/// What happened to the account's recovery code since this device last said, until dismissed
+/// (CRYPTO_SPEC §16.7).
+export function RecoveryCodeNoticeCard({ recovery }: { recovery: RecoveryCodeState }) {
+  const dismiss = useAttempt(recovery.dismiss);
+  // Which code counts is still open, and the row says what to do about it.
+  if (recovery.unsettled) return null;
+  const notice: RecoveryCodeNotice | null =
+    recovery.status?.notice ??
+    (recovery.abandoned ? { kind: "lastCodeNotActive", version: 0 } : null);
+  if (!notice) return null;
+  const { title, body } = noticeText(notice);
+  return (
+    <SettingsSection>
+      <div role="status">
+        <SettingRow
+          label={
+            <span className="flex items-start gap-2">
+              <KeyRound className="mt-0.5 size-4 shrink-0" aria-hidden />
+              <span className="min-w-0 break-words">{title}</span>
+            </span>
+          }
+          description={<p className="pl-6">{body}</p>}
+          control={
+            <Button
+              size="compact"
+              variant="ghost"
+              aria-label="Dismiss recovery code notice"
+              disabled={dismiss.busy}
+              onClick={dismiss.run}
+            >
+              Dismiss
+            </Button>
+          }
+        >
+          {dismiss.reason && <InlineError reason={dismiss.reason} />}
+        </SettingRow>
+      </div>
+    </SettingsSection>
+  );
+}
+
+function noticeText(notice: RecoveryCodeNotice): { title: ReactNode; body: string } {
+  switch (notice.kind) {
+    case "changedElsewhere":
+      return notice.device
+        ? {
+            title: (
+              <>
+                Your recovery code was replaced on <bdi>{notice.device}</bdi>
+              </>
+            ),
+            body: "Codes you saved before that no longer work. If it wasn't you, remove that device, change your password, then replace the code here.",
+          }
+        : {
+            title: "Your recovery code was replaced on another device",
+            body: "Codes you saved before that no longer work. If it wasn't you, change your password, then replace the code here.",
+          };
+    case "lastCodeActive":
+      return {
+        title: "Your new recovery code is active",
+        body: "It's the last one you made on this device. Your old one no longer works.",
+      };
+    case "lastCodeNotActive":
+      return {
+        title: "The last recovery code you made here isn't active",
+        body: "Throw it away and keep the one you had before.",
+      };
+  }
+}
+
+/// The recovery code's row under Account, and the dialog that replaces it.
+export function RecoveryCodeRow({ recovery }: { recovery: RecoveryCodeState }) {
+  const { status, stop, unsettled } = recovery;
+  const [open, setOpen] = useState<"replace" | "settle" | null>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const retry = useAttempt(recovery.refresh);
+
+  const show = (mode: "replace" | "settle") => {
+    recovery.hold(true);
+    setOpen(mode);
+  };
+  const close = () => {
+    setOpen(null);
+    recovery.hold(false);
+    void recovery.refresh();
+  };
+
+  let description: ReactNode;
+  let control: ReactNode;
+  if (unsettled) {
+    description = (
+      <span className="flex gap-1.5 text-foreground">
+        <AlertTriangle className="mt-px size-3.5 shrink-0" aria-hidden />
+        {stop?.reason === "signedOut"
+          ? "Keep both codes. Sign in again to find out which one works."
+          : "Keep both codes. Your Relay hasn't confirmed which one works."}
+      </span>
+    );
+    control = stop?.reason !== "signedOut" && (
+      <Button
+        ref={button}
+        size="compact"
+        aria-label="Try again to switch recovery codes"
+        onClick={() => show("settle")}
+      >
+        Try again
+      </Button>
+    );
+  } else {
+    const made = status?.changedAt ? shortDate(status.changedAt) : null;
+    const problem = stop && describeSyncError(stopText(stop));
+    description = (
+      <>
+        Gets you back in if you lose your devices or password.
+        <span className="block">
+          {problem
+            ? problem.reason
+            : made
+              ? `Replaced on ${made}.`
+              : status && !status.changedAt && "Yours is from when you signed up."}
+        </span>
+        {problem?.details && <RawDetails details={problem.details} />}
+      </>
+    );
+    const canAskAgain =
+      stop && ["unreachable", "tooManyTries", "failed"].includes(stop.reason);
+    control = stop ? (
+      canAskAgain && (
+        <Button
+          size="compact"
+          variant="secondary"
+          aria-label="Try again to check the recovery code"
+          disabled={retry.busy}
+          onClick={retry.run}
+        >
+          {retry.busy && (
+            <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden />
+          )}
+          Try again
+        </Button>
+      )
+    ) : (
+      <Button
+        ref={button}
+        size="compact"
+        variant="secondary"
+        aria-label="Replace recovery code"
+        disabled={!status}
+        onClick={() => show("replace")}
+      >
+        Replace
+      </Button>
+    );
+  }
+
+  return (
+    <>
+      <SettingRow label="Recovery code" description={description} control={control} />
+      {open && (
+        <ReplaceDialog
+          settle={open === "settle"}
+          biometrics={!!status?.biometrics}
+          setUnsettled={recovery.setUnsettled}
+          onClose={close}
+          returnFocus={() => (button.current ? button.current.focus() : focusSyncHeading())}
+        />
+      )}
+    </>
+  );
+}
+
+type Step =
+  | { at: "check" }
+  | { at: "save"; code: string }
+  | { at: "switch"; code: string }
+  | { at: "discard"; back: Step }
+  | { at: "settling" }
+  | { at: "result"; result: Exclude<RecoveryCodeOutcome, { outcome: "active" }> }
+  | { at: "active" };
+
+function ReplaceDialog({
+  settle,
+  biometrics,
+  setUnsettled,
+  onClose,
+  returnFocus,
+}: {
+  /** Ask again about a switch that wasn't confirmed, instead of making a code. */
+  settle: boolean;
+  biometrics: boolean;
+  setUnsettled: (unsettled: boolean) => void;
+  onClose: () => void;
+  returnFocus: () => void;
+}) {
+  const [step, setStep] = useState<Step>(settle ? { at: "settling" } : { at: "check" });
+  const [busy, setBusy] = useState(false);
+  const [refused, setRefused] = useState<RecoveryCodeStop | null>(null);
+  const [passwordOnly, setPasswordOnly] = useState(!biometrics);
+  // Sent once without an answer: from then on only a clear answer says which code works.
+  const unanswered = useRef(settle);
+
+  const make = async (password: string | null) => {
+    setBusy(true);
+    setRefused(null);
+    try {
+      const { recoveryCode } = await syncCommands.makeRecoveryCode(password);
+      setStep({ at: "save", code: recoveryCode });
+    } catch (e) {
+      const why = asStop(e);
+      if (why.reason === "passwordNeeded") setPasswordOnly(true);
+      setRefused(why);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const activate = async () => {
+    setBusy(true);
+    let result: RecoveryCodeOutcome;
+    try {
+      result = await syncCommands.activateRecoveryCode();
+    } catch (e) {
+      result = { outcome: "unknown", why: asStop(e) };
+    }
+    if (result.outcome === "notActive" && unanswered.current) {
+      result = { outcome: "unknown", why: result.why };
+    }
+    unanswered.current = result.outcome === "unknown";
+    setUnsettled(unanswered.current);
+    setBusy(false);
+    setStep(result.outcome === "active" ? { at: "active" } : { at: "result", result });
+  };
+
+  const started = useRef(false);
+  useEffect(() => {
+    if (!settle || started.current) return;
+    started.current = true;
+    void activate();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once on open
+  }, []);
+
+  const discard = async () => {
+    setBusy(true);
+    await syncCommands.cancelRecoveryCode().catch(() => {});
+    onClose();
+  };
+  const again = () => {
+    setRefused(null);
+    setStep({ at: "check" });
+  };
+
+  const codeWaits =
+    step.at === "save" ||
+    step.at === "switch" ||
+    (step.at === "result" && step.result.outcome === "notActive" && step.result.canRetry);
+  const requestClose = () => {
+    if (busy) return;
+    if (codeWaits) setStep({ at: "discard", back: step });
+    else if (step.at === "discard") setStep(step.back);
+    else onClose();
+  };
+
+  // Each step is read out from its title, unless a field in it took focus.
+  const title = useRef<HTMLHeadingElement>(null);
+  const first = useRef(true);
+  const stepKey = step.at === "result" ? step.result.outcome : step.at;
+  useEffect(() => {
+    if (first.current) {
+      first.current = false;
+      return;
+    }
+    if (!(document.activeElement instanceof HTMLInputElement)) title.current?.focus();
+  }, [stepKey]);
+
+  const heading = (text: string, description: ReactNode) => (
+    <DialogHeader className="pr-6">
+      <DialogTitle ref={title} tabIndex={-1} className="leading-snug outline-none">
+        {text}
+      </DialogTitle>
+      <DialogDescription className="text-pretty">{description}</DialogDescription>
+    </DialogHeader>
+  );
+  const spinner = busy && (
+    <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden />
+  );
+  const tryAgain = (
+    <Button size="sm" disabled={busy} onClick={() => void activate()}>
+      {spinner}
+      Try again
+    </Button>
+  );
+  const makeAnother = (
+    <Button size="sm" variant="outline" onClick={again}>
+      Make another code
+    </Button>
+  );
+  const close = (label: string, variant?: "outline") => (
+    <Button size="sm" variant={variant} disabled={busy} onClick={onClose}>
+      {label}
+    </Button>
+  );
+
+  const body = () => {
+    switch (step.at) {
+      case "check":
+        return (
+          <>
+            {heading(
+              "Replace recovery code",
+              "You don't need the old one. First, check that it's you.",
+            )}
+            <OwnerCheck
+              inputId="recovery-code-password"
+              biometrics={!passwordOnly}
+              busy={busy}
+              failure="Couldn't make a code"
+              error={refused && stopText(refused)}
+              submitLabel="Make a new code"
+              onBiometrics={() => void make(null)}
+              onPassword={(password) => void make(password)}
+            />
+          </>
+        );
+      case "save":
+        return (
+          <SaveStep
+            code={step.code}
+            heading={heading(
+              "Save your new code",
+              "Put it in a password manager or write it down. It won't be shown again.",
+            )}
+            onCancel={requestClose}
+            onSaved={() => setStep({ at: "switch", code: step.code })}
+          />
+        );
+      case "switch":
+        return (
+          <SwitchStep
+            code={step.code}
+            busy={busy}
+            heading={heading(
+              "Switch to the new code",
+              "Your old code stops working when you switch.",
+            )}
+            onBack={() => setStep({ at: "save", code: step.code })}
+            onSwitch={() => void activate()}
+          />
+        );
+      case "discard":
+        return (
+          <>
+            {heading("Discard the new code?", "Your old code keeps working. The new one never will.")}
+            <DialogFooter>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => setStep(step.back)}
+              >
+                Go back
+              </Button>
+              <Button size="sm" disabled={busy} onClick={() => void discard()}>
+                {spinner}
+                Discard new code
+              </Button>
+            </DialogFooter>
+          </>
+        );
+      case "settling":
+        return (
+          <>
+            {heading("Checking your codes", "Keep both until this is done.")}
+            <SwitchWait />
+          </>
+        );
+      case "active":
+        return (
+          <>
+            {heading(
+              "Your new code is active",
+              "The old one no longer works, so you can throw it away.",
+            )}
+            <DialogFooter>{close("Done")}</DialogFooter>
+          </>
+        );
+      case "result":
+        return resultBody(step.result);
+    }
+  };
+
+  const resultBody = (result: Extract<Step, { at: "result" }>["result"]) => {
+    switch (result.outcome) {
+      case "unknown":
+        return (
+          <>
+            {heading(
+              "Keep both codes for now",
+              result.why.reason === "signedOut"
+                ? "Either one could be the code that works. Sign in again, then come back here to find out."
+                : "Your Relay didn't confirm the switch, so either one could be the code that works.",
+            )}
+            {busy && <SwitchWait />}
+            <DialogFooter>
+              {result.why.reason === "signedOut" ? (
+                close("Done")
+              ) : (
+                <>
+                  {close("Later", "outline")}
+                  {tryAgain}
+                </>
+              )}
+            </DialogFooter>
+          </>
+        );
+      case "replaced":
+        return (
+          <>
+            {heading(
+              "The new code won't work",
+              result.thisDevice ? (
+                "A code you made earlier on this device is already active. Keep that one and throw this one away."
+              ) : (
+                <>
+                  {result.device ? <bdi>{result.device}</bdi> : "Another device"} switched to a
+                  different code first. Keep that one and throw this one away.
+                </>
+              ),
+            )}
+            <DialogFooter>
+              {makeAnother}
+              {close("Done")}
+            </DialogFooter>
+          </>
+        );
+      case "notActive": {
+        const why = describeSyncError(stopText(result.why));
+        const details = why.details && <RawDetails details={why.details} />;
+        if (result.canRetry) {
+          return (
+            <>
+              {heading("The new code isn't active yet", `${why.reason} Your old code still works.`)}
+              {busy && <SwitchWait />}
+              <DialogFooter>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => void discard()}
+                >
+                  Discard new code
+                </Button>
+                {tryAgain}
+              </DialogFooter>
+            </>
+          );
+        }
+        const canMakeAnother = result.why.reason === "noCode" || result.why.reason === "failed";
+        return (
+          <>
+            {heading(
+              "The new code won't work",
+              `Keep your old code and throw this one away. ${why.reason}`,
+            )}
+            {details}
+            <DialogFooter>
+              {canMakeAnother && makeAnother}
+              {close("Done")}
+            </DialogFooter>
+          </>
+        );
+      }
+    }
+  };
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && requestClose()}>
+      <DialogContent
+        className="sm:max-w-md"
+        // A stray click must not take the code off the screen.
+        onInteractOutside={(e) => e.preventDefault()}
+        onCloseAutoFocus={(e) => {
+          e.preventDefault();
+          returnFocus();
+        }}
+      >
+        {body()}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function SaveStep({
+  code,
+  heading,
+  onCancel,
+  onSaved,
+}: {
+  code: string;
+  heading: ReactNode;
+  onCancel: () => void;
+  onSaved: () => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+    } catch {
+      toast.error("Couldn't copy. Write it down instead.");
+    }
+  };
+  return (
+    <>
+      {heading}
+      <div className="space-y-3">
+        <CodeBlock
+          label={
+            <span className="flex items-center justify-center gap-2">
+              New recovery code
+              <Badge variant="outline" className="text-2xs">
+                Not active yet
+              </Badge>
+            </span>
+          }
+          code={formatRecoveryCode(code)}
+          footnote="Your old code works until you switch."
+        />
+        <Button variant="outline" size="sm" className="w-full" onClick={() => void copy()}>
+          {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
+          {copied ? "Copied" : "Copy recovery code"}
+        </Button>
+      </div>
+      <DialogFooter>
+        <Button size="sm" variant="outline" onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button size="sm" onClick={onSaved}>
+          I saved it
+        </Button>
+      </DialogFooter>
+    </>
+  );
+}
+
+function SwitchStep({
+  code,
+  busy,
+  heading,
+  onBack,
+  onSwitch,
+}: {
+  code: string;
+  busy: boolean;
+  heading: ReactNode;
+  onBack: () => void;
+  onSwitch: () => void;
+}) {
+  const [entry, setEntry] = useState("");
+  const typed = normalizeCode(entry);
+  const matches = typed === lastGroup(code) || typed === code;
+  const wrong = typed.length >= 4 && !matches;
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (matches && !busy) onSwitch();
+  };
+  return (
+    <form className="grid gap-4" onSubmit={submit}>
+      {heading}
+      <div className="space-y-1.5">
+        <Label htmlFor="recovery-code-end">Last 4 characters of the code you saved</Label>
+        <Input
+          id="recovery-code-end"
+          autoFocus
+          autoComplete="off"
+          autoCapitalize="characters"
+          spellCheck={false}
+          value={entry}
+          readOnly={busy}
+          aria-invalid={wrong}
+          aria-describedby={wrong ? "recovery-code-end-wrong" : undefined}
+          onChange={(e) => setEntry(e.target.value)}
+          className="font-mono tracking-wider uppercase"
+        />
+        {wrong && (
+          <p id="recovery-code-end-wrong" role="alert" className="text-xs text-destructive">
+            That doesn't match. Go back to see the code again.
+          </p>
+        )}
+      </div>
+      {busy && <SwitchWait />}
+      <DialogFooter>
+        <Button type="button" size="sm" variant="outline" disabled={busy} onClick={onBack}>
+          Back
+        </Button>
+        <Button type="submit" size="sm" disabled={!matches || busy}>
+          {busy && <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden />}
+          Switch codes
+        </Button>
+      </DialogFooter>
+    </form>
+  );
+}
+
+/** Said only once the Relay is slow: the app asks it up to three times before giving up. */
+const SLOW_MS = 3000;
+
+function SwitchWait() {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const id = window.setTimeout(() => setSlow(true), SLOW_MS);
+    return () => window.clearTimeout(id);
+  }, []);
+  return (
+    <p role="status" className="text-xs/4 text-muted-foreground empty:hidden">
+      {slow && "Waiting for your Relay. This can take a minute."}
+    </p>
+  );
+}

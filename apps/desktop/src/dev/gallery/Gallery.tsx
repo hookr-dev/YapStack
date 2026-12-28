@@ -11,15 +11,17 @@ function frameUrl(id: string, theme: GalleryTheme) {
 }
 
 /** One state, alone in its own document so its store and events can't leak
- *  into another state's. Sets `data-gallery-ready` once painted. */
+ *  into another state's. Sets `data-gallery-ready` once driven to its state and painted. */
 export function GalleryFrame({ state }: { state: GalleryState }) {
   useEffect(() => {
-    requestAnimationFrame(() =>
-      requestAnimationFrame(() => {
-        document.documentElement.dataset.galleryReady = "true";
-      }),
+    void Promise.resolve(state.drive?.()).then(() =>
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          document.documentElement.dataset.galleryReady = "true";
+        }),
+      ),
     );
-  }, []);
+  }, [state]);
   return <TooltipProvider>{state.render()}</TooltipProvider>;
 }
 

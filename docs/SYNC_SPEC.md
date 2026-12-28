@@ -65,7 +65,7 @@
 | Turn sync **off** while staying signed in (and back on, resuming in place) | Shipped | `sync_disable`, Sync page "Turn off" |
 | Change password (from Account, or offered right after a recovery sign-in) | Shipped | `sync_change_password`, CRYPTO_SPEC §4.3 + A9 |
 | Remove another device from the account (it loses relay access; rejoining needs approval) | Shipped | `sync_remove_device`, device Details |
-| Replace the recovery code from any approved device | Relay and commands built, no screen yet | `sync_make_recovery_code`, `sync_activate_recovery_code`, CRYPTO_SPEC §16.7 (A14) |
+| Replace the recovery code from any approved device | Shipped | `sync_make_recovery_code`, `sync_activate_recovery_code`, CRYPTO_SPEC §16.7 (A14) |
 | Rotate the vault key | **Not built** | — |
 | Add a device by scanning a code or pasting a one-time link | **Not merged**; desktop drafts #342, #347, #349 and #350; relay drafts #332 and #338 | CRYPTO_SPEC §15 (A11) |
 | Decline a join request (today it can only be ignored) | **Not merged**; desktop draft #341, relay draft #323 | CRYPTO_SPEC §15.10 (A11) |
@@ -119,6 +119,7 @@ apps/desktop/src/…              React front end
   components/sync/SyncTab.tsx     Settings → Sync page (§10.1), with SyncStatusCard.tsx and SyncDevices.tsx
   components/sync/SyncSetupWizard.tsx  guided setup (§10.2)
   components/sync/DeviceApprovalDialog.tsx  approver's ceremony
+  components/sync/RecoveryCode.tsx  the recovery code's row, notices and replacement dialog
   components/SyncStatusGlyph.tsx  sidebar glyph + app-wide poll + approval toast
   stores/appStore.ts              syncConfig (persisted, no secrets), syncStatus, relayConn, sync://applied refresh
 apps/desktop/src-tauri/src/sync.rs   desktop integration: credential store, ceremonies, cutover, drain lanes, commands
@@ -1142,8 +1143,26 @@ state:
    Review, Remove or Add. The list stays at its last known contents while the Relay
    can't be read, since a failed fetch returns an empty one.
 3. **Recordings on this device**: audio backup and downloaded audio, only when there is any.
-4. **Account**: email with Change password, Relay host with Change (signs out).
+4. **Account**: email with Change password, **Recovery code** with Replace (below), Relay host
+   with Change (signs out).
 5. **This device**: Turn off sync (§5.9) and Sign out.
+
+**Replacing the recovery code** (`RecoveryCode.tsx`, `useRecoveryCode.ts`). The row says whether
+the code is from sign-up or when it was replaced. Only an approved device shows it. The dialog
+checks the owner as pairing does (`OwnerCheck.tsx`), shows the new code marked "Not active yet",
+asks for its last 4 characters from the person's own copy, and only then calls
+`sync_activate_recovery_code`. Every outcome says which code to keep:
+
+- Closing before the switch asks first, then calls `sync_cancel_recovery_code`.
+- After an unconfirmed switch the row says to keep both codes and offers Try again, until the
+  Relay gives a clear answer. From then on a `notActive` answer isn't believed, because the
+  command can't look at the Relay when the sign-in is gone.
+- A code whose screen went away before the switch (the page was left or reloaded) is dropped when
+  the page is next opened, and a notice says it isn't active.
+
+The page keeps the "not confirmed" mark in memory, never the code. The notices of
+`sync_recovery_code_status` show under the status card until dismissed. The status is asked for
+when the page opens, when the window gets focus and after the dialog closes.
 
 Rust's text is shown as it is: it often ends with what to do. `describeSyncError`
 (`lib/syncErrors.ts`) replaces only text with a technical shape (Relay status, request,
@@ -1334,7 +1353,7 @@ points to §15. Nothing in this table is still open.
 | D10 | `self-hosting.md`, SYNC_REMEDIATION §6b: snapshot seed/join "designed and partially built, not available" | Server `POST /snapshot/presign` + `GET /snapshot`, engine `snapshot.rs`/`reconcile.rs`, transport methods; no Tauri command | **Done (78e0bf3):** `reconcile.rs` and its tests deleted; `resite_as_fresh_peer` moved to `snapshot.rs` (the shared-ancestry test needs it); snapshot seam kept for compaction (§15.F) |
 | D11 | CRYPTO_SPEC §7.5 step 3: a pending device "may pull/read" | The client refused `sync_enable` while pending; the relay gated only `PUT /devices/roster` — push, pull and audio were open to a pending token | **Done (78e0bf3, I23):** `devices::require_active_caller` gates push and audio presign (later also snapshot presign and password change); pull and audio GET stay open. `sync_enable` refuses a pending, removed or unlisted device with an honest message |
 | D12 | CRYPTO_SPEC §4.3 password change (LOCKED flow) | No endpoint, no command, no UI | **Done (7820584, A9, I25):** `PUT /auth/password`, `sync_change_password`, Account row + post-recovery offer (§5.6) |
-| D13 | CRYPTO_SPEC §4.4 vault-key rotation, §6.3 recovery-code revocation | Epoch is always 0; nothing rotates or re-wraps | Rotation is not built, deferred (§17). Replacing the recovery code is built up to the commands (CRYPTO_SPEC §16.7); the anti-rollback plumbing (epoch in AADs, roster, session store) is in place |
+| D13 | CRYPTO_SPEC §4.4 vault-key rotation, §6.3 recovery-code revocation | Epoch is always 0; nothing rotates or re-wraps | Rotation is not built, deferred (§17). Replacing the recovery code is done (CRYPTO_SPEC §16.7, §10.1); the anti-rollback plumbing (epoch in AADs, roster, session store) is in place |
 | D14 | CRYPTO_SPEC §7.5: recovery re-establishes the device | `sync_recover` sent no device identity; the token had no `client_id`; the device was neither enrolled nor able to write the roster | **Done (23202d2, A7, I24):** recovery enrols the device and may re-bootstrap the roster once (§5.5) |
 | D15 | CRYPTO_SPEC §10: vault key and device key live in the OS keychain | Identity in the keychain; the session (vault key + tokens) sealed in `sync-session.enc` under a keychain-held wrapping key in release; plaintext dev file in debug | **Done (c86d4eb):** CRYPTO_SPEC §10 amended (A8) to describe the sealed session store; recorded in §5.1 |
 | D16 | CRYPTO_SPEC §7.3 roster entries: `client_id, ed25519_pub, label, added_at` | Same; `platform` is device-index metadata, **not** in the signed roster | Accurate; `platform` is advisory like `label` |
@@ -1502,5 +1521,5 @@ out of scope are listed in the pass commit message.
 the relay's multi-device push fixtures re-authored with per-device tokens first).
 
 **Deferred, documented only:** D5 version floor and device staleness, D9 auto-retry
-until the first schema bump, D13 rotation and recovery-code revocation, D6 shares, D8
+until the first schema bump, D13 rotation, D6 shares, D8
 hosted default.

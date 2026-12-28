@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Copy, Fingerprint, Loader2 } from "lucide-react";
+import { Copy, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useAppStore } from "@/stores/appStore";
 import { syncCommands, type IdentityCheck, type TrustedPairing } from "@/lib/sync";
 import { ActionError } from "./ConfirmAction";
+import { OwnerCheck } from "./OwnerCheck";
 import { errorText } from "./sync-page";
 import { PAIRING_POLL_MS, PairingNumber, PairingRelay } from "./pairing-parts";
 import { formatSecondsLeft } from "./pairing-text";
@@ -263,63 +264,27 @@ function CheckIdentity({
   onPassword: (password: string) => void;
 }) {
   const [check, setCheck] = useState<IdentityCheck | null>(null);
-  const [usePassword, setUsePassword] = useState(false);
-  const [password, setPassword] = useState("");
   useEffect(() => {
     void syncCommands
       .pairIdentityCheck()
       .then(setCheck)
       .catch(() => setCheck(null));
   }, []);
-  const biometrics = !!check?.biometrics && !usePassword;
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    if (password) onPassword(password);
-  };
   return (
-    <form className="space-y-4" onSubmit={submit}>
+    <OwnerCheck
+      inputId="pair-password"
+      biometrics={!!check?.biometrics}
+      busy={busy}
+      failure="Couldn't add the device"
+      error={error}
+      submitLabel="Add device"
+      onBiometrics={onBiometrics}
+      onPassword={onPassword}
+    >
       <p className="text-sm text-pretty">
         The numbers match. Check that it's you to add{" "}
         <bdi className="font-semibold break-words">{name}</bdi>.
       </p>
-      {biometrics ? (
-        <Button type="button" className="w-full" disabled={busy} onClick={onBiometrics}>
-          {busy ? (
-            <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden />
-          ) : (
-            <Fingerprint aria-hidden />
-          )}
-          Use your fingerprint
-        </Button>
-      ) : (
-        <>
-          <div className="space-y-1.5">
-            <Label htmlFor="pair-password">Your account password</Label>
-            <Input
-              id="pair-password"
-              type="password"
-              autoFocus
-              autoComplete="current-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-            />
-          </div>
-          <Button type="submit" className="w-full" disabled={busy || !password}>
-            {busy && <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden />}
-            Add device
-          </Button>
-        </>
-      )}
-      <ActionError title="Couldn't add the device" reason={error} />
-      {check?.biometrics && (
-        <button
-          type="button"
-          className="text-xs text-muted-foreground underline-offset-2 hover:underline"
-          onClick={() => setUsePassword((v) => !v)}
-        >
-          {usePassword ? "Use your fingerprint instead" : "Use your account password instead"}
-        </button>
-      )}
-    </form>
+    </OwnerCheck>
   );
 }
