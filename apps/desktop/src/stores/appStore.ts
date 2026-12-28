@@ -431,6 +431,8 @@ export interface Settings {
   bufferMaxSeconds: number;
   theme: ThemeMode;
   sidebarCollapsed: boolean;
+  /** Whether the sidebar shows the recent dictations under their heading. */
+  recentDictationsOpen: boolean;
   /** AI providers and the default model choices. */
   aiConfig: AIConfig;
   /**
@@ -1147,6 +1149,7 @@ const defaultSettings: Settings = {
   bufferMaxSeconds: 300,
   theme: "system",
   sidebarCollapsed: false,
+  recentDictationsOpen: true,
   aiConfig: DEFAULT_AI_CONFIG,
   shortcutBindings: {},
   audioSaveLocation: null,

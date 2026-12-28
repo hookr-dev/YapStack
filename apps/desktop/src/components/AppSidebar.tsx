@@ -58,7 +58,8 @@ export function AppSidebar() {
   const dictationHistory = useAppStore((s) => s.dictationHistory);
   const { canCreate, creatingSession, handleNew } = useCreateSession();
 
-  const [dictationOpen, setDictationOpen] = useState(true);
+  const dictationOpen = useAppStore((s) => s.settings.recentDictationsOpen);
+  const updateSettings = useAppStore((s) => s.updateSettings);
   const recentDictations = useMemo(() => dictationHistory.slice(0, 5), [dictationHistory]);
 
   const [newFolderOpen, setNewFolderOpen] = useState(false);
@@ -189,9 +190,12 @@ export function AppSidebar() {
       {dictationEnabled && recentDictations.length > 0 && (
         <>
           <Separator className="mt-1.5" />
-          <Collapsible open={dictationOpen} onOpenChange={setDictationOpen}>
-            <div className="flex items-center justify-between pl-4 pr-2 py-1.5">
-              <CollapsibleTrigger className="group flex items-center gap-1 text-2xs font-medium uppercase text-muted-foreground transition-colors hover:text-foreground">
+          <Collapsible
+            open={dictationOpen}
+            onOpenChange={(open) => updateSettings({ recentDictationsOpen: open })}
+          >
+            <div className="flex items-center justify-between px-4 py-1.5">
+              <CollapsibleTrigger className="group flex items-center gap-1 rounded-sm text-2xs font-medium uppercase text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">
                 Dictation
                 <ChevronRight
                   className="size-3 transition-transform duration-(--duration-state) ease-(--ease-state) group-data-[state=open]:rotate-90"
