@@ -27,7 +27,7 @@
 > gap). This spec stays normative for every construction it defines.
 >
 > **Draft in this file:** §16 (vault-key rotation and a replaceable recovery code, amendments
-> A12 and A13) is under review and not built. §15 (device pairing, A11) shipped in
+> A13 and A14) is under review and not built. §15 (device pairing, A11) shipped in
 > 1.0.0-alpha.15.
 
 ---
@@ -550,11 +550,11 @@ Flow:
 > keys, not merely re-wrapping. v1 specifies the key-rotation mechanism; the
 > content-re-encrypt sweep is a documented follow-on and the rotation UI ships later.
 
-> **A12 — rotation as it can be built (amendment, DRAFT, §16).** It would change the flow above:
+> **A13 — rotation as it can be built (amendment, DRAFT, §16).** It would change the flow above:
 >
 > - **Step 1:** the new epoch is 1 + the highest one the device has seen, so numbers may be skipped.
 > - **Step 2:** the wraps bind tenant and epoch (§16.2, amending §4.2 and §4.3; epoch 0 keeps the
->   v1 wraps). No device keeps the recovery code, so each rotation makes a new one (A13).
+>   v1 wraps). No device keeps the recovery code, so each rotation makes a new one (A14).
 > - **Steps 1 to 3** reach the relay in one request and one transaction, after any removal.
 > - **New:** each remaining device gets `vault_key'` in an envelope only it can open. The flow
 >   above doesn't say how they get it.
@@ -727,7 +727,7 @@ certain **against future** compromise, rotate the vault key (§4.4) — and note
 fully remediating **already-exposed** content additionally requires the re-encrypt
 sweep described in §4.4, not rotation alone."
 
-> **A13 — replacing the recovery code (amendment, DRAFT, §16.7).** "Overwriting
+> **A14 — replacing the recovery code (amendment, DRAFT, §16.7).** "Overwriting
 > `wrapped_vault_key_recovery`" becomes a defined operation. Wrap, recovery salt and verifier are
 > replaced together, by an active device after an identity check, with a signature by its device
 > key. The old code isn't needed. Every rotation also makes a new code. The caveat above is
@@ -814,12 +814,12 @@ it on bootstrap; it cannot forge it (no vault key).
 > A server that was really set up again and has moved past its first roster starts again
 > from trust on first use. One still on its first roster gets the prompt.
 
-> **A12 — how the epoch is checked (amendment, DRAFT, §16.2).** The text above speaks of the
-> `epoch` embedded in a `wrapped_vault_key_*`. The §4.2 wraps embed none. A12 binds it into the
-> wraps of every epoch above 0, and a wrap without it means epoch 0. The served roster MUST name
-> its wrap's epoch, and that epoch MUST NOT be below the highest one this install has saved for the
-> account. A lower one is refused like a lower counter, with the same exception for a restore the
-> user confirms.
+> **A13 — how a changed vault key is checked (amendment, DRAFT, §16.2).** The text above compares
+> epochs, and speaks of the `epoch` embedded in a `wrapped_vault_key_*`. The §4.2 wraps embed none.
+> A13 binds it into the wraps of every epoch above 0. The anti-rollback check compares **keys**, not
+> numbers: a sign-in that yields another vault key than the one this install last verified must also
+> bring a keyring that contains that earlier key. Otherwise it is a restore that needs the separate
+> confirmation.
 
 > **C2 — first-bootstrap has no baseline: TOFU (LOCKED, documented).** The client
 > rollback rejects above compare against a **locally-cached** highest
@@ -953,7 +953,7 @@ subsequent device joins via the ceremony below.
 > rosters; this amendment removes a server-side refusal that protected nothing the code
 > holder did not already have, and adds no new capability to a password-only attacker.
 >
-> **A12 (amendment, DRAFT, §16):** recovery keeps requiring the stored epoch and doesn't rotate by
+> **A13 (amendment, DRAFT, §16):** recovery keeps requiring the stored epoch and doesn't rotate by
 > itself. After it, the app offers to remove devices the user no longer has, and that rotates.
 
 ---
@@ -1137,13 +1137,13 @@ items are retryable (e.g. after a key-state change or vault-key rotation).
 | Wrap domain yapstack.wrap.snapshot.v1 (§5.2, shipped) | `796170737461636b2e777261702e736e617073686f742e7631` |
 | Domain yapstack.share.v1 | `796170737461636b2e73686172652e7631` |
 | Login PoP domain yapstack.login.pop.v1 (A10) | `796170737461636b2e6c6f67696e2e706f702e7631` |
-| Wrap domain yapstack.wrap.vault.pw.v2 (A12, draft) | `796170737461636b2e777261702e7661756c742e70772e7632` |
-| Wrap domain yapstack.wrap.vault.rec.v2 (A12, draft) | `796170737461636b2e777261702e7661756c742e7265632e7632` |
-| Wrap domain yapstack.wrap.vault.keyring.v1 (A12, draft) | `796170737461636b2e777261702e7661756c742e6b657972696e672e7631` |
-| `info` yapstack.rotate.psk.v1 (A12, draft) | `796170737461636b2e726f746174652e70736b2e7631` |
-| Prologue domain yapstack.rotate.envelope.v1 (A12, draft) | `796170737461636b2e726f746174652e656e76656c6f70652e7631` |
-| Signature domain yapstack.rotate.v1 (A12, draft) | `796170737461636b2e726f746174652e7631` |
-| Signature domain yapstack.recovery.replace.v1 (A13, draft) | `796170737461636b2e7265636f766572792e7265706c6163652e7631` |
+| Wrap domain yapstack.wrap.vault.pw.v2 (A13, draft) | `796170737461636b2e777261702e7661756c742e70772e7632` |
+| Wrap domain yapstack.wrap.vault.rec.v2 (A13, draft) | `796170737461636b2e777261702e7661756c742e7265632e7632` |
+| Wrap domain yapstack.wrap.vault.keyring.v1 (A13, draft) | `796170737461636b2e777261702e7661756c742e6b657972696e672e7631` |
+| `info` yapstack.rotate.psk.v1 (A13, draft) | `796170737461636b2e726f746174652e70736b2e7631` |
+| Prologue domain yapstack.rotate.envelope.v1 (A13, draft) | `796170737461636b2e726f746174652e656e76656c6f70652e7631` |
+| Signature domain yapstack.rotate.v1 (A13, draft) | `796170737461636b2e726f746174652e7631` |
+| Signature domain yapstack.recovery.replace.v1 (A14, draft) | `796170737461636b2e7265636f766572792e7265706c6163652e7631` |
 
 ---
 
@@ -2113,7 +2113,7 @@ but the relay has no rule that allows it. That needs its own amendment, and PD8 
 before phones can be paired. Until then the Sync page SHOULD ask from time to time whether the user still
 has the recovery code.
 
-> **A12 and A13 (amendments, DRAFT, §16).** They would change this section as follows:
+> **A13 and A14 (amendments, DRAFT, §16).** They would change this section as follows:
 >
 > - **Removing a device** then rotates the vault key (§16.8). The second limit above ends: the
 >   removed device can't read what is written with the new key. Of the third, signed lists end for
@@ -2325,12 +2325,12 @@ Phones follow only after key rotation and a replaceable recovery code (PD8, §16
 
 ---
 
-## 16. Vault-key rotation and a replaceable recovery code (amendments A12 and A13, DRAFT)
+## 16. Vault-key rotation and a replaceable recovery code (amendments A13 and A14, DRAFT)
 
-> **Status: draft, revised after two reviews. Nothing in this section is built.** A12 (rotation)
-> amends §4.2 to §4.4, §7.4 and §7.5. A13 (recovery code) amends §6.3 and §15.10. Until the review
-> of this version is recorded, those sections stand as they were. MUST and SHOULD describe what the
-> amendments would require. Decisions are KD1 to KD9, claims KC1 to KC18.
+> **Status: draft, revised after two rounds of review. Nothing in this section is built.** A13
+> (rotation) amends §4.2 to §4.4, §7.4 and §7.5. A14 (recovery code) amends §6.3 and §15.10. Until
+> the review of this version is recorded, those sections stand as they were. MUST and SHOULD
+> describe what the amendments would require. Decisions are KD1 to KD9, claims KC1 to KC18.
 
 Both are needed before a phone may sync (PD8). `K_e` is the vault key at epoch `e`. The **rotator**
 makes the new key, `K_to`, and a **receiver** is any other device that stays. `LP`, the envelopes
@@ -2345,7 +2345,7 @@ Working assumptions for this draft, except KD8, which carries out the owner's PD
 |---|---|---|
 | **KD1** | Data keys are **not** re-wrapped. Old vault keys stay in a **keyring** sealed under the newest one. Replaces §4.4 step 4 | Re-wrapping hides nothing from someone with `K_e` and the old ciphertext. It changes stored bytes, which push refuses under a used `client_seq` (`sync/push.rs`), and audio is addressed by its hash, so every recording would be uploaded again |
 | **KD2** | The rotator seals the new key to each remaining device | §4.4 doesn't say how they get it. They keep no `master_key`, and sealing it under `K_e` would hand it to the removed device |
-| **KD3** | The epoch is bound into the password and recovery wraps | Otherwise a holder of `K_e` can sign a list that claims any epoch, and the kept old wrap opens beside it |
+| **KD3** | The epoch is bound into both wraps, and a new key must prove that it follows the one an install last verified | Without the first, a holder of `K_e` can claim any epoch. Without the second, two keys with one number look alike |
 | **KD4** | Every rotation makes a new recovery code | No device keeps the code, so the new key can't be wrapped under the old one |
 | **KD5** | Remove removes first, then rotates | The removed device can't hold up either half |
 | **KD6** | Any active device may replace the recovery code after the PD1 identity check | A password-only rule would keep the last row of the §15.10 table |
@@ -2353,7 +2353,7 @@ Working assumptions for this draft, except KD8, which carries out the owner's PD
 | **KD8** | The relay makes a phone active only at capability level 2 | PD8. An account with a phone can then rotate |
 | **KD9** | A recovery sign-in doesn't rotate by itself. The app then offers to remove devices | A new device can't tell lost devices from others. The user can |
 
-### 16.2 Wraps that name their epoch
+### 16.2 Wraps, and accepting another key
 
 ```
 wrapped_vault_key_password = committing_seal(K_root = master_key, pt = K_e,
@@ -2365,31 +2365,43 @@ wrapped_vault_key_recovery = committing_seal(K_root = recovery_key, pt = K_e,
 - **Epoch 0 keeps the v1 wraps of §4.2, and a v1 wrap always means epoch 0.** Above 0, only v2 is
   written or accepted. This holds for signup, password change, recovery-code replacement and
   rotation, so older apps can still sign in to an account that never rotated.
-- A sign-in or recovery opens the wrap with the AAD for the epoch **the served list names**. If that
-  fails, it stops. So a list can't claim another epoch than its wrap.
-- Then the list MUST verify under the opened key, and its epoch MUST NOT be below the **floor**, the
-  highest epoch in this install's session and anchors for the account (an anchor without one counts
-  as 0). A lower one is refused like an older list, with the same exception for a restore the user
-  confirms (§7.4). Today only pairing compares epochs (`sync_saved_list.rs`).
-- Pairing has no wrap. N takes the epoch from T's grant, and the list must name it (§15.7).
-- A signed-in device refuses a list that verifies under its key but names another epoch.
+- A sign-in or recovery opens the wrap with the AAD for the epoch **the served list names**, and the
+  list MUST verify under the opened key. If either fails, it stops.
 
-**What this stops.** Someone with `K_e` can sign lists but can't make a wrap, which takes
-`master_key` or the recovery key. The relay can only replay wraps it was given, each at its own
-epoch.
+**The key check.** An epoch number doesn't identify a key: a rotation that failed, or a restored
+relay, can leave two keys with one number. So the account's anchor gains `list_key`, the public key
+(§7.2) of the list it saved. At every sign-in, recovery and pairing, **before anything is stored**,
+the app derives the list key from the vault key it was given:
 
-**What is left.** A device whose floor is still `e`, or that has none (first use, §7.4 C2), can be
-given the old wrap **with** an old-epoch list, which the removed device can extend. It then works
-under `K_e`, in reach of the removed device. The same goes for a device that was signed out before
-the rotation. If a device that hasn't heard of a rotation changes the password, a dishonest relay
-can keep that wrap and use it the same way. Any device that has seen the newer epoch refuses all of
-this.
+- **Same as the anchor's:** the list MUST also name the anchor's epoch.
+- **Different:** `wrapped_keyring` (§16.3), which comes with the sign-in answer, MUST open under the
+  new key and contain an entry whose key gives the anchor's `list_key`. Only a device that held the
+  earlier key can have made it.
+- **Different, without that proof:** pairing stops. A password or recovery sign-in shows the restore
+  prompt of §7.4, always with the separate confirmation, whatever the epochs and counters are. If
+  the user accepts, the install MUST NOT push changes, recordings or a snapshot until it has itself
+  finished a key change (§16.8), because it can't tell a real restore from a pretended one.
+
+This replaces a comparison of epochs, including the one in §15.7. Anchors saved by earlier versions
+have no `list_key`. A signed-in install fills it in at start, from the vault key in its session. A
+signed-out one has no key to compare, and neither has an install with **no anchor**: the first key
+they accept becomes the anchor's (§7.4 C2). The counter and removed-device rules of §7.4 still apply
+wherever there is an anchor.
+
+A signed-in device changes its key only through §16.5, and refuses a list that verifies under its
+key but names another epoch.
+
+**What is left.** An install with no key to compare, or whose anchor still has `K_e`, can be given
+the old wrap **with** an old-epoch list, which the removed device can extend, or another key the
+removed device knows, if a dishonest relay has a wrap for it. It then works in reach of the removed
+device. An install whose anchor has a key the removed device never had refuses all of this, unless
+the user accepts it as a restore.
 
 ### 16.3 Rotation
 
 | Item | On rotation |
 |---|---|
-| Vault key | 32 new random bytes. `to_epoch` = 1 + the highest of the floor (§16.2) and the epochs of the keys it holds. It is never taken from a number the relay reports. Above `u32::MAX` the app refuses |
+| Vault key | 32 new random bytes. `to_epoch` = 1 + the highest epoch this install has verified for the account, which the anchor keeps as `highest_epoch`, also through a restore. It is never taken from a number the relay only reports. Above `u32::MAX` the app refuses |
 | Signed list | Same format and **the same devices**. Counter + 1, `vault_key_epoch = to_epoch`, signed with the key derived from `K_to` (§7.2) |
 | Both wraps | New (§16.2), the recovery wrap for a new code, with a new recovery salt and verifier |
 | Keyring | New (below) |
@@ -2408,8 +2420,7 @@ wrapped_keyring = committing_seal(K_root = K_to, pt = keyring,
 ```
 
 Two entries MAY have the same epoch, which can happen after a relay restore. The relay keeps only
-the newest keyring. A device adds its entries to those it holds and never drops one. It fetches the
-keyring once it is active, after any kind of sign-in.
+the newest keyring. A signed-in device adds its entries to those it holds and never drops one.
 
 **Reading.** Changesets and audio carry no epoch, so a device tries the current key, then the
 others, newest first, each with its own epoch in the wrap AAD (§4.2). A wrong key fails at the
@@ -2479,7 +2490,9 @@ again. Today they can do the same with a list alone (§15.9).
 
 **When it doesn't work.** A network error, or an epoch that moved during the fetch, is retried from
 the start. A check that **fails** stops sync, says so, and offers the password sign-in, which gives
-the new key through the wrap. Pairing again also works. The device never goes on under the old key.
+the current key through the wrap. A device that was moved to a separate history always gets the
+restore prompt there, because the real keyring doesn't contain the key it was given. Its counter may
+be above the real one, which that prompt covers too. The device never goes on under the old key.
 
 ### 16.6 Relay
 
@@ -2489,7 +2502,7 @@ per-(tenant, IP) limit.
 
 | Route | Rules |
 |---|---|
-| `POST /auth/password/check` | `{auth_key}` → `{wrapped_vault_key_password}`, or 403 `wrong_password`. The app accepts the password only if the wrap opens to the key it holds. Used before a removal, a rotation and, where PD1 falls back to the password, a new recovery code |
+| `POST /auth/password/check` | `{auth_key}` → `{wrapped_vault_key_password}`, or 403 `wrong_password`. The app goes on only if the wrap opens to the key it holds. If not, this device isn't on the account's key, and sync stops as in §16.5. Used before a removal, a rotation, a password change that takes the current password and, where PD1 falls back to the password, a new recovery code |
 | `GET /auth/recovery-code` | `{version, saved, changed_at, changed_by}` |
 | `PUT /auth/recovery-code` | §16.7 |
 | `POST /auth/recovery-code/saved` | `{version}`: the user confirmed the code. 409 `recovery_code_changed` if it isn't the current one |
@@ -2497,7 +2510,8 @@ per-(tenant, IP) limit.
 | `POST /account/rotate` | Below |
 
 `/sync/info` gains `recovery_code: 1` and `key_rotation: 1`. An app that doesn't see them doesn't
-offer the action.
+offer the action. Without `recovery_code`, Remove and a password change work as today, without the
+password check, but only at epoch 0. A relay that has rotated has the route.
 
 **`POST /account/rotate`** carries `from_epoch`, `device_list`, `signature`, `current_auth_key`,
 both wraps, `recovery_auth_key`, `wrapped_keyring` (at most 64 KiB), `envelopes` (`[{client_id,
@@ -2539,19 +2553,20 @@ its own envelope from the exact bytes it is about to send.
 | `POST /auth/signup` | An account that a phone creates starts at floor 2 |
 | `POST /sync/push`, `POST /audio/presign`, `POST /snapshot/presign` | Header `X-YapStack-Key-Epoch`, absent = 0. If it isn't the stored epoch: 409 `key_epoch_stale` with `vault_key_epoch`. A plain read is enough: a request that passes just before a rotation leaves content the keyring still opens |
 | `GET /sync/pull` | The answer gains `vault_key_epoch` |
+| `PUT /sync/capability` | For level 2 and above, only **active** devices can block. Today every device that isn't revoked can |
 | `PUT /auth/password` | Gains `vault_key_epoch`, absent = 0, compared under the user row lock, else 409 `key_epoch_stale`. Otherwise a device that is behind could replace the wrap with an old key |
-| `POST /auth/login/finish`, `POST /auth/recover` | Read wrap and list together, under the user row lock. Recovery checks its verifier again there, as password sign-in does. Once the credential is right, an app that reports a level below the floor in `X-YapStack-Sync-Capability` (absent = 0) gets 426 `update_required`, and no device or sign-in is made |
+| `POST /auth/login/finish`, `POST /auth/recover` | Read wrap and list together, under the user row lock. Recovery checks its verifier again there, as password sign-in does. Once the credential is right, and only when the floor is 2 or more, an app that reports a level below it in `X-YapStack-Sync-Capability` (absent = 0) gets 426 `update_required`, and no device or sign-in is made. Older apps send no level here, so a floor of 1 must not refuse them |
+| `POST /auth/login/finish`, `POST /auth/recover`, the pairing sign-in | The answer gains `wrapped_keyring`, absent at epoch 0. It goes to waiting devices too: they get the current key in the same answer, and no content |
 
 `key_epoch_stale` MUST NOT be sent as `conflict`, which makes a client drop its unsent changes
 (`transport.rs`).
 
-**Migrations**, both additive, taking the next free numbers when built (0019 and 0020 today). 0019:
-on `users`, `recovery_version` (bigint, default 0), `recovery_saved` (boolean, default true),
-`recovery_changed_at`, `recovery_changed_by`. 0020:
+**Migrations**, both additive. 0020: on `users`, `recovery_version` (bigint, default 0),
+`recovery_saved` (boolean, default true), `recovery_changed_at`, `recovery_changed_by`. 0021:
 `wrapped_keyring` on `device_roster`, and table `vault_key_envelopes` (`workspace_id`, `to_epoch`,
 `client_id`, `from_epoch`, `envelope`), keyed by the first three, under row-level security.
 
-### 16.7 Replacing the recovery code (A13)
+### 16.7 Replacing the recovery code (A14)
 
 It changes no vault key and works on its own. It never needs the old code, so a paired device that
 never saw one can do it.
@@ -2589,17 +2604,18 @@ Only rotation ends that, for new content.
 
 | Step | What happens | If it fails |
 |---|---|---|
-| 1 | The user picks the device, sees the ones that stay (§15.10) and enters the password, which is checked (§16.6) | Nothing changed |
+| 1 | The user picks the device, sees the ones that stay (§15.10) and enters the password, which is checked (§16.6). One sentence: "If someone with [name] may know your password, change it first." | Nothing changed |
 | 2 | **Remove:** `PUT /devices/roster` at the same epoch, as today. From here the relay refuses the device | "[name] was not removed" |
-| 3 | Raise the floor to 2 (`PUT /sync/capability`). A removed device doesn't count | "[name] was removed. The key change is waiting for [device] to update" |
-| 4 | **Rotate:** `POST /account/rotate`. On `rotation_conflict`, read the list again and retry | "[name] was removed. The key change isn't finished", with Try again |
+| 3 | Raise the floor to 2 (`PUT /sync/capability`). Only active devices count | "[name] was removed. The key change is waiting for [device] to update" |
+| 4 | **Rotate:** `POST /account/rotate`. On `rotation_conflict`, read the list again. If the epoch moved, adopt that rotation (§16.5) and stop: the key change is done, and this device doesn't rotate again, except after an accepted restore (§16.2). If only the counter moved, retry once | "[name] was removed. The key change isn't finished", with Try again |
 | 5 | Save the new key, restart the sync lanes (§16.9) | §16.10 |
 | 6 | Show the new code. When confirmed, `POST /auth/recovery-code/saved` | While `saved` is false, every device offers "Make a new recovery code" (§16.7) |
 
 **A pending key change.** The anchor already keeps the devices that left a saved list. Each gains
 the epoch it left at, absent = 0. While that is the current epoch, the Sync page of every device
 that saw it offers to finish: password, then steps 3 to 6. Devices removed before this version count
-too, because they also kept the key. A relay without `key_rotation` ends at step 2.
+too, because they also kept the key. An accepted restore (§16.2) leaves a key change pending as
+well. A relay without `key_rotation` ends at step 2.
 
 The removed device's renewal answers `device_removed`, as today. Its app SHOULD then delete its
 vault keys. That is housekeeping, not protection.
@@ -2625,11 +2641,12 @@ data-key wrap with the current key. One that doesn't open is:
 - opened with any key it holds, sealed again with the current key under a **new** `client_seq`, and
   removed. One entry per transaction, through the write turnstile. Schema, engine and capability
   levels stay;
-- or, if no key opens it, removed. In the same transaction the pull cursor goes to 0 and
+- or, if no key opens it, removed. The device decides this only after a **successful** `GET
+  /account/keys` whose keyring opened. In the same transaction the pull cursor goes to 0 and
   `relay_history::send_whole_library` is set, so the device reads the history once and sends what
-  the relay is missing. The rows are still in the database. The reseed path alone would not do: it
-  walks only this device's own writes, and an entry can hold another device's rows after a relay
-  restore.
+  the relay is missing. It MUST read the library in pieces; `rows_to_resend` loads all of it today.
+  The rows are still in the database. The reseed path alone would not do: it walks only this
+  device's own writes, and an entry can hold another device's rows after a relay restore.
 
 It MUST NOT keep the old `client_seq`: the first push may have arrived with its answer lost, and
 other bytes under that number are a `conflict`. If both copies arrive, the merge gives the same
@@ -2639,11 +2656,11 @@ downgrade.
 **Quarantined changes** are retried when a key is added.
 
 **A relay restored from before a rotation** has the old wraps, the old code and the removed device
-again. A device with the newer epoch stops until the user accepts the restore by signing in again
-(§7.4). That lowers the floor, but the device keeps every key it holds, so the next `to_epoch` is
-still a new number. It uploads the recordings it has on disk again
-(`audio::upload_everything_again`), because storage may still hold ones sealed with a key the relay
-no longer passes on. The app MUST offer the removal and key change again.
+again. A device with the newer key stops until the user signs in again and accepts the restore, and
+pushes nothing until its key change is finished (§16.2). The app MUST offer that at once, with the
+removal. It then uploads the recordings it has on disk again (`audio::upload_everything_again`),
+because storage may still hold ones sealed with a key the relay no longer passes on. If a device
+that isn't updated holds up the key change, sync waits for it.
 
 ### 16.10 Crashes and cases
 
@@ -2657,7 +2674,7 @@ no longer passes on. The app MUST offer the removal and key change again.
 
 | Case | Result |
 |---|---|
-| Two devices rotate at once | The second gets `rotation_conflict`, forgets its key and adopts the winner's |
+| Two devices rotate at once | The second gets `rotation_conflict`, forgets its key, adopts the winner's and doesn't rotate again |
 | Rotation meets an approval, pairing, removal or decline | The first commit wins. The other gets a conflict or a deleted permission |
 | An upload link issued before it | Works until it expires, 15 minutes by default. The keyring opens the recording |
 | Password change during it | Ordered by the user row. A wrap for the old epoch is refused |
@@ -2665,7 +2682,7 @@ no longer passes on. The app MUST offer the removal and key change again.
 | Paired device still at the step 14 question | It is listed, so it adopts the key when sync starts |
 | Asleep through several rotations | Follows the chain |
 | Asleep for over 30 days | Its sign-in has expired (`REFRESH_TTL_SECS`), so it signs in again and gets the new key from the wrap and the old ones from the keyring. Unsent changes are kept and sealed again |
-| Two rotations that share a number, after a restore one of them missed | The list doesn't verify under the other device's key, so it stops before pushing. The password sign-in repairs it, and its own old key joins the next keyring |
+| Two rotations that share a number, after a restore one of them missed | The list doesn't verify under the other device's key, so it stops before pushing. The password sign-in shows the restore prompt, unless the new keyring contains its key |
 
 ### 16.11 Capability gate, older apps and limits
 
@@ -2678,6 +2695,7 @@ adding a phone, where the approving device raises it before it signs the list.
 |---|---|
 | New relay, floor below 2 | No change. A missing epoch means 0, which is right. Nobody is signed out |
 | Floor 2 | Pull answers 426 "Update YapStack to keep syncing". Sign-in, notes and unsent changes stay. After a rotation a push gets `key_epoch_stale`, which these apps don't know and which leaves their unsent changes alone (`transport.rs` at both tags) |
+| Signing in, floor below 2 | As today |
 | Signing in at floor 2 | 426, before anything is changed. They show the relay's answer as it is |
 | alpha.15 pairing with a rotated account | It can't read or push until it updates |
 | Going back to one of them after a rotation, then updating again | It can't push or pull meanwhile. The newer app fetches the keyring again and tests its unsent changes |
@@ -2694,7 +2712,11 @@ floor. The app says to update or sign in on a computer first.
   with it. An honest relay refuses them from anyone. A removed device **working with a dishonest
   relay** can go on adding, changing and deleting notes on every device, and swapping recordings,
   without end. It can't read what is written after the rotation.
-- Devices that haven't seen the new epoch (§16.2, §16.5).
+- **The password.** Rotation doesn't change it, and the new key is wrapped under it. Someone who
+  knows the current password gets the new key by signing in, and the content too if the relay helps.
+  A password changed before the rotation prevents that. Changed after, it doesn't take back a wrap
+  they already have.
+- Devices that haven't seen the new key (§16.2, §16.5).
 - Devices the removed one added earlier. The user has to check the list.
 
 > **For the reviewer (b): old-key changes.** An earlier draft had the rotator sign the last
@@ -2714,23 +2736,23 @@ so.
 | # | Claim | Test |
 |---|---|---|
 | KC1 | A list can't claim another epoch than its wrap | `K_e` holder and relay: old wrap with a list at `e + 50`, at sign-in and recovery. Swap v1 and v2, tenant and epoch |
-| KC2 | The epoch never goes below the floor | Old wrap with an old list at a higher counter, at sign-in, recovery and pairing |
+| KC2 | An install with an anchor accepts another key only with a keyring that contains its own | At sign-in, recovery and pairing: an old key with a higher counter, a second key at the **same** epoch from a rotation the relay hid, and a key at a higher epoch. Anchors without `list_key`, signed in and signed out |
 | KC3 | Only the listed device can open its envelope, and only with `K_from` | Wrong device, account, epoch, `psk`. Small-order, off-subgroup and all-zero keys |
 | KC4 | A receiver adopts only a valid chain | Break each check of §16.5 alone. Nothing is saved. Network errors and a second rotation during the fetch are retried |
 | KC5 | A rotation changes no device | A device added, dropped, renamed or with another key: refused by the relay |
 | KC6 | Rotation is all or nothing, with one winner | Fail each step of §16.6. Two rotators, both orders |
-| KC7 | A removed device can't delay its removal or the key change | Remove the only level-1 device |
+| KC7 | Only a device that stays can delay the key change | Remove the only level-1 device. A waiting level-1 device |
 | KC8 | A stop anywhere loses no key and no sign-in | Every row of the crash table, and between each write |
-| KC9 | Unsent changes survive | One and three rotations, an answer lost before the first, a downgrade between, an oversized entry, and an entry no key opens that holds another device's rows. Nothing missing |
+| KC9 | Unsent changes survive | One and three rotations, an answer lost before the first, a downgrade between, an oversized entry, a failed keyring fetch, and an entry no key opens that holds another device's rows. Nothing missing, and memory stays bounded on a large library |
 | KC10 | Old content stays readable and isn't uploaded again | Existing and new device. Count uploaded bytes |
 | KC11 | The audio lane waits for the key | Rotate during an upload. No entry is failed |
-| KC12 | An old wrap can't return | Password change with an old epoch. Sign-in and recovery racing a rotation |
+| KC12 | An old or foreign key can't get into a wrap | Password change with an old epoch, and from a device moved to a separate history. Sign-in and recovery racing a rotation |
 | KC13 | The old code stops, the new one works | After a replacement and a rotation. Two replacements at once. A retry. A stolen token without the device key |
 | KC14 | Password and code lost can be repaired | §16.7 on a paired device |
 | KC15 | No phone below floor 2 | Pairing, approval by alpha.15, recovery, signup. A raise racing an approval |
 | KC16 | The upgrade signs nobody out | Sessions and anchors of alpha.14 and alpha.15 opened by the new app, and back |
-| KC17 | Older apps lose nothing | The **released** alpha.14 and alpha.15 against the new relay, every row of §16.11, with test accounts |
-| KC18 | A restored relay is repaired by rotating again | Two devices, one asleep, recordings sealed with the lost key |
+| KC17 | Older apps lose nothing | The **released** alpha.14 and alpha.15 against the new relay, floors 0 to 2, every row of §16.11, with test accounts |
+| KC18 | A restored relay is repaired by rotating again, and nothing is pushed before that | Two devices, one asleep, recordings sealed with the lost key. A pretended restore |
 
 Also: vectors for both wraps, envelope, keyring, proofs and key conversion, one run of them without
 `snow`; row-level security for the new table as the serving role; no key, code or envelope in a log;
@@ -2739,13 +2761,15 @@ place of the trust-model test of §15.13.
 
 **Build order.** Each step is its own pull request. The relay deploys before the apps that need it.
 
-1. Relay: the list route refuses epoch changes. Desktop: the epoch floor, `next_epoch`.
+1. Relay: the list route refuses epoch changes. Desktop: `list_key` and `highest_epoch` in the
+   anchor, `next_epoch`.
 2. Relay: `POST /auth/password/check`, the recovery-code routes, the reads under the lock,
-   `recovery_code`. Migration 0019.
-3. Desktop: make a new recovery code, and the notice on other devices.
+   `recovery_code`. Migration 0020.
+3. Desktop: the check before a password change, make a new recovery code, and the notice on other
+   devices.
 4. Shared crypto: wraps v2, envelope, keyring, proofs, conversion, vectors.
-5. Relay: rotation, `GET /account/keys`, epoch and level checks, the phone gate, `key_rotation`.
-   Migration 0020.
+5. Relay: rotation, `GET /account/keys`, epoch and level checks, `wrapped_keyring` at sign-in, the
+   phone gate, `key_rotation`. Migration 0021.
 6. Engine and desktop: everything in level 2, claimed in the last commit. **Released before step
    7.**
 7. Desktop: Remove rotates, and pending key changes.
