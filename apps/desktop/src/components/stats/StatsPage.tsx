@@ -163,8 +163,8 @@ function Loaded({ stats, periodKey }: { stats: PersonalStats; periodKey: StatsPe
         <Sessions stats={stats} period={period} />
         <p className="-mt-4 px-1 text-xs text-muted-foreground">
           {syncing
-            ? "Includes what has synced from your other computers."
-            : "Only counts what's on this computer."}
+            ? "Includes what has synced from your other devices."
+            : "Only counts what's on this device."}
         </p>
       </div>
     </ScrollArea>
