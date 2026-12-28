@@ -2422,7 +2422,9 @@ wrapped_keyring = committing_seal(K_root = K_to, pt = keyring,
 Two entries MAY have the same epoch, which can happen after a relay restore. The key check (§16.2)
 compares keys, so that is safe. A device that kept running with the lost key finds out at its next
 list check, within 15 minutes (§15.9). What it pushed meanwhile opens once it has signed in in place
-and changed the key, which puts its old key in the keyring. The relay keeps only the newest keyring, at most 64 KiB, which is
+and changed the key, which puts its old key in the keyring. **Limit:** if the user signs out
+instead, and no keyring has that key, other devices can't read what was sent under it, although the
+relay counts it as delivered. The relay keeps only the newest keyring, at most 64 KiB, which is
 about 1,800 keys. Remove checks that there is room before it removes.
 
 **Keys on a device.** The session holds the current key and the keyring. Every adoption and every
@@ -2430,10 +2432,11 @@ sign-in over an existing session of the same account **adds** to them and drops 
 deletes them all, and the next sign-in gets back what the relay's keyring holds.
 
 **Reading.** Changesets and audio carry no epoch, so a device tries the current key, then the
-others, newest first, each with its own epoch in the wrap AAD (§4.2). A wrong key fails at the
-data-key wrap, before any content is opened. For audio that wrap is at the start of the blob, so
-nothing is downloaded twice. **Writing** uses the current key only. **Snapshots** are written and
-accepted only under the current key.
+others, newest first, each with its own epoch in the wrap AAD (§4.2). Code MUST try keys and MUST
+NOT look one up by epoch number, for changesets, unsent changes, audio and keyring entries alike,
+because two keys can share a number. A wrong key fails at the data-key wrap, before any content is
+opened. For audio that wrap is at the start of the blob, so nothing is downloaded twice. **Writing**
+uses the current key only. **Snapshots** are written and accepted only under the current key.
 
 ### 16.4 The envelope for each device
 
@@ -2662,7 +2665,11 @@ vault keys, as housekeeping.
 **Learning of it.** From `vault_key_epoch` in a pull, from `key_epoch_stale`, or from a list with a
 higher epoch. The device runs §16.5 **before** it applies that page or calls that list forged. The
 audio lane pauses on `key_epoch_stale`, marks no upload as failed, and goes on after the adoption.
-When the sync lanes start, the device verifies the current list under its key before its first push.
+The device verifies the current list under its key when the sync lanes start, before its first push,
+**and when the relay no longer has the history it knows** (`relay_history.rs`), before the recovery
+stages or sends anything (`start_recovery` and `resend_missing` in `outbox.rs`). If the list doesn't
+verify, it stops as in §16.5. Otherwise a device on a lost key with the same epoch would send its
+library again under that key.
 
 **Saving the key.** The session gains the keyring as an optional field. The session file opens only
 with the epoch recorded beside its sealing key, and the two are saved separately (A8, `sync.rs`).
@@ -2792,7 +2799,7 @@ so.
 | KC15 | No phone beside an older app | Pairing, approval by alpha.15, recovery, signup. A level-1 pull racing the admission |
 | KC16 | The upgrade signs nobody out | Sessions and anchors of alpha.14 and alpha.15 opened by the new app, and back, also after a stop between the two session writes |
 | KC17 | Older apps lose nothing | The **released** alpha.14 and alpha.15 against the new relay, every row of §16.11, with Approve, Remove and pairing, with test accounts |
-| KC18 | A restored relay is repaired in place, with every held key, and nothing is pushed before that | Two devices, one signed out. Content sealed under the lost key opens on both afterwards. A pretended restore. A device that kept running with the lost key, at the same epoch as the new one |
+| KC18 | A restored relay is repaired in place, with every held key, and no recovery upload starts before that | Two devices, one signed out. Content sealed under the lost key opens on both afterwards. A pretended restore. A device that kept running with the lost key, at the same epoch as the new one, whose next pull finds the history changed: it stages and sends nothing for the recovery |
 
 Also: vectors for both wraps, envelope, keyring, proofs and key conversion, one run of them without
 `snow`; row-level security for the new table as the serving role; no key, code or envelope in a log;
