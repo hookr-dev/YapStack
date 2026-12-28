@@ -26,9 +26,8 @@
 > §10 session store on Windows, the unimplemented §4.3/§4.4 flows, the §7.5 recovery
 > gap). This spec stays normative for every construction it defines.
 >
-> **Draft in this file:** §16 (vault-key rotation and a replaceable recovery code, amendments
-> A13 and A14) is under review and not built. §15 (device pairing, A11) shipped in
-> 1.0.0-alpha.15.
+> **Not built yet:** §16 (vault-key rotation and a replaceable recovery code, amendments A13 and
+> A14), owner-ratified 2026-12-28. §15 (device pairing, A11) shipped in 1.0.0-alpha.15.
 
 ---
 
@@ -550,7 +549,8 @@ Flow:
 > keys, not merely re-wrapping. v1 specifies the key-rotation mechanism; the
 > content-re-encrypt sweep is a documented follow-on and the rotation UI ships later.
 
-> **A13 — rotation as it can be built (amendment, DRAFT, §16).** It would change the flow above:
+> **A13 — rotation as it can be built (amendment, owner-ratified 2026-12-28; not built, §16).** It
+> changes the flow above:
 >
 > - **Step 2:** the wraps bind tenant and epoch (§16.2, amending §4.2 and §4.3; epoch 0 keeps the
 >   v1 wraps). No device keeps the recovery code, so each rotation makes a new one (A14).
@@ -726,11 +726,11 @@ certain **against future** compromise, rotate the vault key (§4.4) — and note
 fully remediating **already-exposed** content additionally requires the re-encrypt
 sweep described in §4.4, not rotation alone."
 
-> **A14 — replacing the recovery code (amendment, DRAFT, §16.7).** "Overwriting
-> `wrapped_vault_key_recovery`" becomes a defined operation. Wrap, recovery salt and verifier are
-> replaced together, by an active device after an identity check, with a signature by its device
-> key. The old code isn't needed. Every rotation also makes a new code. The caveat above is
-> unchanged.
+> **A14 — replacing the recovery code (amendment, owner-ratified 2026-12-28; not built, §16.7).**
+> "Overwriting `wrapped_vault_key_recovery`" becomes a defined operation. Wrap, recovery salt and
+> verifier are replaced together, by an active device after an identity check, with a signature by
+> its device key. The old code isn't needed. Every rotation also makes a new code. The caveat above
+> is unchanged.
 
 ---
 
@@ -813,12 +813,12 @@ it on bootstrap; it cannot forge it (no vault key).
 > A server that was really set up again and has moved past its first roster starts again
 > from trust on first use. One still on its first roster gets the prompt.
 
-> **A13 — how a changed vault key is checked (amendment, DRAFT, §16.2).** The text above compares
-> epochs, and speaks of the `epoch` embedded in a `wrapped_vault_key_*`. The §4.2 wraps embed none.
-> A13 binds it into the wraps of every epoch above 0. The anti-rollback check compares **keys**, not
-> numbers: a sign-in that yields another vault key than the one this install last verified must also
-> bring a keyring that contains that earlier key. Otherwise it is a restore that needs the separate
-> confirmation.
+> **A13 — how a changed vault key is checked (amendment, owner-ratified 2026-12-28; not built,
+> §16.2).** The text above compares epochs, and speaks of the `epoch` embedded in a
+> `wrapped_vault_key_*`. The §4.2 wraps embed none. A13 binds it into the wraps of every epoch above
+> `0`. The anti-rollback check compares **keys**, not numbers: a sign-in that yields another vault key
+> than the one this install last verified must also bring a keyring that contains that earlier key.
+> Otherwise it is a restore that needs the separate confirmation.
 
 > **C2 — first-bootstrap has no baseline: TOFU (LOCKED, documented).** The client
 > rollback rejects above compare against a **locally-cached** highest
@@ -952,8 +952,9 @@ subsequent device joins via the ceremony below.
 > rosters; this amendment removes a server-side refusal that protected nothing the code
 > holder did not already have, and adds no new capability to a password-only attacker.
 >
-> **A13 (amendment, DRAFT, §16):** recovery keeps requiring the stored epoch and doesn't rotate by
-> itself. After it, the app offers to remove devices the user no longer has, and that rotates.
+> **A13 (amendment, owner-ratified 2026-12-28; not built, §16):** recovery keeps requiring the
+> stored epoch and doesn't rotate by itself. After it, the app offers to remove devices the user no
+> longer has, and that rotates.
 
 ---
 
@@ -1136,13 +1137,13 @@ items are retryable (e.g. after a key-state change or vault-key rotation).
 | Wrap domain yapstack.wrap.snapshot.v1 (§5.2, shipped) | `796170737461636b2e777261702e736e617073686f742e7631` |
 | Domain yapstack.share.v1 | `796170737461636b2e73686172652e7631` |
 | Login PoP domain yapstack.login.pop.v1 (A10) | `796170737461636b2e6c6f67696e2e706f702e7631` |
-| Wrap domain yapstack.wrap.vault.pw.v2 (A13, draft) | `796170737461636b2e777261702e7661756c742e70772e7632` |
-| Wrap domain yapstack.wrap.vault.rec.v2 (A13, draft) | `796170737461636b2e777261702e7661756c742e7265632e7632` |
-| Wrap domain yapstack.wrap.vault.keyring.v1 (A13, draft) | `796170737461636b2e777261702e7661756c742e6b657972696e672e7631` |
-| `info` yapstack.rotate.psk.v1 (A13, draft) | `796170737461636b2e726f746174652e70736b2e7631` |
-| Prologue domain yapstack.rotate.envelope.v1 (A13, draft) | `796170737461636b2e726f746174652e656e76656c6f70652e7631` |
-| Signature domain yapstack.rotate.v1 (A13, draft) | `796170737461636b2e726f746174652e7631` |
-| Signature domain yapstack.recovery.replace.v1 (A14, draft) | `796170737461636b2e7265636f766572792e7265706c6163652e7631` |
+| Wrap domain yapstack.wrap.vault.pw.v2 (A13) | `796170737461636b2e777261702e7661756c742e70772e7632` |
+| Wrap domain yapstack.wrap.vault.rec.v2 (A13) | `796170737461636b2e777261702e7661756c742e7265632e7632` |
+| Wrap domain yapstack.wrap.vault.keyring.v1 (A13) | `796170737461636b2e777261702e7661756c742e6b657972696e672e7631` |
+| `info` yapstack.rotate.psk.v1 (A13) | `796170737461636b2e726f746174652e70736b2e7631` |
+| Prologue domain yapstack.rotate.envelope.v1 (A13) | `796170737461636b2e726f746174652e656e76656c6f70652e7631` |
+| Signature domain yapstack.rotate.v1 (A13) | `796170737461636b2e726f746174652e7631` |
+| Signature domain yapstack.recovery.replace.v1 (A14) | `796170737461636b2e7265636f766572792e7265706c6163652e7631` |
 
 ---
 
@@ -2112,7 +2113,8 @@ but the relay has no rule that allows it. That needs its own amendment, and PD8 
 before phones can be paired. Until then the Sync page SHOULD ask from time to time whether the user still
 has the recovery code.
 
-> **A13 and A14 (amendments, DRAFT, §16).** They would change this section as follows:
+> **A13 and A14 (amendments, owner-ratified 2026-12-28; not built, §16).** They change this
+> section as follows:
 >
 > - **Removing a device** then rotates the vault key (§16.8). The second limit above ends: the
 >   removed device can't read what is written with the new key. Of the third, signed lists end for
@@ -2324,12 +2326,12 @@ Phones follow only after key rotation and a replaceable recovery code (PD8, §16
 
 ---
 
-## 16. Vault-key rotation and a replaceable recovery code (amendments A13 and A14, DRAFT)
+## 16. Vault-key rotation and a replaceable recovery code (amendments A13 and A14)
 
-> **Status: draft, revised after five rounds of review. Nothing in this section is built.** A13
-> (rotation) amends §4.2 to §4.4, §7.4 and §7.5. A14 (recovery code) amends §6.3 and §15.10. Until
-> the review of this version is recorded, those sections stand as they were. MUST and SHOULD
-> describe what the amendments would require. Decisions are KD1 to KD9, claims KC1 to KC18.
+> **Status: owner-ratified 2026-12-28, after independent review. Nothing in this section is built.**
+> A13 (rotation) amends §4.2 to §4.4, §7.4 and §7.5. A14 (recovery code) amends §6.3 and §15.10.
+> Until a part is built, the apps and the relay behave as those sections described before.
+> Decisions are KD1 to KD10, claims KC1 to KC18.
 
 Both are needed before a phone may sync (PD8). `K_e` is the vault key at epoch `e`. The **rotator**
 makes the new key, `K_to`, and a **receiver** is any other device that stays. `LP`, the envelopes
@@ -2338,7 +2340,7 @@ Binary values travel as standard base64 in JSON.
 
 ### 16.1 Decisions
 
-Working assumptions for this draft, except KD8, which carries out the owner's PD8.
+Ratified with the amendments. KD8 carries out the owner's PD8.
 
 | # | Decision | Reason |
 |---|---|---|
@@ -2351,6 +2353,7 @@ Working assumptions for this draft, except KD8, which carries out the owner's PD
 | **KD7** | Readers ship before rotators, and the relay refuses rotation until every recent device reads | Older apps call a list signed with the new key forged. The check and the raise are part of the rotation, so an account is never closed to older apps without a new key |
 | **KD8** | A phone is admitted only when every active device is at level 2 | PD8. An account with a phone can then rotate |
 | **KD9** | A recovery sign-in doesn't rotate by itself. The app then offers to remove devices | A new device can't tell lost devices from others. The user can |
+| **KD10** | Changes sealed with an old key stay accepted, and the history is not sealed again. So a removed device that works with a dishonest relay can still add, change or delete notes (§16.11). **Accepted by the owner, 2026-12-28** | Sealing it again costs a full upload of the library, a relay that can swap the history in one step, and a rule for devices that were asleep |
 
 ### 16.2 Wraps, and accepting another key
 
@@ -2464,7 +2467,7 @@ everything and breaks X25519 later still lacks `K_from`, unless they also have t
 - Both sides use the X25519 step that refuses an all-zero result (`pairing/dh.rs`, §15.5).
 - Every signature by a device key is checked with strict verification, as A10 and §15.8 do today.
 
-> **For the reviewer (a): one key for signing and key agreement.** Noise revision 34 §14 says a
+> **For the reviewer: one key for signing and key agreement.** Noise revision 34 §14 says a
 > static key should not be used outside Noise. This departs from it: the same key signs sign-in,
 > pairing, rotation and recovery-code proofs. The case for it is Thormarker (§16.12): joint security
 > in the random oracle model for Ed25519 and an X25519-based KEM with a KDF similar to HKDF-Extract.
@@ -2764,16 +2767,13 @@ its key or adds a phone.** A key change that fails leaves them working.
 - A device the removed one added, if the user confirms it as theirs. One that isn't confirmed gets
   no new key (§16.8).
 
-> **For the reviewer (b): old-key changes.** The draft accepts this limit. A signed last
-> `changeset_seq` for the old key wouldn't close it, because the relay assigns those numbers.
-> `client_seq` is different: the client chooses it and the changeset binds it (§5.2). So the keyring
-> could hold, for each old key, the highest `client_seq` of every client, and devices with the new
-> key could refuse anything above it. The rotate request would then also have to carry the rotator's
-> pull position, so that the relay refuses a rotator that hasn't read everything. It wouldn't cover
-> recordings. **A possible later improvement,** not designed here.
-> **Alternative:** seal the whole history again under the new key and stop accepting the old one. It
-> costs a full upload of the library, a relay that can swap the history in one step, and a rule for
-> devices that were asleep.
+> **Old-key changes: accepted (KD10).** A signed last `changeset_seq` for the old key wouldn't close
+> this, because the relay assigns those numbers. `client_seq` is different: the client chooses it
+> and the changeset binds it (§5.2). So the keyring could hold, for each old key, the highest
+> `client_seq` of every client, and devices with the new key could refuse anything above it. The
+> rotate request would then also have to carry the rotator's pull position, so that the relay
+> refuses a rotator that hasn't read everything. It wouldn't cover recordings. **A possible later
+> improvement,** not designed here.
 
 ### 16.12 Tests, build order and references
 
