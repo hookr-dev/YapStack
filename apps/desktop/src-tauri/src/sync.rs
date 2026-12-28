@@ -1228,6 +1228,9 @@ mod pairing_staged;
 
 #[path = "sync_pairing_check.rs"]
 mod pairing_check;
+
+#[path = "sync_recovery_code.rs"]
+mod recovery_code;
 use pairing_staged::drop_staged_for_sign_in;
 
 // ----- In-memory credential cache (T020) -----
@@ -5842,6 +5845,10 @@ fn roster_verifying_pub(vault_key: &[u8; 32]) -> [u8; 32] {
         .to_bytes()
 }
 
+/// What [`verify_roster_signed`] says about a list that this vault key didn't sign.
+const LIST_NOT_SIGNED_BY_KEY: &str =
+    "roster signature verification FAILED — refusing hostile/forged roster";
+
 /// The verification core (§7.5 step 2), returning the FULLY
 /// PARSED verified roster and its fingerprint. The approval path needs the whole verified
 /// membership so it can carry it forward (never re-deriving membership from the untrusted
@@ -5867,9 +5874,8 @@ fn verify_roster_signed(
         .map_err(|_| "roster signature: expected 64 bytes".to_string())?;
     let pubk = roster_verifying_pub(vault_key);
     // §7.5 step 2: the vault-derived roster key must have authored this roster.
-    yapstack_crypto::sign::verify_roster(&pubk, &canonical, &sig).map_err(|_| {
-        "roster signature verification FAILED — refusing hostile/forged roster".to_string()
-    })?;
+    yapstack_crypto::sign::verify_roster(&pubk, &canonical, &sig)
+        .map_err(|_| LIST_NOT_SIGNED_BY_KEY.to_string())?;
     // Whether it is older than or different from the saved one is checked where it is saved
     // (`saved_list`), against what is saved at that moment.
     let fp = sha256_fingerprint(&canonical);
@@ -7078,6 +7084,7 @@ pub async fn sync_sign_out(runtime: State<'_, SyncRuntimeState>) -> Result<(), S
     tokio::task::spawn_blocking(move || stop_sync(&runtime, clear_session))
         .await
         .map_err(|e| e.to_string())??;
+    recovery_code::drop_waiting_code();
     // After the device has signed out, which never waits for the relay (§15.8).
     if let Some(s) = signed_in {
         sign_out_at_relay(&s);
@@ -7386,6 +7393,45 @@ pub async fn sync_paired_yes() -> Result<(), pairing_staged::PairedYesRefusedDto
 #[specta::specta]
 pub async fn sync_paired_no() {
     pairing_staged::answer_no().await
+}
+
+/// Where the account's recovery code stands, and anything to tell the person about it.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_recovery_code_status(
+) -> Result<recovery_code::RecoveryCodeStatusDto, recovery_code::RecoveryCodeStop> {
+    recovery_code::status().await
+}
+
+/// The person read a notice from `sync_recovery_code_status`.
+#[tauri::command]
+#[specta::specta]
+pub fn sync_dismiss_recovery_code_notice(version: u32) -> Result<(), String> {
+    recovery_code::dismiss_notice(version)
+}
+
+/// Check the owner and return a new recovery code (CRYPTO_SPEC §16.7). It is not active until
+/// `sync_activate_recovery_code`. Without a password, asks for a fingerprint or face.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_make_recovery_code(
+    password: Option<String>,
+) -> Result<recovery_code::NewRecoveryCodeDto, recovery_code::RecoveryCodeStop> {
+    recovery_code::make(password).await
+}
+
+/// The person saved the code from `sync_make_recovery_code`: replace the old one with it.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_activate_recovery_code() -> recovery_code::RecoveryCodeOutcome {
+    recovery_code::activate().await
+}
+
+/// Drop the code from `sync_make_recovery_code`.
+#[tauri::command]
+#[specta::specta]
+pub fn sync_cancel_recovery_code() {
+    recovery_code::cancel();
 }
 
 /// S2 producer seam: enqueue every finalized audio part of `session_id` onto the durable

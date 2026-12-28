@@ -834,6 +834,11 @@ user (posture: nothing auto-routes or falls back).
 | `sync_login_finish` | `password` | `SyncStatusDto` | derives `auth_key`, signs the challenge with the device key (A10), verifies the served roster; the device is `pending` until approved |
 | `sync_recover` | `serverUrl, email, recoveryCode` | `SyncStatusDto` | recovery-code sign-in with proof of possession; re-admits this device to the roster once if it is not a member (A7) |
 | `sync_change_password` | `currentPassword: string \| null, newPassword` | `void` | `currentPassword` may be null within 15 min of a recovery sign-in on this device (A9 waiver); other devices are signed out by the relay |
+| `sync_recovery_code_status` | — | `RecoveryCodeStatusDto` / `RecoveryCodeStop` | asks the relay; whether a fingerprint or face can be used, when the code last changed, and a notice until it is dismissed |
+| `sync_make_recovery_code` | `password: string \| null` | `NewRecoveryCodeDto` / `RecoveryCodeStop` | the owner check (null asks for a fingerprint or face), then a new code, **not active yet**; the code is returned once and stored nowhere |
+| `sync_activate_recovery_code` | — | `RecoveryCodeOutcome` | after the person saved the code: replaces the old one. Safe to call again |
+| `sync_cancel_recovery_code` | — | `void` | drops the code that was made |
+| `sync_dismiss_recovery_code_notice` | `version: number` | `void` | the person read the notice that carried `version` |
 | `sync_enable` | — | `SyncStatusDto` | refuses a pending, removed or unlisted device; idempotent cutover, account binding, drain start |
 | `sync_disable` | — | `SyncStatusDto` | stops every lane and persists `syncEnabled = false`; the session and the CRR database are kept |
 | `sync_approve_device` | `fingerprint` | `SyncStatusDto` | re-anchors on the authoritative roster, admits the pending device, signs `counter + 1` |
@@ -852,6 +857,31 @@ user (posture: nothing auto-routes or falls back).
 
 ### Sync DTOs (`sync.rs`, camelCase over IPC)
 ```rust
+// sync_recovery_code.rs. Enums are tagged objects: { reason }, { kind }, { outcome }.
+pub struct RecoveryCodeStatusDto {
+    biometrics: bool,                  // false: ask for the account password
+    changed_at: Option<String>,        // RFC 3339; None for the code from sign-up
+    waiting: bool,                     // a code was shown in this run and isn't active yet
+    notice: Option<RecoveryCodeNotice>,
+}
+pub enum RecoveryCodeNotice {          // shown until dismissed
+    ChangedElsewhere { device: Option<String>, version: u32 },
+    LastCodeActive { version: u32 },   // the last code shown here counts, though no answer arrived
+    LastCodeNotActive { version: u32 },
+}
+pub enum RecoveryCodeOutcome {
+    Active,
+    Replaced { device: Option<String>, this_device: bool }, // another code was first
+    NotActive { why: RecoveryCodeStop, can_retry: bool },   // the old code still works
+    Unknown { why: RecoveryCodeStop },                      // no answer: keep both codes, try again
+}
+pub enum RecoveryCodeStop {
+    SignedOut, NotApproved, RelayNeedsUpdate, Unreachable, TooManyTries,
+    KeyMismatch,                       // this device doesn't hold the account's current key
+    PasswordNeeded, CheckNotPassed, WrongPassword, NoCode,
+    Failed { message: String },
+}
+
 pub struct SyncStatusDto {
     phase: String,                     // disconnected | connecting | connected | syncing | catching_up | auth_expired | unreachable | error
     server_url: String,

@@ -714,6 +714,11 @@ certain **against future** compromise, rotate the vault key (§4.4) — and note
 fully remediating **already-exposed** content additionally requires the re-encrypt
 sweep described in §4.4, not rotation alone."
 
+> **A14 — replacing the recovery code (amendment, approved, §16.7).** "Overwriting
+> `wrapped_vault_key_recovery`" becomes a defined operation. Wrap, recovery salt and verifier are
+> replaced together, by an active device after an identity check, with a signature by its device
+> key. The old code isn't needed. The caveat above is unchanged.
+
 ---
 
 ## 7. Device authorization & signed device list
@@ -1109,6 +1114,7 @@ items are retryable (e.g. after a key-state change or vault-key rotation).
 | Wrap domain yapstack.wrap.snapshot.v1 (§5.2, shipped) | `796170737461636b2e777261702e736e617073686f742e7631` |
 | Domain yapstack.share.v1 | `796170737461636b2e73686172652e7631` |
 | Login PoP domain yapstack.login.pop.v1 (A10) | `796170737461636b2e6c6f67696e2e706f702e7631` |
+| Signature domain yapstack.recovery.replace.v1 (A14) | `796170737461636b2e7265636f766572792e7265706c6163652e7631` |
 
 ---
 
@@ -2080,6 +2086,10 @@ but the relay has no rule that allows it. That needs its own amendment, and PD8 
 before phones can be paired. Until then the Sync page SHOULD ask from time to time whether the user still
 has the recovery code.
 
+> **A14 (amendment, approved, §16.7).** It changes the last row. A device that passes the identity
+> check makes a new recovery code and uses it to set a new password. A device that can't check a
+> fingerprint or face still can't.
+
 ### 15.11 Older apps and relays
 
 | Case | Result |
@@ -2283,3 +2293,65 @@ Phones follow only after key rotation and a replaceable recovery code (PD8).
 - RFC 6189 (ZRTP) §4.4.1.1, hash commitment for short authentication strings.
 - RFC 5869 (HKDF), RFC 7748 (X25519), RFC 8032 (Ed25519), RFC 8439 (ChaCha20-Poly1305),
   RFC 9180 (HPKE).
+
+---
+
+## 16. A replaceable recovery code (amendment A14)
+
+> **Status: approved by the owner on 2026-12-28.** This is the part of the key-rotation design that
+> works before a vault key can change: epoch 0 and the v1 wraps of §4.2 and §6.2. The section
+> numbers are that design's.
+> `u32be` and `u64be` are fixed-width big-endian integers. Binary values travel as standard base64
+> in JSON.
+
+### 16.6 Relay
+
+The routes need the token of an **active** device with a live sign-in (`require_live_sign_in`).
+The one that takes the password uses the sign-in limit of `POST /pair/password`, the others the
+per-(tenant, IP) limit.
+
+| Route | Rules |
+|---|---|
+| `POST /auth/password/check` | `{auth_key}` → `{wrapped_vault_key_password}`, or 403 `wrong_password`. The app goes on only if the wrap opens to the key it holds. Used where PD1 falls back to the password |
+| `GET /auth/recovery-code` | `{version, saved, changed_at, changed_by}` |
+| `PUT /auth/recovery-code` | §16.7 |
+
+`/sync/info` gains `recovery_code: 1`. An app that doesn't see it doesn't offer the action.
+`POST /auth/recover` checks its verifier again under the user row lock, as password sign-in does,
+and reads the wrap there. `key_epoch_stale` MUST NOT be sent as `conflict`, which makes a client
+drop its unsent changes.
+
+### 16.7 Replacing the recovery code (A14)
+
+It changes no vault key. It never needs the old code, so a paired device that never saw one can do
+it.
+
+1. The user passes the identity check of PD1. A login password, PIN or passcode doesn't count.
+2. The app fetches the current device list and checks that it verifies under the vault key it
+   holds. If not, it stops: a code made with a lost key would open nothing useful. It makes a new
+   code (§6.1), derives both keys (§6.2), wraps the vault key and opens the wrap again.
+3. It shows the code, and the user confirms having saved it.
+4. It sends `PUT /auth/recovery-code` with `{version, vault_key_epoch, wrapped_vault_key_recovery,
+   recovery_auth_key, proof}`, where `version` is the current one + 1:
+
+```
+proof = Ed25519.sign(device_sk, LP("yapstack.recovery.replace.v1", tenant_id(16), client_id(16),
+                     version(u64be), vault_key_epoch(u32be),
+                     SHA-256(wrapped_vault_key_recovery)(32), SHA-256(recovery_auth_key)(32)))
+```
+
+The relay locks the user row, then the device row. It requires the stored epoch (else 409
+`key_epoch_stale`), the next version (else 409 `recovery_code_changed`) and a valid proof (else
+403). It replaces wrap, salt and verifier together, sets `saved = true`, and clears every recovery
+grant and password waiver. The current version with the same wrap and a matching `recovery_auth_key`
+succeeds and changes nothing, so a lost reply can be retried. The old code works until the commit.
+
+**Password and code both lost, one device left.** Replace the code there, sign in with it on the
+same device (A7), and set a new password within the 15 minutes A9 allows. A device without a
+fingerprint or face check still can't, as PD1 intends.
+
+**Limits.** The relay sees only the device's signature, not the identity check. So a changed app or
+malware on an active device can replace the code and then the password, and lock the user out. It
+already has the vault key. Other devices MUST therefore show that the code was changed, and on which
+device. The old code **and** any copy of the old wrap, such as a relay backup, still open the key
+inside (§6.3). It is the current key, so they open every note, new ones too.

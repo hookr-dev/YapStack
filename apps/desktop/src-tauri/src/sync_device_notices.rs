@@ -179,7 +179,7 @@ pub(super) fn refused_as_declined(body: &str) -> bool {
 
 // ----- A declined device -----
 
-fn account_entry(prefix: &str, server_url: &str, email: &str) -> String {
+pub(super) fn account_entry(prefix: &str, server_url: &str, email: &str) -> String {
     let anchor = anchor_account_name(server_url, email);
     format!(
         "{prefix}{}",
@@ -249,9 +249,10 @@ pub(super) fn clear_refusals(server_url: &str, email: &str) -> Result<(), String
 }
 
 /// Forgetting an account on this device also forgets that it was declined or removed there
-/// and which devices it noticed.
+/// which devices it noticed, and what it knew of the recovery code.
 pub(super) fn forget_notices(server_url: &str, email: &str) -> Result<(), String> {
     clear_refusals(server_url, email)?;
+    recovery_code::forget_recovery_code_notices(server_url, email)?;
     store_delete(
         &account_entry(ADDED_PREFIX, server_url, email),
         DELETE_REASON_OVERWRITE,
