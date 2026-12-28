@@ -663,6 +663,29 @@ async getPersonalStats() : Promise<Result<PersonalStats, string>> {
 }
 },
 /**
+ * How much of a finished recording was the person's own speech. Read-only.
+ */
+async getSessionStats(sessionId: string) : Promise<Result<SessionStats, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_session_stats", { sessionId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * The person's share of their recent calls, and what it usually is. Read-only.
+ * Apart from `get_personal_stats` because it reads transcripts and takes longer.
+ */
+async getCallStats() : Promise<Result<CallStats, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_call_stats") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Typed relay connection probe (T025). Returns a TYPED result the UI branches on:
  * `Unreachable` / `TlsError` / `NotARelay` are distinct classes, and a version gap is
  * advisory metadata on SUCCESS — never a failure. 5s request budget; the app version is
@@ -1456,6 +1479,20 @@ export type AudioPreparePartDto =
 { state: "error"; message: string }
 export type AudioSourceLabel = "Mic" | "System"
 export type BufferStatusDto = { mic: RingBufferInfoDto | null; system: RingBufferInfoDto | null }
+export type CallStats = {
+/**
+ * Null until there are enough calls.
+ */
+usual: UsualShare | null;
+/**
+ * How many calls `usual` covers, or would.
+ */
+usualCalls: number;
+/**
+ * The recordings of the last four weeks that have a share, or will once their
+ * copied lines are hidden. Newest first.
+ */
+calls: StatsCall[] }
 /**
  * One device holding up a floor raise, as lane status shows it.
  */
@@ -2021,6 +2058,10 @@ export type ServedDeviceMark =
  * It left a list this install saved, and this list brings it back.
  */
 "removed"
+/**
+ * The person's own part in one recorded call, or why there is nothing to say.
+ */
+export type SessionStats = { kind: "share"; share: number; usual: UsualShare | null } | { kind: "without"; reason: WithoutStats }
 export type ShellPresence = {
 /**
  * Increases by one on every emitted change. A window keeps the value
@@ -2075,6 +2116,11 @@ export type StagedQuestionDto = { number: string; name: string; email: string; r
  * The address the account is saved under, for "Forget that account".
  */
 serverUrl: string }
+export type StatsCall = { id: string;
+/**
+ * Null until its copied lines are hidden.
+ */
+share: number | null }
 export type StatsDay = { date: string; dictations: number; words: number;
 /**
  * 0 without a dictation, else 1 to 3 by how many words.
@@ -2252,6 +2298,10 @@ export type TrustedPairingDto =
  */
 { phase: "otherAccount" } | { phase: "stopped"; reason: string }
 /**
+ * From 0 to 1.
+ */
+export type UsualShare = { low: number; high: number }
+/**
  * Advisory that this client is behind the relay's published minimum (mirrors
  * `RelayVersionAdvisory` in `lib/sync.ts`). Rides on probe SUCCESS, never a failure.
  */
@@ -2268,6 +2318,32 @@ raw: string }
  * A rect in the window's own top-left space, in logical points.
  */
 export type WindowRect = { x: number; y: number; width: number; height: number }
+export type WithoutStats = "notRecorded" | "nothingSaid" |
+/**
+ * Recorded on an iPhone, with everyone in one line.
+ */
+"oneTrack" |
+/**
+ * Only the microphone was recorded.
+ */
+"onlyYou" |
+/**
+ * Only the system audio was recorded.
+ */
+"onlyOthers" |
+/**
+ * Both were recorded, but no line shown is the person's.
+ */
+"noneFromYou" | "noneFromOthers" | "short" | "littleSpeech" |
+/**
+ * Words shown as the person's came in through the speakers. Hiding those
+ * lines brings the stats back.
+ */
+"copiedLines" |
+/**
+ * The same, but hiding what can be hidden wouldn't bring them back.
+ */
+"copiesWithoutShare"
 
 /** tauri-specta globals **/
 

@@ -1,14 +1,13 @@
 //! Finding and hiding microphone lines that repeat the system audio, one session
-//! at a time (ADR 0016). `yapstack_duplicates` decides which lines; this reads and
+//! at a time (ADR 0016). `yapstack_library::copied_lines` finds them; this
 //! marks them. Text and audio are never changed.
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::json;
 use specta::Type;
 use tauri::State;
-use yapstack_duplicates::{match_lines, Line, Settings, Verdict};
-use yapstack_schema::VISIBLE_SEGMENT;
+use yapstack_library::copied_lines::copied_lines;
 
 use crate::db_service::{DbService, DbServiceState};
 
@@ -30,89 +29,13 @@ pub struct DuplicateLines {
     pub partly_copied: u32,
 }
 
-struct Row {
-    id: String,
-    /// What was heard, not what an edit made of it.
-    text: String,
-    start: f64,
-    duration: f64,
-    untouched: bool,
-}
-
-impl Row {
-    fn line(&self) -> Line<'_> {
-        Line {
-            text: &self.text,
-            start: self.start,
-            duration: self.duration,
-        }
-    }
-}
-
-/// The session's lines that meet `condition`, in time order.
-fn rows(conn: &Connection, session_id: &str, condition: &str) -> rusqlite::Result<Vec<Row>> {
-    conn.prepare_cached(&format!(
-        "SELECT id, COALESCE(original_text, text), audio_offset_seconds, \
-         chunk_duration_seconds, {UNTOUCHED} FROM segments \
-         WHERE session_id = ?1 AND {condition} ORDER BY audio_offset_seconds, id"
-    ))?
-    .query_map([session_id], |r| {
-        Ok(Row {
-            id: r.get(0)?,
-            text: r.get(1)?,
-            start: r.get(2)?,
-            duration: r.get(3)?,
-            untouched: r.get(4)?,
-        })
-    })?
-    .collect()
-}
-
 fn read(conn: &Connection, session_id: &str) -> rusqlite::Result<DuplicateLines> {
-    let status: Option<String> = conn
-        .query_row(
-            "SELECT status FROM sessions WHERE id = ?1",
-            [session_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    // Still recording, here or on another device: its lines are still arriving.
-    if status.as_deref() != Some("completed") {
-        return Ok(DuplicateLines::default());
-    }
-
-    let system = rows(
-        conn,
-        session_id,
-        &format!("source = 'System' AND {VISIBLE_SEGMENT}"),
-    )?;
-    // Lines the app has hidden are matched too: a short line's neighbours may be
-    // among them.
-    let mic = rows(
-        conn,
-        session_id,
-        "source = 'Mic' AND deleted_at IS NULL AND hidden = 0",
-    )?;
-    let mic_lines: Vec<Line> = mic.iter().map(Row::line).collect();
-    let system_lines: Vec<Line> = system.iter().map(Row::line).collect();
-
-    let settings = Settings::default();
-    let results = match_lines(&mic_lines, &system_lines, &settings);
-    let mut found = DuplicateLines::default();
-    let mut untouched = Vec::new();
-    for (row, result) in mic.into_iter().zip(results) {
-        if !row.untouched {
-            continue;
-        }
-        untouched.push(result);
-        match result.verdict {
-            Verdict::Copy => found.copies.push(row.id),
-            Verdict::Partial => found.partly_copied += 1,
-            Verdict::NotCopy => {}
-        }
-    }
-    found.offered = settings.worth_offering(&untouched);
-    Ok(found)
+    let found = copied_lines(conn, session_id)?;
+    Ok(DuplicateLines {
+        copies: found.copies,
+        offered: found.offered,
+        partly_copied: found.partly_copied,
+    })
 }
 
 fn find(db: &DbService, session_id: &str) -> rusqlite::Result<DuplicateLines> {
@@ -220,6 +143,7 @@ pub async fn show_duplicate_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yapstack_schema::VISIBLE_SEGMENT;
 
     const SAID: [&str; 6] = [
         "we should move the launch to the second week of May",

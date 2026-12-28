@@ -12,6 +12,7 @@ import {
 } from "@/test/tauri-mocks";
 import type { LibraryHit, LibraryResults } from "@/lib/types";
 import { useAppStore } from "@/stores/appStore";
+import type { DbSession } from "@/lib/db";
 import { SearchCommand } from "./SearchCommand";
 
 const { searchLibrary } = vi.hoisted(() => ({ searchLibrary: vi.fn() }));
@@ -196,4 +197,46 @@ describe("SearchCommand's Stats entry", () => {
     await screen.findByText("Monday sync");
     expect(stats()).toBeNull();
   });
+});
+
+describe("SearchCommand's Session stats entry", () => {
+  const entry = () => screen.queryByRole("option", { name: "Session stats" });
+  const viewing = (over: object) =>
+    useAppStore.setState({
+      currentView: "note-detail",
+      selectedSessionId: "s1",
+      activeSessionId: null,
+      viewSession: {
+        id: "s1",
+        session_type: "transcription",
+        status: "completed",
+        ...over,
+      } as DbSession,
+    });
+
+  it("is the first action in an open recording, and opens them", async () => {
+    viewing({});
+    render(<SearchCommand open onOpenChange={onOpenChange} />);
+    const names = screen.getAllByRole("option").map((o) => o.textContent);
+    expect(names.indexOf("Session stats")).toBe(names.indexOf("Record") - 1);
+    const opened = vi.fn();
+    window.addEventListener("yapstack:open-session-stats", opened, { once: true });
+    await userEvent.click(entry()!);
+    expect(opened).toHaveBeenCalledOnce();
+  });
+
+  it.each(["stats", "session st"])("is found by typing %s", async (query) => {
+    viewing({});
+    await type(query);
+    expect(screen.getAllByRole("option")[0]).toBe(entry());
+  });
+
+  it.each([{ session_type: "manual" }, { status: "recording" }, { id: "another" }])(
+    "is absent for %o",
+    (over) => {
+      viewing(over);
+      render(<SearchCommand open onOpenChange={onOpenChange} />);
+      expect(entry()).toBeNull();
+    },
+  );
 });

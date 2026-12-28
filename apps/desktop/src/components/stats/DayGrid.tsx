@@ -71,6 +71,7 @@ function DayCell({
         {day.dictations > 0 ? (
           <button
             type="button"
+            data-focus={day.date}
             onClick={() => onOpen(day)}
             className={cn(
               cell,

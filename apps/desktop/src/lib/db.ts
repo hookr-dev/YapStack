@@ -4,7 +4,7 @@ import { commands } from "./tauri";
 import type { RecordingFile } from "./types";
 import { enqueueAudioForDictation } from "./sync";
 import type { ModelRef } from "./ai";
-import type { DuplicateLines, LibraryResults, LibrarySearch, PersonalStats, StatsDay } from "./types";
+import type { CallStats, DuplicateLines, LibraryResults, LibrarySearch, PersonalStats, SessionStats, StatsDay } from "./types";
 
 // --- Types ---
 
@@ -851,6 +851,30 @@ export async function searchLibrary(
 export async function getPersonalStats(): Promise<PersonalStats> {
   const db = await getReadyDb();
   return await db.personalStats();
+}
+
+/** Whether a session has stats to open: a finished recording, as opposed to a note
+ *  or one that is still going. */
+export function hasSessionStats(
+  session: Pick<DbSession, "id" | "session_type" | "status">,
+  activeSessionId: string | null,
+): boolean {
+  return (
+    session.id !== activeSessionId &&
+    session.session_type !== "manual" &&
+    session.status === "completed"
+  );
+}
+
+/** The person's own part in a finished recording, or why there is nothing to say. */
+export async function getSessionStats(sessionId: string): Promise<SessionStats> {
+  const db = await getReadyDb();
+  return await db.sessionStats(sessionId);
+}
+
+export async function getCallStats(): Promise<CallStats> {
+  const db = await getReadyDb();
+  return await db.callStats();
 }
 
 export async function searchFolders(

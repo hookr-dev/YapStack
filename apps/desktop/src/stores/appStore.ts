@@ -107,6 +107,7 @@ import {
   reorderFolders as dbReorderFolders,
   listDictationHistory,
   deleteDictations,
+  getCallStats,
   getPersonalStats,
   listDictationAudio,
   clearDictationSessionLink,
@@ -120,7 +121,7 @@ import {
   isRecordingStale,
 } from "@/lib/db";
 import type { DbDictationHistory, DbTag } from "@/lib/db";
-import type { PersonalStats, StatsDay } from "@/lib/types";
+import type { CallStats, PersonalStats, StatsDay } from "@/lib/types";
 import { findBranchConflicts, buildFolderTree, buildChildMap, type FolderTreeNode } from "@/lib/folder-tree";
 import type { DbSession, DbSegment, DbFolder, DbAudioPart } from "@/lib/db";
 import type { InsightPlacement, SessionPartReadyEvent } from "@/lib/events";
@@ -499,9 +500,14 @@ export interface ListFilter {
   day?: StatsDay;
   /** Where Back goes from dictation history. All Sessions when absent. */
   backTo?: ListFilter;
+  /** The session that Back opens from the Stats page, over the list in `backTo`. */
+  backToSession?: string;
   /** What the Stats page shows, kept here so Back returns to it as it was. */
   period?: StatsPeriodKey;
   allRecordings?: boolean;
+  /** Where the keyboard starts on the Stats page: at the usual share,
+   *  at a day of its grid by date, or at a session by id. Cleared once it is there. */
+  focus?: string;
 }
 
 interface AppState {
@@ -946,6 +952,9 @@ interface AppState {
   /** Why the last load failed; null once one works. */
   personalStatsError: string | null;
   loadPersonalStats: () => Promise<void>;
+  callStats: CallStats | null;
+  callStatsError: string | null;
+  loadCallStats: () => Promise<void>;
   deleteDictationHistoryEntry: (id: string) => Promise<void>;
   clearDictationHistory: () => Promise<void>;
 
@@ -1343,10 +1352,24 @@ function groupBySession<T extends { session_id: string }>(
 // await — so a slow open can't clobber a later open, a navigateTo, or a delete.
 let navRequestSeq = 0;
 
+/** Runs `load` one at a time, and once more for calls made during a run. */
+function oneAtATime(load: () => Promise<void>): () => Promise<void> {
+  let loading = false;
+  let stale = false;
+  return async () => {
+    stale = true;
+    if (loading) return;
+    loading = true;
+    while (stale) {
+      stale = false;
+      await load();
+    }
+    loading = false;
+  };
+}
+
 function createAppStore() {
   let autoSetupInFlight: Promise<void> | null = null;
-  let statsLoading = false;
-  let statsStale = false;
   return create<AppState>()(
     persist(
       (set, get) => ({
@@ -1411,6 +1434,8 @@ function createAppStore() {
       dictationHistory: [],
       personalStats: null,
       personalStatsError: null,
+      callStats: null,
+      callStatsError: null,
       liveInsightResult: null,
       liveInsightStatus: "idle",
       liveInsightError: null,
@@ -3530,22 +3555,22 @@ function createAppStore() {
         }
       },
 
-      // One load at a time: a change that lands during one asks for one more.
-      loadPersonalStats: async () => {
-        statsStale = true;
-        if (statsLoading) return;
-        statsLoading = true;
-        while (statsStale) {
-          statsStale = false;
-          try {
-            set({ personalStats: await getPersonalStats(), personalStatsError: null });
-          } catch (e) {
-            console.error("Failed to load stats:", e);
-            set({ personalStatsError: e instanceof Error ? e.message : String(e) });
-          }
+      loadPersonalStats: oneAtATime(async () => {
+        try {
+          set({ personalStats: await getPersonalStats(), personalStatsError: null });
+        } catch (e) {
+          console.error("Failed to load stats:", e);
+          set({ personalStatsError: e instanceof Error ? e.message : String(e) });
         }
-        statsLoading = false;
-      },
+      }),
+      loadCallStats: oneAtATime(async () => {
+        try {
+          set({ callStats: await getCallStats(), callStatsError: null });
+        } catch (e) {
+          console.error("Failed to load call stats:", e);
+          set({ callStatsError: e instanceof Error ? e.message : String(e) });
+        }
+      }),
 
       deleteDictationHistoryEntry: async (id: string) => {
         try {

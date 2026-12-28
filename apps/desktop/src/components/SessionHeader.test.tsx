@@ -1,4 +1,5 @@
-import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import type { ReactElement } from "react";
+import { act, render as renderBare, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
@@ -13,6 +14,7 @@ import {
 } from "@/test/tauri-mocks";
 import { useAppStore } from "@/stores/appStore";
 import type { DbSegment, DbSession } from "@/lib/db";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { SessionHeader } from "./SessionHeader";
 import { toast } from "sonner";
 
@@ -43,6 +45,8 @@ vi.mock("@/lib/db", async () => {
     getSession: getSessionMock,
   };
 });
+
+const render = (ui: ReactElement) => renderBare(ui, { wrapper: TooltipProvider });
 
 function makeSession(overrides?: Partial<DbSession>): DbSession {
   return {
@@ -179,6 +183,37 @@ describe("SessionHeader — copied lines", () => {
     await menu();
     await userEvent.click(await screen.findByText("Review copied lines"));
     expect(review).toHaveBeenCalledOnce();
+  });
+});
+
+describe("SessionHeader — session stats", () => {
+  const header = (over?: Partial<DbSession>) =>
+    render(<SessionHeader session={makeSession(over)} segments={[seg("a", "Mic")]} />);
+
+  it("opens them from the menu", async () => {
+    header();
+    await userEvent.click(screen.getByRole("button", { name: "Session actions" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Session stats" }));
+    await screen.findByRole("dialog", { name: "Session stats" });
+    // The menu has gone, and its button hasn't taken the focus, which would close them.
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await act(() => new Promise((resolve) => setTimeout(resolve)));
+    const stats = screen.getByRole("dialog", { name: "Session stats" });
+    expect(stats.contains(document.activeElement)).toBe(true);
+  });
+
+  it("closes them when another session takes the page", async () => {
+    const { rerender } = header();
+    await userEvent.click(screen.getByRole("button", { name: /^Session stats/ }));
+    await screen.findByRole("dialog", { name: "Session stats" });
+    rerender(<SessionHeader session={makeSession({ id: "next" })} />);
+    expect(screen.queryByRole("dialog", { name: "Session stats" })).toBeNull();
+  });
+
+  it("only shows the length and count of an unfinished recording", () => {
+    header({ status: "recording" });
+    screen.getByText("2m 0s · 1 segment");
+    expect(screen.queryByRole("button", { name: /Session stats/ })).toBeNull();
   });
 });
 

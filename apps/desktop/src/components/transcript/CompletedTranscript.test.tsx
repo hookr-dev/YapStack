@@ -4,10 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DbSegment } from "@/lib/db";
 import type { DuplicateLines } from "@/lib/types";
 
-const { find } = vi.hoisted(() => ({ find: vi.fn() }));
+const { find, stats } = vi.hoisted(() => ({ find: vi.fn(), stats: vi.fn() }));
 vi.mock("@/lib/db", async (original) => ({
   ...(await original<typeof import("@/lib/db")>()),
   findDuplicateLines: find,
+  getSessionStats: stats,
 }));
 vi.mock("@/components/ChatView", () => ({
   ChatView: ({
@@ -31,6 +32,9 @@ vi.mock("@/components/ChatView", () => ({
 }));
 
 import { useAppStore } from "@/stores/appStore";
+import { SessionHeader } from "@/components/SessionHeader";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { makeSession } from "@/test/helpers";
 import { CompletedTranscript } from "./CompletedTranscript";
 import { CopyMark } from "./CopyMark";
 import { useCopiedLines } from "./useCopiedLines";
@@ -143,6 +147,38 @@ describe("CompletedTranscript keyboard focus", () => {
     act(() => screen.getByRole("button", { name: "Cancel" }).click());
     expect(document.activeElement).toBe(note);
     note.remove();
+  });
+});
+
+describe("a review opened from the session's header", () => {
+  const Header = () => {
+    const copied = useCopiedLines("s1", SEGMENTS);
+    return (
+      <TooltipProvider>
+        <SessionHeader
+          session={makeSession({ id: "s1" })}
+          segments={SEGMENTS}
+          onReviewCopiedLines={copied.copies.length > 0 ? copied.startReview : undefined}
+        />
+        <CompletedTranscript sessionId="s1" segments={SEGMENTS} copied={copied} isEditable />
+      </TooltipProvider>
+    );
+  };
+
+  it.each([
+    ["the menu", /Session actions/, "menuitem", "Next copied line", OFFER],
+    ["the stats", /^Session stats/, "button", "Next copied line", OFFER],
+    ["the menu, for one line", /Session actions/, "menuitem", "Cancel", { ...NONE, copies: ["copy-1"] }],
+  ])("starts the keyboard in the review: %s", async (_, opener, role, name, found) => {
+    find.mockResolvedValue(found);
+    stats.mockResolvedValue({ kind: "without", reason: "copiedLines" });
+    render(<Header />);
+    await act(async () => {});
+    await userEvent.click(screen.getByRole("button", { name: opener }));
+    await userEvent.click(await screen.findByRole(role, { name: "Review copied lines" }));
+    // Past the moment when closing gives the focus back.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name }));
   });
 });
 

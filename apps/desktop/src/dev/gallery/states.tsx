@@ -12,6 +12,7 @@ import { EmitOnMount } from "./EmitOnMount";
 import { AGENT_STATES } from "./agent-states";
 import { COPIED_LINE_STATES } from "./copied-line-states";
 import { STATS_STATES } from "./stats-states";
+import { SESSION_STATS_STATES } from "./session-stats-states";
 import { SIDEBAR_SYNC_STATES, SYNC_STATES } from "./sync-states";
 
 type AppState = ReturnType<typeof useAppStore.getState>;
@@ -202,6 +203,7 @@ export const GALLERY: GalleryGroup[] = [
   },
   { title: "Copied lines", states: COPIED_LINE_STATES },
   { title: "Stats", states: STATS_STATES },
+  { title: "Session stats", states: SESSION_STATS_STATES },
   {
     title: "Toasts",
     states: ([

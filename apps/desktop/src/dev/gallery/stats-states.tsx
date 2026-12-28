@@ -5,7 +5,7 @@ import { NoteCardList } from "@/components/NoteCardList";
 import { SearchCommand } from "@/components/SearchCommand";
 import { TitleBar } from "@/components/TitleBar";
 import type { DbDictationHistory, DbSession } from "@/lib/db";
-import type { PersonalStats, StatsDay } from "@/lib/types";
+import type { CallStats, PersonalStats, StatsDay } from "@/lib/types";
 import type { ListFilter } from "@/stores/appStore";
 import { isoDay, statsFor } from "@/test/personal-stats";
 import { DAY, EMPTY_LIBRARY, MINUTE, dbTime, dictation, session, type Library } from "./library";
@@ -64,6 +64,20 @@ function recordings() {
 const full = () => sampleStats(varied, recordings(), 158);
 const early = () => sampleStats((ago) => (ago < 2 ? 2 - ago : 0), [], null);
 
+const CALLS: CallStats = {
+  usual: { low: 0.18, high: 0.34 },
+  usualCalls: 14,
+  // The third session has no share, and the fourth has copied lines.
+  calls: [
+    { id: "ses-stats-0", share: 0.27 },
+    { id: "ses-stats-1", share: 0.08 },
+    { id: "ses-stats-3", share: null },
+    { id: "ses-stats-4", share: 0.22 },
+    { id: "ses-stats-5", share: 0.31 },
+    { id: "ses-stats-6", share: 0.19 },
+  ],
+};
+
 /** Four weeks of dictations, more than the 200 Dictation History loads. */
 function library(now: number): Library {
   const dictations: DbDictationHistory[] = [];
@@ -79,7 +93,7 @@ function library(now: number): Library {
   return { ...EMPTY_LIBRARY, dictation_history: dictations, sessions };
 }
 
-function appWindow(extra?: ReactNode): () => ReactNode {
+export function appWindow(extra?: ReactNode, main: ReactNode = <NoteCardList />): () => ReactNode {
   return () => (
     <DndContext>
       <div className="flex h-screen flex-col bg-background text-foreground select-none">
@@ -89,7 +103,7 @@ function appWindow(extra?: ReactNode): () => ReactNode {
             <AppSidebar />
           </div>
           <main className="relative flex min-w-0 flex-1 flex-col">
-            <NoteCardList />
+            {main}
           </main>
         </div>
         {extra}
@@ -104,6 +118,7 @@ function state(
   stats: unknown,
   listFilter: ListFilter | (() => ListFilter) = { type: "stats" },
   over: Partial<GalleryState> = {},
+  calls: unknown = CALLS,
 ): GalleryState {
   return {
     id,
@@ -120,7 +135,7 @@ function state(
         sessions,
       };
     },
-    commands: () => ({ backend_ready: true, get_personal_stats: stats }),
+    commands: () => ({ backend_ready: true, get_personal_stats: stats, get_call_stats: calls }),
     render: appWindow(),
     ...over,
   };
@@ -130,12 +145,36 @@ const none = { library: () => EMPTY_LIBRARY, store: () => ({ listFilter: { type:
 
 export const STATS_STATES: GalleryState[] = [
   state("stats-four-weeks", "Last 4 weeks", full),
+  state("stats-share", "Usual share, from a session", full, { type: "stats", focus: "usualShare", backToSession: "ses-stats-1" }),
+  state(
+    "stats-share-early",
+    "Fewer than ten calls",
+    full,
+    { type: "stats", focus: "usualShare" },
+    {},
+    { usual: null, usualCalls: 2, calls: CALLS.calls.slice(0, 2) },
+  ),
+  state(
+    "stats-share-failed",
+    "Shares couldn't load",
+    full,
+    { type: "stats", focus: "usualShare" },
+    {},
+    new Error("disk I/O error"),
+  ),
   state("stats-this-week", "This week", full, { type: "stats", period: "thisWeek" }),
   state("stats-early", "First few days", early, { type: "stats", period: "thisWeek" }),
   state("stats-nothing", "Nothing yet", () => sampleStats(() => 0, [], null), undefined, none),
   state("stats-loading", "Loading", () => new Promise(() => {}), undefined, none),
   state("stats-failed", "Couldn't load", () => Promise.reject("disk I/O error"), undefined, none),
   state("stats-narrow", "Narrowest window", full, undefined, { width: 800, height: 600 }),
+  state(
+    "stats-share-narrow",
+    "Shares in the narrowest window",
+    full,
+    { type: "stats", focus: "usualShare", allRecordings: true },
+    { width: 800, height: 600 },
+  ),
   state("stats-history", "Dictation history with this week", full, { type: "dictation" }),
   state("stats-history-day", "Dictation history from a day", full, () => ({
     type: "dictation",

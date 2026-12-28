@@ -48,6 +48,7 @@ import {
 import {
   canResumeSession,
   getSession,
+  hasSessionStats,
   isRecordingStale,
   type DbSession,
   type DbSegment,
@@ -533,14 +534,8 @@ export function NoteDetailView() {
 
   const segments = isActiveSession ? activeSessionSegments : viewSessionSegments;
 
-  const copied = useCopiedLines(
-    !isActiveSession &&
-      session?.status === "completed" &&
-      session.session_type !== "manual"
-      ? session.id
-      : null,
-    segments,
-  );
+  const finished = session && hasSessionStats(session, activeSessionId) ? session.id : null;
+  const copied = useCopiedLines(finished, segments);
 
   // AI Context setup
   const sources = useMemo(

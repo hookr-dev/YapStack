@@ -11,12 +11,17 @@ import {
   tauriCommandsMock,
 } from "@/test/tauri-mocks";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { makeSession } from "@/test/helpers";
 import { personalStats } from "@/test/personal-stats";
-import type { DbDictationHistory, DbSession } from "@/lib/db";
+import type { CallStats } from "@/lib/types";
+import type { DbDictationHistory } from "@/lib/db";
 import { useAppStore } from "@/stores/appStore";
 import { StatsPage } from "./StatsPage";
 
-const { getPersonalStats } = vi.hoisted(() => ({ getPersonalStats: vi.fn() }));
+const { getPersonalStats, getCallStats } = vi.hoisted(() => ({
+  getPersonalStats: vi.fn(),
+  getCallStats: vi.fn(),
+}));
 
 vi.mock("@tauri-apps/api/core", () => tauriCoreMock());
 vi.mock("@tauri-apps/api/event", () => tauriEventMock());
@@ -28,6 +33,7 @@ vi.mock("@/lib/tauri", () => tauriCommandsMock());
 vi.mock("@/lib/db", async (original) => ({
   ...(await original<typeof import("@/lib/db")>()),
   getPersonalStats,
+  getCallStats,
 }));
 
 const recording = (n: number, date = "2026-12-22") => ({
@@ -45,6 +51,15 @@ const FULL = personalStats(
   },
 );
 
+const CALLS: CallStats = {
+  usual: { low: 0.18, high: 0.34 },
+  usualCalls: 14,
+  calls: [
+    { id: "r1", share: 0.1 },
+    { id: "r2", share: null },
+  ],
+};
+
 const openSession = vi.fn();
 const filter = () => useAppStore.getState().listFilter;
 const figure = (label: string) => screen.getByText(label).nextElementSibling?.textContent;
@@ -56,8 +71,11 @@ beforeEach(() => {
     listFilter: { type: "stats" },
     personalStats: null,
     personalStatsError: null,
+    callStats: null,
+    callStatsError: null,
   });
   getPersonalStats.mockResolvedValue(FULL);
+  getCallStats.mockResolvedValue(CALLS);
 });
 afterEach(() => {
   cleanup();
@@ -130,6 +148,7 @@ describe("StatsPage", () => {
   });
 
   it("gives short recordings in minutes, and leaves an unknown length blank", async () => {
+    getCallStats.mockResolvedValue({ ...CALLS, calls: [] });
     getPersonalStats.mockResolvedValue(
       personalStats(
         {},
@@ -164,7 +183,7 @@ describe("StatsPage", () => {
   it("says why there is no pace when enough was dictated", async () => {
     getPersonalStats.mockResolvedValue(personalStats({ "2026-12-23": [30, 900, 3] }));
     render(<StatsPage />, { wrapper: TooltipProvider });
-    await screen.findByText(/iPhone and very short dictations don't count/);
+    await screen.findByText(/Very short dictations don't count/);
   });
 
   it("says when there is nothing yet", async () => {
@@ -188,8 +207,7 @@ describe("StatsPage", () => {
 
   it.each([
     ["a dictation", () => ({ dictationHistory: [] as DbDictationHistory[] })],
-    ["a recording", () => ({ sessions: [] as DbSession[] })],
-    ["a sync batch", () => ({ syncAppliedSeq: useAppStore.getState().syncAppliedSeq + 1 })],
+    ["a recording", () => ({ sessions: [makeSession()] })],
   ])("reloads after %s changes, and otherwise stays quiet", async (_, change) => {
     render(<StatsPage />, { wrapper: TooltipProvider });
     await screen.findByText("142 words per minute");
@@ -198,6 +216,212 @@ describe("StatsPage", () => {
     expect(getPersonalStats).toHaveBeenCalledTimes(1);
     act(() => useAppStore.setState(change()));
     await waitFor(() => expect(getPersonalStats).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe("how often the Stats page works its numbers out", () => {
+  const finished = makeSession({ id: "done" });
+  const recorded = makeSession({ id: "live", status: "recording" });
+  const reads = () => [getPersonalStats.mock.calls.length, getCallStats.mock.calls.length];
+  const change = (state: Partial<ReturnType<typeof useAppStore.getState>>) =>
+    act(async () => useAppStore.setState(state));
+  const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    useAppStore.setState({ sessions: [recorded, finished] });
+    render(<StatsPage />, { wrapper: TooltipProvider });
+    await wait(0);
+    expect(reads()).toEqual([1, 1]);
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("ignores new lines in the session being recorded, and reads once when it stops", async () => {
+    for (let n = 1; n <= 10; n++) {
+      await change({ sessions: [{ ...recorded, shown_segments: n }, finished] });
+      await wait(1000);
+    }
+    expect(reads()).toEqual([1, 1]);
+    await change({ sessions: [{ ...recorded, status: "completed" }, finished] });
+    expect(reads()).toEqual([2, 2]);
+  });
+
+  it("reads at once when a finished session changes or goes", async () => {
+    await change({ sessions: [recorded, { ...finished, shown_segments: 9 }] });
+    expect(reads()).toEqual([2, 2]);
+    await change({ sessions: [recorded] });
+    expect(reads()).toEqual([3, 3]);
+  });
+
+  it("reads once for sync batches that arrive together, whatever they change", async () => {
+    const seq = useAppStore.getState().syncAppliedSeq;
+    for (let n = 1; n <= 4; n++) {
+      await change({
+        sessions: [recorded, { ...finished, shown_segments: n }],
+        syncAppliedSeq: seq + n,
+      });
+      await wait(1000);
+    }
+    await wait(5000);
+    expect(reads()).toEqual([2, 2]);
+  });
+
+  it("reads for a sync batch that only changes lines", async () => {
+    await change({ syncAppliedSeq: useAppStore.getState().syncAppliedSeq + 1 });
+    await wait(5000);
+    expect(reads()).toEqual([2, 2]);
+  });
+
+  it("reads nothing more once closed", async () => {
+    await change({ syncAppliedSeq: useAppStore.getState().syncAppliedSeq + 1 });
+    cleanup();
+    await wait(5000);
+    expect(reads()).toEqual([1, 1]);
+  });
+});
+
+describe("shares on the Stats page", () => {
+  const sessions = async () => {
+    render(<StatsPage />, { wrapper: TooltipProvider });
+    const section = within(await screen.findByRole("region", { name: "Sessions" }));
+    await section.findByText("Your usual share");
+    return section;
+  };
+
+  it("shows the usual share, and each session's beside its length", async () => {
+    const section = await sessions();
+    await section.findByText("18–34%");
+    section.getByText("How much of the talking was you or anyone near you, across 14 recent calls");
+    await userEvent.click(section.getByRole("button", { name: /Recording 1.*30 min ?You 10%/ }));
+    expect(openSession).toHaveBeenCalledWith("r1");
+  });
+
+  it("names copied lines, which can be hidden, and leaves other sessions blank", async () => {
+    const section = await sessions();
+    await section.findByRole("button", { name: /Recording 2.*Copied lines/ });
+    const blank = section.getByRole("button", { name: /Recording 3.*30 min$/ });
+    await userEvent.click(blank);
+    expect(openSession).toHaveBeenCalledWith("r3");
+  });
+
+  it("holds the usual share back until there are ten calls", async () => {
+    getCallStats.mockResolvedValue({ ...CALLS, usual: null, usualCalls: 6 });
+    const section = await sessions();
+    await section.findByText("Not yet");
+    section.getByText(
+      "How much of the talking was you or anyone near you. 6 of the 10 calls it needs. Calls from the last 90 days count if they last 10 minutes or more, with 5 minutes of talking between the two sides and no copied lines.",
+    );
+  });
+
+  it("keeps the usual share in a week without recordings", async () => {
+    getPersonalStats.mockResolvedValue({
+      ...FULL,
+      thisWeek: { ...FULL.thisWeek, recordings: 0 },
+    });
+    useAppStore.setState({ listFilter: { type: "stats", period: "thisWeek" } });
+    const section = await sessions();
+    section.getByText("No recordings this week");
+    await section.findByText("18–34%");
+  });
+
+  it("lists the sessions when their shares can't be read, and tries again", async () => {
+    getCallStats.mockRejectedValueOnce("disk I/O error");
+    const section = await sessions();
+    await section.findByText("Couldn't work it out");
+    expect(section.getAllByRole("listitem")).toHaveLength(5);
+    await userEvent.click(section.getByRole("button", { name: "Try again" }));
+    await section.findByText("18–34%");
+  });
+
+  it("has no usual share before the first recording", async () => {
+    getPersonalStats.mockResolvedValue(personalStats({ "2026-12-23": [4, 640, 2] }));
+    render(<StatsPage />, { wrapper: TooltipProvider });
+    await screen.findByText("No recordings yet");
+    expect(screen.queryByText("Your usual share")).toBeNull();
+  });
+});
+
+describe("where the keyboard lands on the Stats page", () => {
+  it("returns to the day that Back came from, once", async () => {
+    render(<StatsPage />, { wrapper: TooltipProvider });
+    await userEvent.click(await screen.findByRole("button", { name: /December 21/ }));
+    const back = filter().backTo;
+    cleanup();
+    useAppStore.setState({ listFilter: back });
+    render(<StatsPage />, { wrapper: TooltipProvider });
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: /December 21/ })),
+    );
+    expect(filter()).toEqual({ type: "stats" });
+  });
+
+  it("returns to the session that was opened, once, with the page as it was", async () => {
+    openSession.mockImplementation(async (id: string) => {
+      useAppStore.setState({ currentView: "note-detail", selectedSessionId: id });
+    });
+    useAppStore.setState({ currentView: "note-list" });
+    // As in the app's layout, which shows one view at a time.
+    const Layout = () => useAppStore((s) => s.currentView) === "note-list" && <StatsPage />;
+    render(<Layout />, { wrapper: TooltipProvider });
+    await userEvent.click(await screen.findByRole("button", { name: "Show all 6" }));
+    act(() => screen.getByRole("button", { name: /Recording 6/ }).focus());
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Recording 6/ })).toBeNull());
+    act(() => useAppStore.getState().navigateTo("note-list"));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: /Recording 6/ })),
+    );
+    expect(filter()).toEqual({ type: "stats", allRecordings: true });
+  });
+
+  it("goes back to the session it was opened from, and the list under it", async () => {
+    const backTo = { type: "pinned" } as const;
+    useAppStore.setState({
+      currentView: "note-list",
+      sessions: [makeSession({ id: "s" })],
+      listFilter: { type: "stats", focus: "usualShare", backTo, backToSession: "s" },
+    });
+    render(<StatsPage />, { wrapper: TooltipProvider });
+    await screen.findByText("18–34%");
+    // A failed open says so itself, and leaves this page as it is.
+    openSession.mockResolvedValueOnce(undefined);
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(filter().type).toBe("stats");
+    openSession.mockImplementation(async (id: string) => {
+      useAppStore.setState({ currentView: "note-detail", selectedSessionId: id });
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(openSession).toHaveBeenLastCalledWith("s");
+    expect(filter()).toEqual(backTo);
+  });
+
+  it("goes back to the list when the session has been deleted", async () => {
+    const backTo = { type: "pinned" } as const;
+    useAppStore.setState({
+      currentView: "note-list",
+      sessions: [],
+      listFilter: { type: "stats", backTo, backToSession: "s" },
+    });
+    render(<StatsPage />, { wrapper: TooltipProvider });
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(openSession).not.toHaveBeenCalled();
+    expect(filter()).toEqual(backTo);
+    expect(useAppStore.getState().currentView).toBe("note-list");
+  });
+
+  it("stays put when the session didn't open", async () => {
+    openSession.mockResolvedValue(undefined);
+    useAppStore.setState({ currentView: "note-list", selectedSessionId: null });
+    render(<StatsPage />, { wrapper: TooltipProvider });
+    await userEvent.click(await screen.findByRole("button", { name: /Recording 3/ }));
+    expect(filter()).toEqual({ type: "stats" });
+  });
+
+  it("starts at the usual share when asked to", async () => {
+    useAppStore.setState({ listFilter: { type: "stats", focus: "usualShare" } });
+    render(<StatsPage />, { wrapper: TooltipProvider });
+    await waitFor(() => expect(document.activeElement?.textContent).toBe("Your usual share"));
+    expect(filter()).toEqual({ type: "stats" });
   });
 });
 

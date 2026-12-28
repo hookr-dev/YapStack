@@ -12,8 +12,9 @@ import {
   CommandFooter,
   CommandLoading,
 } from "@/components/ui/command";
-import { searchLibrary, searchFolders } from "@/lib/db";
+import { hasSessionStats, searchLibrary, searchFolders } from "@/lib/db";
 import type { LibraryHit, LibraryResults, SearchKind, SnippetPart } from "@/lib/types";
+import { openSessionStats } from "@/components/stats/openSessionStats";
 import { trackSearchUsed } from "@/lib/analytics";
 import { formatShortcutDisplay } from "@/lib/utils";
 import { getBinding } from "@/lib/shortcuts";
@@ -271,6 +272,23 @@ export function SearchCommand({
   const askedForStats =
     typed.length >= 4 && ("stats".startsWith(typed) || "statistics".startsWith(typed));
 
+  const canOpenSessionStats = useAppStore(
+    (s) =>
+      s.currentView === "note-detail" &&
+      s.viewSession?.id === s.selectedSessionId &&
+      !!s.viewSession &&
+      hasSessionStats(s.viewSession, s.activeSessionId),
+  );
+  const sessionStatsItem = canOpenSessionStats && (
+    <CommandItem value="action-session-stats" onSelect={() => handleAction(openSessionStats)}>
+      <ChartNoAxesColumn className="shrink-0 text-muted-foreground" />
+      <span className="text-sm">Session stats</span>
+    </CommandItem>
+  );
+  const askedForSessionStats =
+    sessionStatsItem &&
+    (askedForStats || (typed.length > "session".length && "session stats".startsWith(typed)));
+
   const canTogglePin = currentView === "note-detail" && selectedSessionId;
 
   return (
@@ -284,10 +302,13 @@ export function SearchCommand({
         />
       </div>
       <CommandList>
-        {/* Empty state when query typed but no results */}
+        {askedForSessionStats && (
+          <CommandGroup heading="Actions">{sessionStatsItem}</CommandGroup>
+        )}
         {askedForStats && <CommandGroup heading="Navigation">{statsItem}</CommandGroup>}
 
-        {hasQuery && !askedForStats && !searching && hits.length === 0 && folderResults.length === 0 && (
+        {/* Empty state when query typed but no results */}
+        {hasQuery && !askedForStats && !askedForSessionStats && !searching && hits.length === 0 && folderResults.length === 0 && (
           <CommandEmpty>
             <div className="flex flex-col items-center gap-2">
               <Search className="h-10 w-10 text-muted-foreground/30" />
@@ -418,6 +439,7 @@ export function SearchCommand({
 
             {/* Actions */}
             <CommandGroup heading="Actions">
+              {sessionStatsItem}
               {matchesQuery("Record") && (
                 <CommandItem
                   value="action-new-session"

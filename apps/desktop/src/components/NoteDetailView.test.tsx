@@ -25,6 +25,7 @@ vi.mock("sonner", () => ({
   toast: { info: vi.fn(), error: vi.fn(), warning: vi.fn(), success: vi.fn() },
 }));
 
+import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { useAppStore } from "@/stores/appStore";
 import { commands } from "@/lib/tauri";
 import { invoke } from "@tauri-apps/api/core";
@@ -1157,5 +1158,35 @@ describe("lines the app hid, where nothing above the transcript mentions them", 
     expect(await screen.findByText("a copied line")).toBeInTheDocument();
     expect(screen.getByLabelText("Hidden from AI and exports")).toBeInTheDocument();
     act(() => useAppStore.setState({ activeSessionId: null, sessions: [] }));
+  });
+});
+
+describe("Esc in a session with its stats open", () => {
+  const Shortcuts = () => (useKeyboardShortcuts(), null);
+  const popover = () => screen.queryByRole("dialog", { name: "Session stats" });
+  const view = () => useAppStore.getState().currentView;
+
+  it("closes them and returns to their button, then goes back", async () => {
+    openRemote({ status: "completed", duration_seconds: 900 }, [makeSegment("a", "hello")]);
+    useAppStore.setState({ currentView: "note-detail" });
+    render(
+      <TooltipProvider>
+        <NoteDetailView />
+        <Shortcuts />
+      </TooltipProvider>,
+    );
+    // The notes take the focus when a session opens.
+    await waitFor(() => expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"));
+    const button = screen.getByRole("button", { name: /^Session stats/ });
+    // By keyboard: without layout, a click anywhere also lands on the divider.
+    act(() => button.focus());
+    await userEvent.keyboard("{Enter}");
+    expect(popover()).toBeTruthy();
+    await userEvent.keyboard("{Escape}");
+    expect(popover()).toBeNull();
+    expect(view()).toBe("note-detail");
+    await waitFor(() => expect(document.activeElement).toBe(button));
+    await userEvent.keyboard("{Escape}");
+    expect(view()).toBe("note-list");
   });
 });
