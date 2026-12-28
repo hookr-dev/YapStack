@@ -1,4 +1,5 @@
-import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import type { ReactElement } from "react";
+import { act, render as renderBare, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
@@ -13,6 +14,7 @@ import {
 } from "@/test/tauri-mocks";
 import { useAppStore } from "@/stores/appStore";
 import type { DbSegment, DbSession } from "@/lib/db";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { SessionHeader } from "./SessionHeader";
 import { toast } from "sonner";
 
@@ -44,6 +46,8 @@ vi.mock("@/lib/db", async () => {
   };
 });
 
+const render = (ui: ReactElement) => renderBare(ui, { wrapper: TooltipProvider });
+
 function makeSession(overrides?: Partial<DbSession>): DbSession {
   return {
     id: "session-1",
@@ -54,6 +58,7 @@ function makeSession(overrides?: Partial<DbSession>): DbSession {
     status: "completed",
     duration_seconds: 120,
     total_segments: 2,
+    shown_segments: 2,
     folder_id: null,
     is_pinned: 0,
     pinned_at: null,
@@ -152,6 +157,63 @@ describe("SessionHeader — Copy / Export transcript", () => {
     expect(await screen.findByText("Delete session")).toBeInTheDocument();
     expect(screen.queryByText("Copy transcript")).not.toBeInTheDocument();
     expect(screen.queryByText("Export transcript")).not.toBeInTheDocument();
+  });
+});
+
+describe("SessionHeader — copied lines", () => {
+  it("counts the lines the transcript shows", () => {
+    const copy = { ...seg("c", "Mic"), auto_hidden_by: "duplicate:x" };
+    render(
+      <SessionHeader
+        session={makeSession({ total_segments: 9 })}
+        segments={[seg("a", "System"), seg("b", "Mic", 1), copy]}
+      />,
+    );
+    expect(screen.getByText(/2 segments/)).toBeInTheDocument();
+  });
+
+  it("opens their review from the menu, only when there are some", async () => {
+    const review = vi.fn();
+    const { rerender } = render(<SessionHeader session={makeSession()} />);
+    const menu = () => userEvent.click(screen.getByRole("button", { name: "Session actions" }));
+    await menu();
+    expect(screen.queryByText("Review copied lines")).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    rerender(<SessionHeader session={makeSession()} onReviewCopiedLines={review} />);
+    await menu();
+    await userEvent.click(await screen.findByText("Review copied lines"));
+    expect(review).toHaveBeenCalledOnce();
+  });
+});
+
+describe("SessionHeader — session stats", () => {
+  const header = (over?: Partial<DbSession>) =>
+    render(<SessionHeader session={makeSession(over)} segments={[seg("a", "Mic")]} />);
+
+  it("opens them from the menu", async () => {
+    header();
+    await userEvent.click(screen.getByRole("button", { name: "Session actions" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Session stats" }));
+    await screen.findByRole("dialog", { name: "Session stats" });
+    // The menu has gone, and its button hasn't taken the focus, which would close them.
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await act(() => new Promise((resolve) => setTimeout(resolve)));
+    const stats = screen.getByRole("dialog", { name: "Session stats" });
+    expect(stats.contains(document.activeElement)).toBe(true);
+  });
+
+  it("closes them when another session takes the page", async () => {
+    const { rerender } = header();
+    await userEvent.click(screen.getByRole("button", { name: /^Session stats/ }));
+    await screen.findByRole("dialog", { name: "Session stats" });
+    rerender(<SessionHeader session={makeSession({ id: "next" })} />);
+    expect(screen.queryByRole("dialog", { name: "Session stats" })).toBeNull();
+  });
+
+  it("only shows the length and count of an unfinished recording", () => {
+    header({ status: "recording" });
+    screen.getByText("2m 0s · 1 segment");
+    expect(screen.queryByRole("button", { name: /Session stats/ })).toBeNull();
   });
 });
 

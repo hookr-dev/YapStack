@@ -91,8 +91,9 @@ import {
   updateSegmentText as dbUpdateSegmentText,
   softDeleteSegment as dbSoftDeleteSegment,
   softDeleteSegments as dbSoftDeleteSegments,
-  toggleSegmentHidden as dbToggleSegmentHidden,
   setSegmentsHidden as dbSetSegmentsHidden,
+  hideDuplicateLines as dbHideDuplicateLines,
+  showDuplicateLines as dbShowDuplicateLines,
   createManualSession as dbCreateManualSession,
   deleteFolder as dbDeleteFolder,
   updateFolderParent as dbUpdateFolderParent,
@@ -105,9 +106,10 @@ import {
   listAllSessionFolders,
   reorderFolders as dbReorderFolders,
   listDictationHistory,
-  deleteDictationHistoryEntry as dbDeleteDictationHistoryEntry,
-  getDictationHistoryEntry,
-  clearDictationHistory as dbClearDictationHistory,
+  deleteDictations,
+  getCallStats,
+  getPersonalStats,
+  listDictationAudio,
   clearDictationSessionLink,
   listTags,
   listAllSessionTags,
@@ -119,6 +121,7 @@ import {
   isRecordingStale,
 } from "@/lib/db";
 import type { DbDictationHistory, DbTag } from "@/lib/db";
+import type { CallStats, PersonalStats, StatsDay } from "@/lib/types";
 import { findBranchConflicts, buildFolderTree, buildChildMap, type FolderTreeNode } from "@/lib/folder-tree";
 import type { DbSession, DbSegment, DbFolder, DbAudioPart } from "@/lib/db";
 import type { InsightPlacement, SessionPartReadyEvent } from "@/lib/events";
@@ -363,7 +366,8 @@ export const DEFAULT_DICTATION_SETTINGS: DictationSettings = {
  * One-shot deep links into Settings. `"sync"` lands on the Sync tab; `"sync-setup"`
  * lands there AND opens the setup wizard (from first-run onboarding or the not-set-up
  * hero); `"ai"` lands on the AI page; `"audio"`, `"diagnostics"` and `"about"`
- * land on the Audio, Advanced and About pages.
+ * land on the Audio, Advanced and About pages; `"agent-activity"` lands on
+ * Recent activity in the Agents page.
  */
 export type SettingsRequest =
   | "ai"
@@ -372,6 +376,7 @@ export type SettingsRequest =
   | "sync-setup"
   | "audio"
   | "diagnostics"
+  | "agent-activity"
   | null;
 
 /// "auto" shows setup until it is finished, resuming where it was left. The
@@ -423,11 +428,15 @@ export interface Settings {
   /// speaker id; `normalizeSpeakerNames` reads both. Labels resolve through
   /// `resolveSpeakerLabel`.
   speakerNames: Record<string, Record<string, string>>;
+  /// Sessions whose offer to hide copied lines was dismissed on this device.
+  dismissedCopiedLines: string[];
   language: string;
   mixConfig: MixConfigDto;
   bufferMaxSeconds: number;
   theme: ThemeMode;
   sidebarCollapsed: boolean;
+  /** Whether the sidebar shows the recent dictations under their heading. */
+  recentDictationsOpen: boolean;
   /** AI providers and the default model choices. */
   aiConfig: AIConfig;
   /**
@@ -482,9 +491,23 @@ export type EnginePhase =
   | "ready"
   | "error";
 
+export type StatsPeriodKey = "thisWeek" | "fourWeeks";
+
 export interface ListFilter {
-  type: "all" | "pinned" | "folder" | "dictation";
+  type: "all" | "pinned" | "folder" | "dictation" | "stats";
   folderId?: string;
+  /** Dictation history from this day back, instead of from the newest. */
+  day?: StatsDay;
+  /** Where Back goes from dictation history. All Sessions when absent. */
+  backTo?: ListFilter;
+  /** The session that Back opens from the Stats page, over the list in `backTo`. */
+  backToSession?: string;
+  /** What the Stats page shows, kept here so Back returns to it as it was. */
+  period?: StatsPeriodKey;
+  allRecordings?: boolean;
+  /** Where the keyboard starts on the Stats page: at the usual share,
+   *  at a day of its grid by date, or at a session by id. Cleared once it is there. */
+  focus?: string;
 }
 
 interface AppState {
@@ -871,7 +894,6 @@ interface AppState {
   // Segment editing actions
   editSegmentText: (segmentId: string, newText: string) => Promise<void>;
   deleteSegment: (segmentId: string) => Promise<void>;
-  toggleSegmentHidden: (segmentId: string) => Promise<void>;
   showHiddenSegments: boolean;
   setShowHiddenSegments: (show: boolean) => void;
   refreshViewSessionSegments: () => Promise<void>;
@@ -899,6 +921,13 @@ interface AppState {
   setSegmentAnchor: (id: string | null) => void;
   deleteSegments: (ids: string[]) => Promise<void>;
   setSegmentsHidden: (ids: string[], hidden: boolean) => Promise<void>;
+  /** Hide the user's copies of lines the speakers played, and leave `keep` for good.
+   *  Rejects on failure: the review shows the error and stays open. */
+  hideDuplicateLines: (sessionId: string, ids: string[], keep: string[]) => Promise<void>;
+  /** Don't bring up this session's copied lines again. */
+  dismissCopiedLines: (sessionId: string) => void;
+  /** Undo those runs, leaving the user's own hides alone. */
+  showDuplicateLines: (sessionId: string, runs: string[]) => Promise<void>;
 
   // Sidebar
   toggleSidebar: () => void;
@@ -917,6 +946,15 @@ interface AppState {
 
   // Dictation history
   loadDictationHistory: () => Promise<void>;
+  /** The person's own stats (not the anonymous product analytics). Null until
+   *  the first load. */
+  personalStats: PersonalStats | null;
+  /** Why the last load failed; null once one works. */
+  personalStatsError: string | null;
+  loadPersonalStats: () => Promise<void>;
+  callStats: CallStats | null;
+  callStatsError: string | null;
+  loadCallStats: () => Promise<void>;
   deleteDictationHistoryEntry: (id: string) => Promise<void>;
   clearDictationHistory: () => Promise<void>;
 
@@ -1034,8 +1072,56 @@ function reportSessionStartFailure(error: unknown): void {
 
 /** Throws if a recording is left behind, so each caller can say so. */
 async function deleteRecordings(files: RecordingFile[]): Promise<void> {
+  const left = await recordingsLeftAfterDelete(files);
+  if (left.length > 0) throw new Error(`${left.length} recordings were not deleted`);
+}
+
+/** Deletes the recordings and returns the paths of those that couldn't be. */
+async function recordingsLeftAfterDelete(files: RecordingFile[]): Promise<string[]> {
+  if (files.length === 0) return [];
   const result = await commands.deleteAudioFiles(files);
   if (result.status === "error") throw result.error;
+  return result.data;
+}
+
+/**
+ * Deletes one dictation, or with null all of them, audio first. A dictation
+ * whose audio couldn't be deleted stays, because its row is the only record of
+ * where the file is. One added meanwhile stays too.
+ */
+async function deleteDictationsWithAudio(id: string | null): Promise<void> {
+  const dictations = await listDictationAudio(id);
+  const left = new Set<string | null>(
+    await recordingsLeftAfterDelete(
+      dictations.flatMap((d) => (d.path ? [{ owner_id: d.id, path: d.path }] : [])),
+    ),
+  );
+  const kept = dictations.filter((d) => left.has(d.path)).map((d) => d.id);
+  await removeDictationRows(dictations.filter((d) => !left.has(d.path)).map((d) => d.id));
+  if (kept.length === 0) return;
+  toast.error(
+    kept.length === 1
+      ? "A dictation was kept because its audio couldn't be deleted"
+      : `${kept.length.toLocaleString()} dictations were kept because their audio couldn't be deleted`,
+    {
+      id: "dictation-audio-cleanup",
+      duration: 15_000,
+      // The way out when the audio can never be deleted here.
+      action: {
+        label: "Delete text only",
+        onClick: () =>
+          void removeDictationRows(kept).catch((e) =>
+            reportDbFailure("deleteDictationText", "Couldn't delete the text", e),
+          ),
+      },
+    },
+  );
+}
+
+async function removeDictationRows(ids: string[]): Promise<void> {
+  if (ids.length > 0) await deleteDictations(ids);
+  // Reloaded, not filtered: older ones that were kept can now be among the newest.
+  await useAppStore.getState().loadDictationHistory();
 }
 
 /**
@@ -1076,11 +1162,13 @@ const defaultSettings: Settings = {
   coreMlSwitchFailure: null,
   diarizationEnabled: false,
   speakerNames: {},
+  dismissedCopiedLines: [],
   language: "en",
   mixConfig: { mic_gain: 1.0, system_gain: 1.0, normalize: false },
   bufferMaxSeconds: 300,
   theme: "system",
   sidebarCollapsed: false,
+  recentDictationsOpen: true,
   aiConfig: DEFAULT_AI_CONFIG,
   shortcutBindings: {},
   audioSaveLocation: null,
@@ -1264,6 +1352,22 @@ function groupBySession<T extends { session_id: string }>(
 // await — so a slow open can't clobber a later open, a navigateTo, or a delete.
 let navRequestSeq = 0;
 
+/** Runs `load` one at a time, and once more for calls made during a run. */
+function oneAtATime(load: () => Promise<void>): () => Promise<void> {
+  let loading = false;
+  let stale = false;
+  return async () => {
+    stale = true;
+    if (loading) return;
+    loading = true;
+    while (stale) {
+      stale = false;
+      await load();
+    }
+    loading = false;
+  };
+}
+
 function createAppStore() {
   let autoSetupInFlight: Promise<void> | null = null;
   return create<AppState>()(
@@ -1328,6 +1432,10 @@ function createAppStore() {
       tags: [],
       sessionTagMap: {},
       dictationHistory: [],
+      personalStats: null,
+      personalStatsError: null,
+      callStats: null,
+      callStatsError: null,
       liveInsightResult: null,
       liveInsightStatus: "idle",
       liveInsightError: null,
@@ -3103,21 +3211,9 @@ function createAppStore() {
         try {
           await dbSoftDeleteSegment(segmentId);
           await get().refreshViewSessionSegments();
+          await get().loadSessions();
         } catch (e) {
           reportDbFailure("deleteSegment", "Couldn't delete segment", e);
-        }
-      },
-
-      toggleSegmentHidden: async (segmentId: string) => {
-        try {
-          await dbToggleSegmentHidden(segmentId);
-          await get().refreshViewSessionSegments();
-        } catch (e) {
-          reportDbFailure(
-            "toggleSegmentHidden",
-            "Couldn't change segment visibility",
-            e,
-          );
         }
       },
 
@@ -3201,6 +3297,7 @@ function createAppStore() {
             lastSelectedSegmentId: null,
           });
           await get().refreshViewSessionSegments();
+          await get().loadSessions();
         } catch (e) {
           reportDbFailure("deleteSegments", "Couldn't delete segments", e);
         }
@@ -3211,12 +3308,46 @@ function createAppStore() {
         try {
           await dbSetSegmentsHidden(ids, hidden);
           await get().refreshViewSessionSegments();
+          await get().loadSessions();
         } catch (e) {
           reportDbFailure(
             "setSegmentsHidden",
             "Couldn't update segment visibility",
             e,
           );
+        }
+      },
+
+      hideDuplicateLines: async (sessionId, ids, keep) => {
+        try {
+          // Kept lines first: if that fails, nothing has been hidden.
+          await dbSetSegmentsHidden(keep, false);
+          if (ids.length > 0) await dbHideDuplicateLines(sessionId, ids);
+          await get().refreshViewSessionSegments();
+          await get().loadSessions();
+        } catch (e) {
+          logDbFailure("hideDuplicateLines", e);
+          throw e;
+        }
+      },
+
+      dismissCopiedLines: (sessionId) => {
+        const { settings } = get();
+        set({
+          settings: {
+            ...settings,
+            dismissedCopiedLines: [...settings.dismissedCopiedLines, sessionId],
+          },
+        });
+      },
+
+      showDuplicateLines: async (sessionId, runs) => {
+        try {
+          await dbShowDuplicateLines(sessionId, runs);
+          await get().refreshViewSessionSegments();
+          await get().loadSessions();
+        } catch (e) {
+          reportDbFailure("showDuplicateLines", "Couldn't bring the lines back", e);
         }
       },
 
@@ -3424,32 +3555,26 @@ function createAppStore() {
         }
       },
 
+      loadPersonalStats: oneAtATime(async () => {
+        try {
+          set({ personalStats: await getPersonalStats(), personalStatsError: null });
+        } catch (e) {
+          console.error("Failed to load stats:", e);
+          set({ personalStatsError: e instanceof Error ? e.message : String(e) });
+        }
+      }),
+      loadCallStats: oneAtATime(async () => {
+        try {
+          set({ callStats: await getCallStats(), callStatsError: null });
+        } catch (e) {
+          console.error("Failed to load call stats:", e);
+          set({ callStatsError: e instanceof Error ? e.message : String(e) });
+        }
+      }),
+
       deleteDictationHistoryEntry: async (id: string) => {
         try {
-          const entry = await getDictationHistoryEntry(id);
-          if (entry?.wav_file_path) {
-            // Delete by exact path so this matches the per-part trusted-dirs
-            // model (handles WAV or MP3, treats NotFound as no-op). The
-            // legacy session-glob deleter scanned the audio dir and could
-            // miss parts that lived under a custom audio_save_location.
-            // Awaited so a failure (file held by player, perms) is surfaced
-            // before the DB row goes away — otherwise the path is gone and
-            // we have no recovery handle.
-            try {
-              await deleteRecordings([{ owner_id: id, path: entry.wav_file_path }]);
-            } catch (cleanupErr) {
-              console.error(
-                `Failed to delete dictation audio for ${id}:`,
-                cleanupErr,
-                entry.wav_file_path,
-              );
-              toast.error("Audio file was not deleted", {
-                id: `dictation-audio-cleanup-${id}`,
-              });
-            }
-          }
-          await dbDeleteDictationHistoryEntry(id);
-          set({ dictationHistory: get().dictationHistory.filter((h) => h.id !== id) });
+          await deleteDictationsWithAudio(id);
         } catch (e) {
           reportDbFailure(
             "deleteDictationHistoryEntry",
@@ -3461,26 +3586,7 @@ function createAppStore() {
 
       clearDictationHistory: async () => {
         try {
-          // Batch every entry's stored part path into one deleteAudioFiles
-          // call — same per-part trusted-dirs path as the single-entry
-          // delete above; one Tauri call for the whole sweep. Awaited so a
-          // failure surfaces before the DB rows are dropped (otherwise the
-          // paths are gone and any orphans are silent).
-          const files = get().dictationHistory.flatMap((e) =>
-            e.wav_file_path ? [{ owner_id: e.id, path: e.wav_file_path }] : [],
-          );
-          if (files.length > 0) {
-            try {
-              await deleteRecordings(files);
-            } catch (cleanupErr) {
-              console.error("Failed to delete dictation audio batch:", cleanupErr, files);
-              toast.error("Some dictation audio files were not deleted", {
-                id: "dictation-audio-cleanup-batch",
-              });
-            }
-          }
-          await dbClearDictationHistory();
-          set({ dictationHistory: [] });
+          await deleteDictationsWithAudio(null);
         } catch (e) {
           reportDbFailure("clearDictationHistory", "Couldn't clear history", e);
         }

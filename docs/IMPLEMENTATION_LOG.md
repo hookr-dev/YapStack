@@ -1757,6 +1757,34 @@ Assembled on `release/1.0.0-alpha.14-rc` (#282) by merge commits, one per PR, th
 
 ---
 
+## Phase 42 — Release 1.0.0-alpha.15: add a computer with a code, approval before reads, a sturdier Relay
+
+Cut straight from `main`: every PR since `v1.0.0-alpha.14` was merged to `main` on its own. The user-facing summary is the `1.0.0-alpha.15` section of `CHANGELOG.md`. iPhone fragments in `changelog.d/ios/` stay for the iPhone release (#369).
+
+### What was built
+
+- **Device pairing** (#318, #324, #332, #334, #337, #338, #341, #342, #347, #349, #350, #351). A computer joins with a one-time code and a short number checked on both screens, confirmed on the approving device with Touch ID on a Mac, or the account password. The Relay only passes the two devices' messages, held in memory, and gives the new device one sign-in once the approving device has added it to the signed device list. The new computer checks that list shows it with that number before it syncs. Decline, and a notice when another device adds one, came with it. Specs: `docs/CRYPTO_SPEC.md`, `docs/SYNC_SPEC.md`.
+- **Reads need approval** (#322). The Relay sends content only to approved devices, so a password alone no longer fetches the account's encrypted notes, and a removed device stops receiving changes at once.
+- **Sign-out on the Relay** (#329). A device can end its own sign-ins, and access tokens name the sign-in they belong to.
+- **Relay hardening** (#305, #306, #307, #309, #310, #315, #323, #325, #330, #336, #339, #352, #360, #362). Startup refuses example secrets; bounded pull pages; audio kept until its replacement arrives (migration 0015); one database connection per sign-in; a maintained MinIO fork; every migration checked by number and contents; account locks taken in one order; per-network limits with bounded lists; a removed device told why its renewal was refused.
+- **Desktop fixes** (#359, #364, #368). Sync shows "catching up" after a wake; the cutover waits for an agent read in progress; the Engineer slot keeps your own words.
+
+### Key decisions
+
+- **No release candidate branch this time.** Each PR was reviewed and merged to `main` alone, so `main`'s CI is the gate for the combined code.
+- **Relay first.** Every Relay-dependent feature checks for support and keeps the old behaviour on an older Relay, so updating the app before the Relay changes nothing.
+
+### Files Changed
+
+| Area | Change |
+|------|--------|
+| `crates/yapstack-crypto/src/{pairing/,roster.rs}` | Pairing protocol and the shared device-list encoder. |
+| `crates/yapstack-server/` | Pairing mailbox and enrolment, approval-gated reads, sign-out, locks, limits, migrations 0015–0018. |
+| `apps/desktop/src-tauri/src/sync*.rs`, `apps/desktop/src/components/sync/` | Pairing screens and engine, decline, added-device notice, catching-up status. |
+| `CHANGELOG.md`, `changelog.d/` | Desktop fragments rolled into the dated section. |
+
+---
+
 ## What's Not Yet Built
 
 - **End-to-end integration tests** — capture audio, transcribe, verify text (unit + component tests now exist; integration tests still needed)

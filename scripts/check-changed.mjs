@@ -30,6 +30,11 @@ const SCOPES = {
   ],
   frontend: [
     "apps/desktop/",
+    // Files outside the app that the interface tests read.
+    "crates/yapstack-library/vectors/",
+    "crates/yapstack-schema/vectors/",
+    "docs/DESIGN.md",
+    "scripts/check-model-catalogue.mjs",
     "package.json",
     "pnpm-lock.yaml",
     "pnpm-workspace.yaml",

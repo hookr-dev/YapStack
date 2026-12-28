@@ -117,7 +117,7 @@ beforeEach(() => {
     editingSegmentId: null,
     isPlaying: false,
     deleteSegment: vi.fn(),
-    toggleSegmentHidden: vi.fn(),
+    setSegmentsHidden: vi.fn(),
     editSegmentText: vi.fn(),
   });
 });
@@ -197,9 +197,20 @@ describe("ChatView segment context menu", () => {
     openMenuOn("Segment 1");
     expect(menuItemLabels()).toContain("Unhide");
     await userEvent.click(screen.getByRole("menuitem", { name: "Unhide" }));
-    expect(useAppStore.getState().toggleSegmentHidden).toHaveBeenCalledWith(
-      "seg-1",
+    expect(useAppStore.getState().setSegmentsHidden).toHaveBeenCalledWith(["seg-1"], false);
+  });
+
+  it("goes by what the row shows, whoever hid it", async () => {
+    const auto_hidden_by = "duplicate:x";
+    render(
+      view([seg(0, { auto_hidden_by }), seg(1, { auto_hidden_by, keep_visible: 1 })]),
     );
+    openMenuOn("Segment 0");
+    await userEvent.click(screen.getByRole("menuitem", { name: "Unhide" }));
+    expect(useAppStore.getState().setSegmentsHidden).toHaveBeenLastCalledWith(["seg-0"], false);
+    openMenuOn("Segment 1");
+    await userEvent.click(screen.getByRole("menuitem", { name: "Hide" }));
+    expect(useAppStore.getState().setSegmentsHidden).toHaveBeenLastCalledWith(["seg-1"], true);
   });
 
   it("opens from the empty part of a row, not only the bubble", () => {
@@ -456,6 +467,26 @@ describe("ChatView virtualized transcript", () => {
     await layout.settle();
     expect(layout.viewport().scrollTop).toBe(maxScrollTop());
     expectFullyVisible("seg-100");
+  });
+
+  it("goes to a line it is pointed at, however far, and not back on its own", async () => {
+    const lines = range(0, 300);
+    const r = await mount(lines);
+    // The list shrinks in the same step, as when a review opens.
+    const fewer = lines.filter((_, i) => i % 3 !== 0);
+    r.rerender(view(fewer, { focusSegmentId: "seg-20" }));
+    await layout.settle();
+    expectFullyVisible("seg-20");
+    await layout.scrollTo(5000);
+    r.rerender(view([...fewer], { focusSegmentId: "seg-20" }));
+    await layout.settle();
+    expect(layout.viewport().scrollTop).toBe(5000);
+  });
+
+  it("follows playback past a line that was left out", async () => {
+    const lines = range(0, 300).filter((s) => s.id !== "seg-20");
+    await startPlayback(lines, 20 * 5);
+    expectFullyVisible("seg-19");
   });
 
   async function startPlayback(segments: DbSegment[], time: number) {

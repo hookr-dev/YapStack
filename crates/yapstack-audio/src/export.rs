@@ -1,5 +1,5 @@
-use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::fs::{File, OpenOptions};
+use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::mem::MaybeUninit;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -45,16 +45,20 @@ fn mp3_bitrate_from_kbps(kbps: u16) -> Result<Bitrate> {
 
 type Result<T> = std::result::Result<T, AudioError>;
 
+const HEADER_INTERVAL_SECONDS: u64 = 2;
+
 /// Incrementally writes mono 16-bit PCM audio to a WAV file.
 ///
 /// Designed for streaming session recording: call `write_samples()` periodically
-/// to append audio, then `finalize()` to flush and close the file. The WAV header
-/// is updated on `finalize()` to reflect the total data size.
+/// to append audio, then `finalize()` to flush and close the file. The header's length is
+/// brought up to date every [`HEADER_INTERVAL_SECONDS`] of audio, so the file still opens if
+/// the app dies while recording.
 pub struct SessionWavWriter {
     writer: WavWriter<BufWriter<File>>,
     path: PathBuf,
     sample_rate: u32,
     samples_written: u64,
+    header_due_at_sample: u64,
 }
 
 impl SessionWavWriter {
@@ -72,6 +76,7 @@ impl SessionWavWriter {
             path,
             sample_rate,
             samples_written: 0,
+            header_due_at_sample: u64::from(sample_rate) * HEADER_INTERVAL_SECONDS,
         })
     }
 
@@ -86,6 +91,32 @@ impl SessionWavWriter {
             self.writer.write_sample(f32_to_i16(sample))?;
         }
         self.samples_written += samples.len() as u64;
+        if self.samples_written >= self.header_due_at_sample {
+            self.header_due_at_sample =
+                self.samples_written + u64::from(self.sample_rate) * HEADER_INTERVAL_SECONDS;
+            self.update_header()?;
+        }
+        Ok(())
+    }
+
+    /// Writes the length of the audio already on disk into the header.
+    ///
+    /// Through a second handle, because hound's `flush()` moves its own write position into
+    /// the header: if it fails there, the rest of the recording overwrites the start.
+    fn update_header(&self) -> Result<()> {
+        // `new` writes 16-bit mono PCM, whose audio follows a 44-byte header.
+        const HEADER_BYTES: u64 = 44;
+        const RIFF_LENGTH_AT: u64 = 4;
+        const AUDIO_LENGTH_AT: u64 = 40;
+
+        let mut file = OpenOptions::new().write(true).open(&self.path)?;
+        let on_disk = file.metadata()?.len().min(u64::from(u32::MAX));
+        let audio_bytes = on_disk.saturating_sub(HEADER_BYTES) as u32 & !1;
+        let riff_bytes = audio_bytes + (HEADER_BYTES - 8) as u32;
+        for (at, length) in [(RIFF_LENGTH_AT, riff_bytes), (AUDIO_LENGTH_AT, audio_bytes)] {
+            file.seek(SeekFrom::Start(at))?;
+            file.write_all(&length.to_le_bytes())?;
+        }
         Ok(())
     }
 
@@ -456,6 +487,60 @@ mod tests {
         assert!((duration - 1.5).abs() < 0.001);
         assert_eq!(result_path.extension().unwrap(), "mp3");
         assert!(!path.exists());
+    }
+
+    fn tone(from: usize, len: usize) -> Vec<f32> {
+        (from..from + len)
+            .map(|i| (i as f32 * 0.05).sin() * 0.5)
+            .collect()
+    }
+
+    #[test]
+    fn a_copy_taken_while_recording_opens_and_holds_the_audio_so_far() {
+        const RATE: usize = 48_000;
+        const TICK: usize = RATE * 3 / 10;
+        let dir = tempfile::tempdir().unwrap();
+        let (path, copy) = (dir.path().join("live.wav"), dir.path().join("copy.wav"));
+        let mut writer = SessionWavWriter::new(path.clone(), RATE as u32).unwrap();
+        let mut written = 0;
+        while written < RATE * 10 {
+            writer.write_samples(&tone(written, TICK)).unwrap();
+            written += TICK;
+            if written < RATE * HEADER_INTERVAL_SECONDS as usize {
+                continue;
+            }
+            fs::copy(&path, &copy).unwrap();
+            let mut reader = WavReader::open(&copy).unwrap();
+            let behind = written - reader.len() as usize;
+            // One interval, the tick that crosses it, and what BufWriter still holds.
+            assert!(
+                behind <= RATE * HEADER_INTERVAL_SECONDS as usize + TICK + 4096,
+                "{behind} samples behind"
+            );
+            let expected = tone(0, reader.len() as usize).into_iter().map(f32_to_i16);
+            assert!(reader.samples::<i16>().map(|s| s.unwrap()).eq(expected));
+        }
+    }
+
+    #[test]
+    fn a_failed_header_update_is_reported_and_leaves_the_recording_whole() {
+        const RATE: usize = 16_000;
+        let dir = tempfile::tempdir().unwrap();
+        let (path, plain) = (dir.path().join("live.wav"), dir.path().join("plain.wav"));
+        let mut writer = SessionWavWriter::new(path.clone(), RATE as u32).unwrap();
+        let second = |n: usize| tone(n * RATE, RATE);
+        writer.write_samples(&second(0)).unwrap();
+
+        writer.path = dir.path().join("missing.wav");
+        assert!(writer.write_samples(&second(1)).is_err());
+        writer.path = path.clone();
+        for n in 2..6 {
+            writer.write_samples(&second(n)).unwrap();
+        }
+        writer.finalize_wav_only().unwrap();
+
+        write_wav(&tone(0, RATE * 6), RATE as u32, 1, &plain).unwrap();
+        assert!(fs::read(&path).unwrap() == fs::read(&plain).unwrap());
     }
 
     #[test]

@@ -12,6 +12,7 @@ import {
 } from "@/test/tauri-mocks";
 import type { LibraryHit, LibraryResults } from "@/lib/types";
 import { useAppStore } from "@/stores/appStore";
+import type { DbSession } from "@/lib/db";
 import { SearchCommand } from "./SearchCommand";
 
 const { searchLibrary } = vi.hoisted(() => ({ searchLibrary: vi.fn() }));
@@ -169,4 +170,73 @@ describe("SearchCommand results", () => {
     await screen.findByText(/No results for/);
     expect(screen.queryByText("Monday sync")).toBeNull();
   });
+});
+
+describe("SearchCommand's Stats entry", () => {
+  const stats = () => screen.queryByRole("option", { name: "Stats" });
+
+  it("is under Pinned before anything is typed, and opens Stats", async () => {
+    render(<SearchCommand open onOpenChange={onOpenChange} />);
+    const names = screen.getAllByRole("option").map((o) => o.textContent);
+    expect(names.indexOf("Stats")).toBe(names.findIndex((n) => n?.startsWith("Pinned")) + 1);
+    await userEvent.click(stats()!);
+    expect(useAppStore.getState()).toMatchObject({
+      currentView: "note-list",
+      listFilter: { type: "stats" },
+    });
+  });
+
+  it.each(["stats", "Statistics"])("leads the results for %s", async (query) => {
+    await type(query);
+    await screen.findByText("Monday sync");
+    expect(screen.getAllByRole("option")[0]).toBe(stats());
+  });
+
+  it.each(["sta", "standup"])("stays out of the results for %s", async (query) => {
+    await type(query);
+    await screen.findByText("Monday sync");
+    expect(stats()).toBeNull();
+  });
+});
+
+describe("SearchCommand's Session stats entry", () => {
+  const entry = () => screen.queryByRole("option", { name: "Session stats" });
+  const viewing = (over: object) =>
+    useAppStore.setState({
+      currentView: "note-detail",
+      selectedSessionId: "s1",
+      activeSessionId: null,
+      viewSession: {
+        id: "s1",
+        session_type: "transcription",
+        status: "completed",
+        ...over,
+      } as DbSession,
+    });
+
+  it("is the first action in an open recording, and opens them", async () => {
+    viewing({});
+    render(<SearchCommand open onOpenChange={onOpenChange} />);
+    const names = screen.getAllByRole("option").map((o) => o.textContent);
+    expect(names.indexOf("Session stats")).toBe(names.indexOf("Record") - 1);
+    const opened = vi.fn();
+    window.addEventListener("yapstack:open-session-stats", opened, { once: true });
+    await userEvent.click(entry()!);
+    expect(opened).toHaveBeenCalledOnce();
+  });
+
+  it.each(["stats", "session st"])("is found by typing %s", async (query) => {
+    viewing({});
+    await type(query);
+    expect(screen.getAllByRole("option")[0]).toBe(entry());
+  });
+
+  it.each([{ session_type: "manual" }, { status: "recording" }, { id: "another" }])(
+    "is absent for %o",
+    (over) => {
+      viewing(over);
+      render(<SearchCommand open onOpenChange={onOpenChange} />);
+      expect(entry()).toBeNull();
+    },
+  );
 });

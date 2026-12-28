@@ -384,6 +384,12 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             db_service::db_execute,
             db_service::db_select,
             commands::search::search_library,
+            commands::duplicate_lines::find_duplicate_lines,
+            commands::duplicate_lines::hide_duplicate_lines,
+            commands::duplicate_lines::show_duplicate_lines,
+            commands::stats::get_personal_stats,
+            commands::stats::get_session_stats,
+            commands::stats::get_call_stats,
             commands::export::write_text_file,
             commands::agents::get_agent_snippet,
             commands::agents::test_agent_connection,
@@ -392,6 +398,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::agents::set_agent_view,
             commands::agents::get_agent_activity,
             commands::agents::clear_agent_activity,
+            commands::agents::get_agent_connections,
         ]);
     #[cfg(feature = "sync")]
     let builder =
@@ -457,6 +464,12 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             db_service::db_execute,
             db_service::db_select,
             commands::search::search_library,
+            commands::duplicate_lines::find_duplicate_lines,
+            commands::duplicate_lines::hide_duplicate_lines,
+            commands::duplicate_lines::show_duplicate_lines,
+            commands::stats::get_personal_stats,
+            commands::stats::get_session_stats,
+            commands::stats::get_call_stats,
             sync::sync_probe,
             sync::sync_status,
             sync::sync_signup,
@@ -508,6 +521,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::agents::set_agent_view,
             commands::agents::get_agent_activity,
             commands::agents::clear_agent_activity,
+            commands::agents::get_agent_connections,
         ]);
 
     builder
@@ -802,6 +816,9 @@ pub fn run() {
             // "state not managed". (The frontend additionally gates on
             // `backend_ready`, set at the end of setup.)
             app.manage(Arc::new(db_path.clone()) as DbPath);
+            app.manage(Arc::new(agents::monitor::AgentMonitor::new(
+                db_path.parent().unwrap_or(&app_data_dir),
+            )) as agents::monitor::AgentMonitorState);
 
             // R6 item 4(c): resolve the credential-store home (SESSION_STORE_DIR) and warm
             // the credential cache FIRST — before `recover_interrupted_cutover` and
@@ -948,17 +965,15 @@ pub fn run() {
             let me = sync::current_device_fingerprint();
             #[cfg(not(feature = "sync"))]
             let me: Option<String> = None;
-            let interrupted = db::ensure_runtime_schema(&db_path, me.as_deref());
+            let app_audio_dir = app_data_dir.join("audio");
+            let interrupted = db::ensure_runtime_schema(&db_path, &app_audio_dir, me.as_deref());
             if let Ok(mut inbox) = app.state::<commands::InterruptedRecordingInbox>().lock() {
                 *inbox = interrupted;
             }
 
             // Seed the trusted-audio-dirs set from the folders this device has
-            // recorded into, then sweep those dirs for orphan files left by a
-            // crash between WAV finalize and the prior FE-driven INSERT.
-            let app_audio_dir = app_data_dir.join("audio");
+            // recorded into.
             let trusted_dirs = db::list_audio_part_directories(&db_path, &app_audio_dir);
-            db::reconcile_audio_parts(&db_path, &trusted_dirs);
             if let Some(state) = app.try_state::<TrustedAudioDirs>() {
                 if let Ok(mut guard) = state.lock() {
                     guard.extend(trusted_dirs);
@@ -1060,6 +1075,14 @@ pub fn run() {
                     .inner()
                     .clone(),
                 app.state::<commands::live_transcription::LiveSessionPresent>()
+                    .inner()
+                    .clone(),
+                app.state::<ShutdownSignal>().subscribe(),
+            );
+
+            agents::monitor::spawn(
+                app.handle().clone(),
+                app.state::<agents::monitor::AgentMonitorState>()
                     .inner()
                     .clone(),
                 app.state::<ShutdownSignal>().subscribe(),

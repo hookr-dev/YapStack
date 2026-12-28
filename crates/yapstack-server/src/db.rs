@@ -168,3 +168,20 @@ pub async fn begin_tenant_tx(
         .await?;
     Ok(tx)
 }
+
+/// Whether the relay has the workspace a token names. A token is signed with the relay's key,
+/// which outlives its database: after the database is emptied, a device signed in before still
+/// holds one that verifies. Asked only once a request is already being refused, to tell that
+/// sign-in apart from a known account's device that isn't allowed.
+///
+/// # Errors
+/// A DB error.
+pub async fn workspace_exists(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM workspaces WHERE id = $1)")
+        .bind(tenant)
+        .fetch_one(&mut **tx)
+        .await
+}

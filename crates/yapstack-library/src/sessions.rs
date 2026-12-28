@@ -2,6 +2,7 @@
 
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use yapstack_schema::VISIBLE_SEGMENT;
 
 use crate::excerpt;
 use crate::markdown::note_to_markdown;
@@ -214,10 +215,10 @@ fn fill_details(conn: &Connection, view: &View, card: &mut SessionCard) -> Resul
     )?;
 
     if view.transcripts {
-        let mut stmt = conn.prepare_cached(
-            "SELECT text FROM segments WHERE session_id = ?1 AND deleted_at IS NULL AND hidden = 0 \
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT text FROM segments WHERE session_id = ?1 AND {VISIBLE_SEGMENT} \
              ORDER BY audio_offset_seconds",
-        )?;
+        ))?;
         let mut rows = stmt.query([&card.id])?;
         let (mut words, mut head) = (0u64, String::new());
         while let Some(row) = rows.next()? {

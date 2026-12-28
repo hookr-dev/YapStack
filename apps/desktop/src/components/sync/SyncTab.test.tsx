@@ -503,6 +503,7 @@ describe("SyncTab — on", () => {
   it.each<[string, Partial<SyncStatus>, string]>([
     ["Syncing", { phase: "syncing", pendingEntries: 3 }, "3 changes left to send"],
     ["Getting changes from your other devices", { phase: "catching_up", pullBehind: 1 }, "1 change to go"],
+    ["Backing up recordings", { audioUploadOutstanding: 2 }, "Backing up 2 recordings"],
     ["2 changes waiting to be sent", { pendingEntries: 2 }, ""],
     ["Starting sync", { lastSuccess: null }, "Checking for changes."],
     ["Up to date", {}, "Synced just now"],

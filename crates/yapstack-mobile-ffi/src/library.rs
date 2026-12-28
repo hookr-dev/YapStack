@@ -250,6 +250,12 @@ fn renumber_search(db: &std::sync::Weak<LibraryDatabase>) {
     }
 }
 
+/// The migration that adds `dictation_history.recording_device_type` (ADR 0017).
+/// The phone labels the dictations it already has in the same transaction. They
+/// are all its own: it has no sync, so no other device's row can be here. Once it
+/// syncs, a library must still pass this version before its first download.
+const DEVICE_TYPE_VERSION: i64 = 38;
+
 /// Applies the migrations `conn` hasn't recorded, each in its own transaction
 /// with its bookkeeping row, in the table shape the desktop keeps. The phone
 /// only ever opens databases this function created, so any failure stops the
@@ -280,6 +286,12 @@ fn migrate(conn: &mut Connection) -> Result<(), LibraryError> {
                 m.version, m.description
             ))
         })?;
+        if m.version == DEVICE_TYPE_VERSION {
+            tx.execute(
+                "UPDATE dictation_history SET recording_device_type = ?1",
+                [yapstack_schema::DeviceType::Iphone.as_str()],
+            )?;
+        }
         tx.execute(
             "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) \
              VALUES (?1, ?2, 1, x'', 0)",

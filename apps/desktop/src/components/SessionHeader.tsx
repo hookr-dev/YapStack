@@ -22,18 +22,23 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { ArrowLeft, Check, Copy, Download, FolderMinus, FolderOpen, FolderPlus, Loader2, Mic, MoreHorizontal, Square, Trash2 } from "lucide-react";
+import { ArrowLeft, ChartNoAxesColumn, Check, Copy, Download, EyeOff, FolderMinus, FolderOpen, FolderPlus, Loader2, Mic, MoreHorizontal, Square, Trash2 } from "lucide-react";
+import { openSessionStats } from "@/components/stats/openSessionStats";
+import { SessionStatsButton } from "@/components/stats/SessionStatsButton";
 import { toast } from "sonner";
 import type { DbSession, DbSegment } from "@/lib/db";
 import {
   canResumeSession,
+  hasSessionStats,
   updateSessionTitle,
   getSession,
 } from "@/lib/db";
 import { segmentsToAttributedMarkdown, segmentsForSpeaker } from "@/lib/export";
+import { isSegmentHidden, withoutHiddenByApp } from "@/lib/segment-visibility";
 import { speakersFromNames } from "@/lib/speakers";
 import { exportTranscriptToFile } from "@/lib/transcript-export";
 import { trackTranscriptExported } from "@/lib/analytics";
+import { useAfterClose } from "@/hooks/useAfterClose";
 import { formatDuration, formatElapsed } from "@/lib/utils";
 import { log } from "@/lib/logger";
 import { ICON_MAP } from "@/lib/folder-constants";
@@ -148,9 +153,12 @@ function FolderMenuNode({
 export function SessionHeader({
   session,
   segments = [],
+  onReviewCopiedLines,
 }: {
   session: DbSession;
   segments?: DbSegment[];
+  /// Given when the session has copied lines to review.
+  onReviewCopiedLines?: () => void;
 }) {
   const deleteSession = useAppStore((s) => s.deleteSession);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
@@ -175,7 +183,9 @@ export function SessionHeader({
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
 
   // Hidden segments are excluded from copy/export.
-  const exportable = segments.filter((s) => s.hidden === 0);
+  const exportable = segments.filter((s) => !isSegmentHidden(s));
+  // The lines the transcript shows. `total_segments` also has deleted ones.
+  const lineCount = withoutHiddenByApp(segments).filter((s) => s.text.trim() !== "").length;
   const speakers = speakersFromNames(speakerNames);
   const micCount = exportable.filter((s) => s.source === "Mic").length;
   const systemCount = exportable.filter((s) => s.source === "System").length;
@@ -198,8 +208,10 @@ export function SessionHeader({
     );
   const hasAudioFile = !isRecording && viewSessionParts.length > 0;
   const hasTranscript = exportable.length > 0;
+  const hasStats = hasSessionStats(session, activeSessionId);
+  const { afterClose, onCloseAutoFocus } = useAfterClose();
   const hasManageActions = canResume || folderTree.length > 0;
-  const hasContentActions = hasAudioFile || hasTranscript;
+  const hasContentActions = hasAudioFile || hasTranscript || !!onReviewCopiedLines || hasStats;
 
   const copyTranscript = async (
     text: string,
@@ -331,6 +343,13 @@ export function SessionHeader({
     setIsEditingTitle(false);
   };
 
+  const summary = [
+    session.duration_seconds != null && formatDuration(session.duration_seconds),
+    lineCount > 0 && `${lineCount} ${lineCount === 1 ? "segment" : "segments"}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
   return (
     <div className="flex items-center justify-between border-b px-4 py-2">
       {/* Left: back + title */}
@@ -383,19 +402,16 @@ export function SessionHeader({
       <div className="flex items-center gap-2 shrink-0 px-2">
         {isRecording ? (
           <RecordingBadge />
+        ) : hasStats ? (
+          <SessionStatsButton
+            key={session.id}
+            sessionId={session.id}
+            segments={segments}
+            summary={summary}
+            onReview={onReviewCopiedLines}
+          />
         ) : (
-          <>
-            {session.duration_seconds != null && (
-              <span className="text-xs text-muted-foreground">
-                {formatDuration(session.duration_seconds)}
-              </span>
-            )}
-            {session.total_segments > 0 && (
-              <span className="text-xs text-muted-foreground">
-                &middot; {session.total_segments} segments
-              </span>
-            )}
-          </>
+          <span className="text-xs text-muted-foreground">{summary}</span>
         )}
       </div>
 
@@ -406,7 +422,7 @@ export function SessionHeader({
             <MoreHorizontal className="h-4 w-4" />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
+        <DropdownMenuContent align="end" onCloseAutoFocus={onCloseAutoFocus}>
           {canResume && (
             <DropdownMenuItem onClick={() => resumeSession(session.id)}>
               <Mic />
@@ -446,6 +462,12 @@ export function SessionHeader({
 
           {hasManageActions && hasContentActions && <DropdownMenuSeparator />}
 
+          {hasStats && (
+            <DropdownMenuItem onClick={() => afterClose(openSessionStats)}>
+              <ChartNoAxesColumn />
+              Session stats
+            </DropdownMenuItem>
+          )}
           {hasAudioFile && (
             <DropdownMenuItem
               onClick={() => {
@@ -457,6 +479,12 @@ export function SessionHeader({
             >
               <FolderOpen />
               Show audio file
+            </DropdownMenuItem>
+          )}
+          {onReviewCopiedLines && (
+            <DropdownMenuItem onClick={() => afterClose(onReviewCopiedLines)}>
+              <EyeOff />
+              Review copied lines
             </DropdownMenuItem>
           )}
           {hasTranscript && (

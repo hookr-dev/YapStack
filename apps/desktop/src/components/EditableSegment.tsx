@@ -1,9 +1,12 @@
-import { useState, useRef, useEffect, useCallback, forwardRef, memo } from "react";
+import { useState, useRef, useEffect, useCallback, useContext, forwardRef, memo } from "react";
 import { useAppStore } from "@/stores/appStore";
 import type { DbSegment } from "@/lib/db";
+import { isSegmentHidden } from "@/lib/segment-visibility";
 import { cn, formatTime } from "@/lib/utils";
 import { trackSegmentEdited } from "@/lib/analytics";
 import { EyeOff } from "lucide-react";
+import { CopyMark } from "@/components/transcript/CopyMark";
+import { CopyReviewContext } from "@/components/transcript/copyReview";
 import { useSegmentList } from "@/components/transcript/segmentList";
 import {
   Tooltip,
@@ -39,6 +42,9 @@ export const EditableSegment = memo(forwardRef<
   const setSegmentAnchor = useAppStore((s) => s.setSegmentAnchor);
 
   const segmentList = useSegmentList();
+  const review = useContext(CopyReviewContext);
+  const willBeHidden =
+    !!review?.copies.has(segment.id) && !review.kept.has(segment.id);
 
   const [isEditing, setIsEditing] = useState(false);
   const bubbleRef = useRef<HTMLDivElement | null>(null);
@@ -84,7 +90,7 @@ export const EditableSegment = memo(forwardRef<
   const text = segment.text.trim();
   if (!text) return null;
 
-  const isHidden = segment.hidden === 1;
+  const isHidden = isSegmentHidden(segment);
 
   const isMic = segment.source === "Mic";
   const time = formatTime(Math.max(0, segment.audio_offset_seconds));
@@ -198,6 +204,9 @@ export const EditableSegment = memo(forwardRef<
               ? "bg-chat-bubble text-chat-bubble-foreground rounded-br-md"
               : "bg-muted text-foreground rounded-bl-md",
             isLowConfidence && "opacity-60",
+            willBeHidden && "opacity-75",
+            review?.currentId === segment.id &&
+              "ring-2 ring-ring ring-offset-2 ring-offset-background",
             isActive && "ring-2 shadow-md scale-[1.02]",
             isActive && (isMic
               ? "ring-chat-bubble ring-offset-2 ring-offset-background"
@@ -246,6 +255,7 @@ export const EditableSegment = memo(forwardRef<
             </Tooltip>
           )}
           {isEdited && <span>&middot; edited</span>}
+          <CopyMark segmentId={segment.id} text={text} />
         </div>
       </div>
     </div>

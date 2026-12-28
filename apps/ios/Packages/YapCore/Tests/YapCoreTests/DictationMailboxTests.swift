@@ -19,6 +19,13 @@ struct DictationMailboxTests {
         #expect(mailbox.take(requestID: result.requestID) == nil)
     }
 
+    @Test func aResultWrittenBeforeLengthsWereKeptStillReads() throws {
+        let outcome = try JSONDecoder().decode(
+            DictationResult.Outcome.self, from: Data(#"{"transcribed":{"_0":"Hi."}}"#.utf8)
+        )
+        #expect(outcome == .transcribed("Hi."))
+    }
+
     @Test func takeIgnoresOtherRequests() throws {
         try mailbox.post(DictationResult(requestID: UUID(), outcome: .transcribed("a")))
         #expect(mailbox.take(requestID: UUID()) == nil)

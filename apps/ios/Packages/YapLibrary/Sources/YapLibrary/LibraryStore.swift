@@ -132,7 +132,8 @@ public final class LibraryStore: Sendable {
             try database.insertDictation(entry: DictationEntry(
                 id: record.id.uuidString.lowercased(), slotId: record.slotID, slotName: record.slotName,
                 inputText: record.raw, outputText: record.output, aiEnabled: record.aiRewrote,
-                aiPrompt: record.aiPrompt, createdAt: Int64(record.createdAt.timeIntervalSince1970.rounded(.down))
+                aiPrompt: record.aiPrompt, createdAt: Int64(record.createdAt.timeIntervalSince1970.rounded(.down)),
+                durationSeconds: record.duration
             ))
         }
     }

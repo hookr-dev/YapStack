@@ -12,12 +12,14 @@ import {
   CommandFooter,
   CommandLoading,
 } from "@/components/ui/command";
-import { searchLibrary, searchFolders } from "@/lib/db";
+import { hasSessionStats, searchLibrary, searchFolders } from "@/lib/db";
 import type { LibraryHit, LibraryResults, SearchKind, SnippetPart } from "@/lib/types";
+import { openSessionStats } from "@/components/stats/openSessionStats";
 import { trackSearchUsed } from "@/lib/analytics";
 import { formatShortcutDisplay } from "@/lib/utils";
 import { getBinding } from "@/lib/shortcuts";
 import {
+  ChartNoAxesColumn,
   Mic,
   PenLine,
   FileText,
@@ -251,6 +253,42 @@ export function SearchCommand({
   const matchesQuery = (label: string) =>
     !hasQuery || label.toLowerCase().includes(query.toLowerCase());
 
+  const statsItem = (
+    <CommandItem
+      value="nav-stats"
+      onSelect={() =>
+        handleAction(() => {
+          setListFilter({ type: "stats" });
+          navigateTo("note-list");
+        })
+      }
+    >
+      <ChartNoAxesColumn className="shrink-0 text-muted-foreground" />
+      <span className="text-sm">Stats</span>
+    </CommandItem>
+  );
+  // From four letters, so a word like "standup" doesn't lead here.
+  const typed = query.trim().toLowerCase();
+  const askedForStats =
+    typed.length >= 4 && ("stats".startsWith(typed) || "statistics".startsWith(typed));
+
+  const canOpenSessionStats = useAppStore(
+    (s) =>
+      s.currentView === "note-detail" &&
+      s.viewSession?.id === s.selectedSessionId &&
+      !!s.viewSession &&
+      hasSessionStats(s.viewSession, s.activeSessionId),
+  );
+  const sessionStatsItem = canOpenSessionStats && (
+    <CommandItem value="action-session-stats" onSelect={() => handleAction(openSessionStats)}>
+      <ChartNoAxesColumn className="shrink-0 text-muted-foreground" />
+      <span className="text-sm">Session stats</span>
+    </CommandItem>
+  );
+  const askedForSessionStats =
+    sessionStatsItem &&
+    (askedForStats || (typed.length > "session".length && "session stats".startsWith(typed)));
+
   const canTogglePin = currentView === "note-detail" && selectedSessionId;
 
   return (
@@ -264,8 +302,13 @@ export function SearchCommand({
         />
       </div>
       <CommandList>
+        {askedForSessionStats && (
+          <CommandGroup heading="Actions">{sessionStatsItem}</CommandGroup>
+        )}
+        {askedForStats && <CommandGroup heading="Navigation">{statsItem}</CommandGroup>}
+
         {/* Empty state when query typed but no results */}
-        {hasQuery && !searching && hits.length === 0 && folderResults.length === 0 && (
+        {hasQuery && !askedForStats && !askedForSessionStats && !searching && hits.length === 0 && folderResults.length === 0 && (
           <CommandEmpty>
             <div className="flex flex-col items-center gap-2">
               <Search className="h-10 w-10 text-muted-foreground/30" />
@@ -357,6 +400,7 @@ export function SearchCommand({
                   <CommandShortcut>{shortcut("filter-pinned")}</CommandShortcut>
                 </CommandItem>
               )}
+              {statsItem}
               {folders.map((f) => {
                 if (!matchesQuery(f.name)) return null;
                 const FolderIcon = f.icon ? (ICON_MAP[f.icon] ?? Folder) : Folder;
@@ -395,6 +439,7 @@ export function SearchCommand({
 
             {/* Actions */}
             <CommandGroup heading="Actions">
+              {sessionStatsItem}
               {matchesQuery("Record") && (
                 <CommandItem
                   value="action-new-session"

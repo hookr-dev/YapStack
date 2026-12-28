@@ -2,4 +2,5 @@
 
 pub mod activity;
 pub mod handshake;
+pub mod monitor;
 pub mod setup;

@@ -693,16 +693,8 @@ fn hold_oversized_entries(
     Ok(())
 }
 
-/// Push unacked outbox entries in as many back-to-back batches as it takes to drain them
-/// (up to `PUSH_MAX_ENTRIES_PER_CYCLE`), marking each acked with its assigned
-/// `changeset_seq`. Idempotent: a re-push of `(client_id, client_seq)` returns the
-/// ORIGINAL seq and never double-inserts.
-///
-/// Every request respects BOTH server limits: at most [`MAX_PUSH_CHANGES`] entries AND at
-/// most [`MAX_PUSH_BYTES`] raw; several entries together stay under [`PUSH_WIRE_BUDGET`]. Batches are planned from cheap `(seq, length)` metadata so we
-/// never hold more blob bytes in memory than a single request carries. A mid-loop failure
-/// simply leaves the remaining entries un-acked for the next cycle — no loss, no
-/// double-count (the watermark advanced at capture time, and idempotency covers re-push).
+/// [`push_outbox_reporting`] on the real clock, reporting nothing. Tests only.
+#[cfg(test)]
 async fn push_outbox<T: SyncTransport + ?Sized>(
     conn: &Connection,
     client_id: uuid::Uuid,
@@ -718,13 +710,39 @@ fn unix_now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
-/// [`push_outbox`] on an injected clock (milliseconds), read at the moment each backoff
-/// decision is made, so the raise backoff is testable without waiting.
+/// [`push_outbox_reporting`] reporting nothing, on an injected clock, so the raise backoff is
+/// testable without waiting. Tests only.
+#[cfg(test)]
 async fn push_outbox_with_clock<T: SyncTransport + ?Sized>(
     conn: &Connection,
     client_id: uuid::Uuid,
     transport: &T,
     now_ms: &dyn Fn() -> i64,
+) -> Result<(usize, Option<i64>), SyncError> {
+    push_outbox_reporting(conn, client_id, transport, now_ms, &mut |_| {}).await
+}
+
+/// Push unacked outbox entries in as many back-to-back batches as it takes to drain them
+/// (up to `PUSH_MAX_ENTRIES_PER_CYCLE`), marking each acked with its assigned
+/// `changeset_seq`. Idempotent: a re-push of `(client_id, client_seq)` returns the
+/// ORIGINAL seq and never double-inserts.
+///
+/// Every request respects BOTH server limits: at most [`MAX_PUSH_CHANGES`] entries AND at
+/// most [`MAX_PUSH_BYTES`] raw; several entries together stay under [`PUSH_WIRE_BUDGET`].
+/// Batches are planned from cheap `(seq, length)` metadata so we never hold more blob bytes
+/// in memory than a single request carries. A mid-loop failure simply leaves the remaining
+/// entries un-acked for the next cycle — no loss, no double-count (the watermark advanced at
+/// capture time, and idempotency covers re-push).
+///
+/// Reports [`Progress::Pushing`] before each batch goes up, so a push in flight can be shown
+/// while it runs. `now_ms` (milliseconds) is read at the moment each raise-backoff decision
+/// is made.
+async fn push_outbox_reporting<T: SyncTransport + ?Sized>(
+    conn: &Connection,
+    client_id: uuid::Uuid,
+    transport: &T,
+    now_ms: &dyn Fn() -> i64,
+    on_progress: &mut dyn FnMut(Progress),
 ) -> Result<(usize, Option<i64>), SyncError> {
     ensure_outbox_table(conn)?;
     let mut total_acked = 0usize;
@@ -752,6 +770,11 @@ async fn push_outbox_with_clock<T: SyncTransport + ?Sized>(
         if metas.is_empty() {
             break;
         }
+        let backlog = pending(conn)?;
+        on_progress(Progress::Pushing {
+            entries: backlog.entries,
+            bytes: backlog.bytes,
+        });
 
         let batch_level = metas[0].2;
         let mut batch_seqs: Vec<i64> = Vec::new();
@@ -1014,6 +1037,9 @@ pub enum Progress {
     /// More to pull: the cursor, when a recovery moves it back and after each page. `tip` is
     /// the relay's newest change as seen when a recovery began this cycle.
     Pulling { cursor: i64, tip: Option<i64> },
+    /// A push batch is about to go up: the unacked backlog it starts from, batch included.
+    /// Reported before every batch, so a push in flight can be shown while it runs.
+    Pushing { entries: u64, bytes: u64 },
 }
 
 /// [`drain_once`] with a mid-cycle progress reporter.
@@ -1045,6 +1071,7 @@ pub async fn drain_once_with_progress<T: SyncTransport + ?Sized>(
         client_id,
         schema_version,
         engine_version,
+        on_progress,
     )
     .await
     {
@@ -1237,6 +1264,7 @@ async fn push_direction<T: SyncTransport + ?Sized>(
     client_id: uuid::Uuid,
     schema_version: i32,
     engine_version: i32,
+    on_progress: &mut dyn FnMut(Progress),
 ) -> Result<(usize, Option<i64>), SyncError> {
     // G1 — before minting or pushing anything, reconcile the counter against the relay tail so
     // a regressed counter (DB restore) never emits colliding pairs. Runs exactly ONCE PER DRAIN
@@ -1252,7 +1280,7 @@ async fn push_direction<T: SyncTransport + ?Sized>(
         reconcile_seq_counter(conn, client_id, transport).await?;
     }
     enqueue_local(conn, cipher, client_id, schema_version, engine_version)?;
-    push_outbox(conn, client_id, transport).await
+    push_outbox_reporting(conn, client_id, transport, &unix_now_ms, on_progress).await
 }
 
 /// Pull new changesets, decrypt, and merge them IN COMMIT ORDER, advancing the pull
@@ -2464,6 +2492,40 @@ mod tests {
         let reqs = t.requests.lock().unwrap();
         assert_eq!(reqs.len(), 3);
         assert_eq!((reqs[0].0, reqs[1].0, reqs[2].0), (1000, 1000, 500));
+    }
+
+    /// A multi-batch push reports the backlog before each batch goes up, so the caller can
+    /// show it as in flight while it runs; an empty outbox reports nothing.
+    #[tokio::test(flavor = "current_thread")]
+    async fn push_reports_the_backlog_before_each_batch() {
+        let blobs: Vec<Vec<u8>> = (0..2500).map(|_| vec![0u8; 8]).collect();
+        let conn = seed_outbox(&blobs);
+        let t = LimitAssertingTransport::default();
+        let mut seen = Vec::new();
+        push_outbox_reporting(&conn, Uuid::from_u128(2), &t, &unix_now_ms, &mut |p| {
+            seen.push(p)
+        })
+        .await
+        .unwrap();
+        let entries: Vec<u64> = seen
+            .iter()
+            .map(|p| match p {
+                Progress::Pushing { entries, bytes } => {
+                    assert_eq!(*bytes, entries * 8);
+                    *entries
+                }
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        assert_eq!(entries, [2500, 1500, 500]);
+
+        seen.clear();
+        push_outbox_reporting(&conn, Uuid::from_u128(2), &t, &unix_now_ms, &mut |p| {
+            seen.push(p)
+        })
+        .await
+        .unwrap();
+        assert!(seen.is_empty(), "nothing to push, nothing reported");
     }
 
     #[test]

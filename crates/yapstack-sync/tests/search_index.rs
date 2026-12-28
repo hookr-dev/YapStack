@@ -11,9 +11,11 @@ use rusqlite::{Connection, StatementStatus};
 use uuid::Uuid;
 use yapstack_library::{search, SearchQuery, View};
 use yapstack_schema::search_index::renumber_step;
-use yapstack_sync::crypto::ChangesetCipher;
 use yapstack_sync::transport::MockRelay;
-use yapstack_sync::{outbox, schema, CrsqlDb, CRSQLITE_ENGINE_VERSION, SYNC_SCHEMA_VERSION};
+use yapstack_sync::CrsqlDb;
+
+mod support;
+use support::{migrate, open_library, sync, turn_sync_on};
 
 const WORDS: [&str; 8] = [
     "budget",
@@ -30,7 +32,8 @@ const WORDS: [&str; 8] = [
 const INDEXES: [(&str, &str, &str); 4] = [
     (
         "segments_fts",
-        "SELECT id, session_id, text FROM segments WHERE deleted_at IS NULL AND hidden = 0",
+        "SELECT id, session_id, text FROM segments WHERE deleted_at IS NULL AND hidden = 0 \
+         AND (auto_hidden_by IS NULL OR keep_visible IS 1)",
         "segment_id UNINDEXED, session_id UNINDEXED, text",
     ),
     (
@@ -49,40 +52,6 @@ const INDEXES: [(&str, &str, &str); 4] = [
         "dictation_id UNINDEXED, output_text, input_text",
     ),
 ];
-
-fn migrate(conn: &Connection, versions: std::ops::RangeInclusive<i64>) {
-    for m in yapstack_schema::migrations() {
-        if versions.contains(&m.version) {
-            conn.execute_batch(m.sql)
-                .unwrap_or_else(|e| panic!("v{}: {e}", m.version));
-        }
-    }
-}
-
-fn open(path: &Path) -> CrsqlDb {
-    let db = CrsqlDb::open(path).unwrap();
-    yapstack_schema::apply_pragmas(db.conn()).unwrap();
-    db
-}
-
-fn turn_sync_on(conn: &Connection) {
-    schema::apply_out_of_band_alters(conn).unwrap();
-    schema::crr_migrate(conn).unwrap();
-}
-
-async fn sync(conn: &Connection, relay: &MockRelay, id: u128) {
-    let cipher = ChangesetCipher::new(
-        [7u8; 32],
-        1,
-        Uuid::nil(),
-        SYNC_SCHEMA_VERSION,
-        CRSQLITE_ENGINE_VERSION,
-    );
-    let r = outbox::drain_once(conn, &cipher, relay, Uuid::from_u128(id), 1, 1)
-        .await
-        .unwrap();
-    assert!(r.first_transport_error().is_none(), "{r:?}");
-}
 
 fn rows(conn: &Connection, sql: &str) -> Vec<Vec<Value>> {
     let mut stmt = conn.prepare(sql).unwrap();
@@ -191,7 +160,7 @@ impl Device {
     /// A library from before v33, as the first release with v34 finds it.
     fn new(dir: &Path, id: u128) -> Self {
         let path = dir.join(format!("{id}-0.db"));
-        let db = open(&path);
+        let db = open_library(&path);
         migrate(db.conn(), 1..=32);
         Device {
             db,
@@ -224,7 +193,7 @@ impl Device {
             .conn()
             .execute("VACUUM INTO ?1", [next.to_str().unwrap()])
             .unwrap();
-        self.db = open(&next);
+        self.db = open_library(&next);
         self.path = next;
     }
 
@@ -294,6 +263,14 @@ impl Device {
                  CASE WHEN deleted_at IS NULL THEN datetime('now') END WHERE id = ?1",
                 &[segment.as_ref()],
             ),
+            11 if self.upgraded && !self.made.is_multiple_of(3) => {
+                let set = [
+                    "auto_hidden_by = 'duplicate:x'",
+                    "auto_hidden_by = NULL",
+                    "hidden = 0, keep_visible = 1",
+                ][rng.gen_range(0..3)];
+                run(&format!("UPDATE segments SET {set} WHERE id = ?1"), &[segment.as_ref()]);
+            }
             11 => run("UPDATE segments SET hidden = 1 - hidden WHERE id = ?1", &[segment.as_ref()]),
             12 => {
                 run("UPDATE segments SET speaker_id = 3 WHERE id = ?1", &[segment.as_ref()]);
@@ -384,7 +361,7 @@ async fn a_synced_row_is_indexed_once_per_searchable_column() {
     let dir = tempfile::tempdir().unwrap();
     let relay = MockRelay::new();
     let [a, b] = ["a.db", "b.db"].map(|name| {
-        let db = open(&dir.path().join(name));
+        let db = open_library(&dir.path().join(name));
         migrate(db.conn(), 1..=i64::MAX);
         turn_sync_on(db.conn());
         db
@@ -441,7 +418,7 @@ async fn a_moved_note_is_found_under_its_new_session() {
     let dir = tempfile::tempdir().unwrap();
     let relay = MockRelay::new();
     let [a, b] = ["a.db", "b.db"].map(|name| {
-        let db = open(&dir.path().join(name));
+        let db = open_library(&dir.path().join(name));
         migrate(db.conn(), 1..=i64::MAX);
         turn_sync_on(db.conn());
         db

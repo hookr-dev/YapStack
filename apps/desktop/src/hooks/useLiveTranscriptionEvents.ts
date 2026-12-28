@@ -85,6 +85,8 @@ export function useLiveTranscriptionEvents() {
         useAppStore.getState().autoSetup();
       }),
       listenEvent(EVENTS.LIVE_TRANSCRIPTION_WARNING, (payload) => {
+        // useDictation tells its own failures, once and where it shows.
+        if (payload.source_kind === "dictation") return;
         toast.warning(payload.message, { id: "transcription-warning" });
       }),
       listenEvent(EVENTS.BACKFILL_COMPLETE, () => {
@@ -124,6 +126,9 @@ export function useLiveTranscriptionEvents() {
           const text =
             parts.length > 1 ? `Switched ${parts.join(" · ")}` : `Switched ${parts[0]}`;
           toast.success(text, { id: "stream-health-restarted", duration: 3000 });
+        } else if (payload.status === "fell_back") {
+          // Capture is running, just not on the mic the user picked.
+          toast.warning(payload.message, { id: `stream-health-${payload.source}` });
         } else {
           toast.error(payload.message, {
             id: `stream-health-${payload.source}`,

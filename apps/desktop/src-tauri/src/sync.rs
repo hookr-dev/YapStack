@@ -4673,9 +4673,10 @@ fn applied_announcer(app: tauri::AppHandle) -> impl Fn(SyncAppliedEvent) + Send 
     }
 }
 
-/// Keep the published progress truthful during a long pull: how far behind this device still
-/// is, after each page and from the moment a recovery sends it back to pull again. Puts the
-/// relay's newest change as of that recovery in `recovery_tip`.
+/// Keep the published progress truthful during a cycle: a push as it goes up, and during a
+/// long pull how far behind this device still is, after each page and from the moment a
+/// recovery sends it back to pull again. Puts the relay's newest change as of that recovery
+/// in `recovery_tip`.
 fn cycle_progress<'a>(
     conn: &'a Connection,
     published: &'static PubCell<DrainProgress>,
@@ -4685,6 +4686,17 @@ fn cycle_progress<'a>(
 ) -> impl FnMut(outbox::Progress) + 'a {
     move |progress| match progress {
         outbox::Progress::Applied(rows) => on_applied(rows),
+        // A push is going up: show it as syncing while it runs, not only after it lands. The
+        // end of the cycle publishes the backlog left behind.
+        outbox::Progress::Pushing { entries, bytes } => {
+            let prev = published.get();
+            published.set(DrainProgress {
+                pending_entries: entries,
+                pending_bytes: bytes,
+                syncing: entries > 0,
+                ..prev
+            });
+        }
         outbox::Progress::Pulling { cursor, tip } => {
             *recovery_tip = tip.or(*recovery_tip);
             let behind = recovery_tip.or(last_tip).map_or(0, |t| (t - cursor).max(0)) as u64;
@@ -5485,7 +5497,9 @@ fn open_for_upload(dirs: &[PathBuf]) -> impl Fn(&str, &str) -> std::io::Result<s
     |path, owner| crate::own_audio::open(dirs, Path::new(path), owner)
 }
 
-/// Upload the next queued recording, opening it only from `dirs`.
+/// Upload the next queued recording, opening it only from `dirs`. Publishes the lane into
+/// `lane` first, so an upload in flight (a long one most of all) already counts as
+/// outstanding while it runs, not only once it is done.
 fn upload_next_recording<T: SyncTransport + ?Sized>(
     rt: &tokio::runtime::Runtime,
     conn: &rusqlite::Connection,
@@ -5493,7 +5507,9 @@ fn upload_next_recording<T: SyncTransport + ?Sized>(
     ctx: &yapstack_sync::audio::AudioSealContext,
     temp_dir: &Path,
     dirs: &[PathBuf],
+    lane: &PubCell<AudioLaneSnapshot>,
 ) -> Result<yapstack_sync::audio::DrainStep, yapstack_sync::SyncError> {
+    publish_audio_lane_to(conn, lane);
     let open = open_for_upload(dirs);
     rt.block_on(yapstack_sync::audio::drain_one(
         conn, transport, ctx, temp_dir, &open,
@@ -5546,6 +5562,11 @@ fn fetch_cache_path(db_path: &Path, part_id: &str, ext: &str) -> Result<PathBuf,
 /// Publish the current audio-lane counts to the status cell (read by `build_status_dto`).
 /// Reads are cheap sqlite `count(*)`s on the local, non-CRR queue table.
 fn publish_audio_lane(conn: &rusqlite::Connection) {
+    publish_audio_lane_to(conn, &AUDIO_LANE);
+}
+
+/// [`publish_audio_lane`] into `lane`.
+fn publish_audio_lane_to(conn: &rusqlite::Connection, lane: &PubCell<AudioLaneSnapshot>) {
     use yapstack_sync::audio;
     let counts = match audio::lane_status(conn) {
         Ok(c) => c,
@@ -5555,18 +5576,21 @@ fn publish_audio_lane(conn: &rusqlite::Connection) {
         }
     };
     // The low-priority backfill lane's still-outstanding share (for the "backfilling library"
-    // copy). A direct query keeps the engine's `AudioLaneStatus` untouched.
+    // copy). A direct query keeps the engine's `AudioLaneStatus` untouched. `recheck` rows
+    // (every upload checked again after a relay restore) count here too: `lane_status` counts
+    // them as outstanding, and they are the library, not new recordings.
     let backfill_outstanding: u64 = conn
         .query_row(
             "SELECT count(*) FROM _yapstack_audio_upload_queue \
-             WHERE priority = ?1 AND state IN ('pending','sealing','uploading')",
+             WHERE (priority = ?1 AND state IN ('pending','sealing','uploading')) \
+                OR state = 'recheck'",
             [audio::PRIORITY_BACKFILL],
             |r| r.get::<_, i64>(0),
         )
         .map(|n| n.max(0) as u64)
         .unwrap_or(0);
     let backfill_complete = audio::backfill_walk_completed(conn).unwrap_or(false);
-    AUDIO_LANE.set(AudioLaneSnapshot {
+    lane.set(AudioLaneSnapshot {
         outstanding: counts.outstanding(),
         backfill_outstanding,
         failed: counts.failed,
@@ -5696,7 +5720,15 @@ fn spawn_audio_uploader(
                         }
                     }
                     let dirs = recording_dirs(app_audio.as_deref(), conn);
-                    match upload_next_recording(&rt, conn, &transport, &ctx, &temp_dir, &dirs) {
+                    match upload_next_recording(
+                        &rt,
+                        conn,
+                        &transport,
+                        &ctx,
+                        &temp_dir,
+                        &dirs,
+                        &AUDIO_LANE,
+                    ) {
                         Ok(DrainStep::Idle) => break,
                         Ok(
                             DrainStep::Uploaded { .. }
@@ -5788,7 +5820,7 @@ fn sha256_fingerprint(bytes: &[u8]) -> String {
 }
 
 /// A friendly device label (best-effort; not security-relevant).
-/// The roster label for this device: the computer name the user knows it by ("Clayton's
+/// The roster label for this device: the computer name the user knows it by ("Sam's
 /// MacBook Pro", "DESKTOP-4F2K"), falling back to the hostname. `HOSTNAME` is a shell
 /// variable that GUI launches rarely export, which left every device labelled
 /// "macos device" and the roster rows indistinguishable.
@@ -7392,6 +7424,9 @@ pub fn audio_enqueue_session(app: tauri::AppHandle, session_id: String) -> Resul
             Err(e) => tracing::warn!("audio_enqueue_session: enqueue {part_id}: {e}"),
         }
     }
+    if enqueued > 0 {
+        publish_audio_lane(&conn);
+    }
     Ok(enqueued)
 }
 
@@ -7471,7 +7506,10 @@ pub fn audio_enqueue_dictation(app: tauri::AppHandle, dictation_id: String) -> R
     };
     // session_id == part_id (self): dictation has no owning session.
     match yapstack_sync::audio::enqueue_on_save(&conn, &dictation_id, &wav, &dictation_id) {
-        Ok(true) => Ok(1),
+        Ok(true) => {
+            publish_audio_lane(&conn);
+            Ok(1)
+        }
         Ok(false) => Ok(0),
         Err(e) => Err(e.to_string()),
     }
@@ -9901,15 +9939,10 @@ mod tests {
     #[test]
     fn cutover_migration_chain_without_speaker_id_succeeds() {
         let (_dir, path, svc) = migration_chain_fixture(false);
-        // Precondition: segments at 13 columns, no speaker_id.
+        // Precondition: segments without speaker_id.
         let cols = svc
             .select("SELECT name FROM pragma_table_info('segments')", &[])
             .unwrap();
-        assert_eq!(
-            cols.len(),
-            13,
-            "pre-v31 migration chain: 13-column segments"
-        );
         assert!(
             !cols
                 .iter()
@@ -10080,8 +10113,11 @@ mod tests {
         let cols = svc
             .select("SELECT name FROM pragma_table_info('segments')", &[])
             .unwrap();
-        assert_eq!(cols.len(), 14, "14-column segments");
-        assert_eq!(cols[13]["name"], serde_json::json!("speaker_id"));
+        assert!(
+            cols.iter()
+                .any(|r| r["name"] == serde_json::json!("speaker_id")),
+            "segments has speaker_id"
+        );
 
         let pre = synced_table_row_counts(&path).unwrap();
         perform_cutover(&path, &svc).expect("dev-DB (14-col) cutover must succeed");
@@ -10127,10 +10163,11 @@ mod tests {
     fn boot_heal_repairs_stale_trigger_arity_from_a_bare_alter() {
         let (_dir, path, svc) = migration_chain_fixture(true);
         perform_cutover(&path, &svc).expect("cutover");
-        // Reconstruct the OLD-BUILD state: `segments` CRRified at the 13-column shape with
-        // a matching 13-column trigger. We get there by rolling `speaker_id` back THROUGH
-        // the dance (so the machinery stays self-consistent, exactly as it was on that
-        // build) rather than hand-writing a trigger.
+        // Reconstruct the OLD-BUILD state: `segments` CRRified without `speaker_id`, with a
+        // matching trigger (13 columns then, 15 with the two added since). We get there by
+        // rolling `speaker_id` back THROUGH the dance (so the machinery stays
+        // self-consistent, exactly as it was on that build) rather than hand-writing a
+        // trigger.
         {
             let db = CrsqlDb::open(&path).unwrap();
             schema::crsql_alter(
@@ -10148,7 +10185,7 @@ mod tests {
                     |r| r.get(0),
                 )
                 .unwrap();
-            assert_eq!(cols, 13, "old-build shape: 13-column segments");
+            assert_eq!(cols, 15, "segments without speaker_id");
         }
         // Let the pool's WRITER connection observe the rolled-back shape before we bare-ALTER
         // through it. SQLite caches the schema per connection and only reloads on a
@@ -10157,19 +10194,20 @@ mod tests {
         // would spuriously fail in the test. (Not a production concern: this window only
         // exists because the test mutates the schema behind the live pool's back.)
         svc.execute("UPDATE segments SET text = text WHERE id = 'g1'", &[])
-            .expect("the rolled-back 13-column shape is self-consistent");
+            .expect("the rolled-back shape is self-consistent");
 
         // The pre-gate frontend ALTER: lands the column OUTSIDE the crsql alter dance.
         svc.execute("ALTER TABLE segments ADD COLUMN speaker_id INTEGER", &[])
             .unwrap();
 
-        // The owner's symptom, through the app's own connection.
+        // The owner's symptom, through the app's own connection. Two values per column and
+        // one more: 29 and 27 on the build that hit it.
         let err = svc
             .execute("UPDATE segments SET text = 'edited' WHERE id = 'g1'", &[])
             .expect_err("segment edit must fail on the stale-arity trigger");
         assert!(
-            err.to_string().contains("expected 29 values, got 27"),
-            "expected the owner's verbatim arity error, got: {err}"
+            err.to_string().contains("expected 33 values, got 31"),
+            "expected the owner's arity error, got: {err}"
         );
         // ...while inserts still work (their trigger passes PK values only).
         svc.execute(
@@ -10862,6 +10900,69 @@ mod tests {
         sync(&new_device, &relay_b, tenant_b, 3).await;
         assert!(titles(&path).contains(&"Theirs".to_string()));
         assert_eq!(titles(&new_device), titles(&path));
+    }
+
+    /// Progress shows syncing while a push is in flight, not only once it has landed: the
+    /// status poll reads the published progress mid-cycle. The "last synced" time from before
+    /// is kept, and once the push is done the cycle's pull no longer reads as syncing.
+    #[tokio::test]
+    async fn progress_shows_syncing_while_a_push_is_in_flight() {
+        use yapstack_sync::transport::MockRelay;
+        static PUBLISHED: PubCell<DrainProgress> = PubCell::new();
+
+        let (_dir, path, svc) = cutover_fixture();
+        perform_cutover(&path, &svc).unwrap();
+        let db = CrsqlDb::open(&path).unwrap();
+        let conn = db.conn();
+        let relay = MockRelay::new();
+        let cipher = ChangesetCipher::new(
+            [7u8; 32],
+            1,
+            Uuid::nil(),
+            SYNC_SCHEMA_VERSION,
+            CRSQLITE_ENGINE_VERSION,
+        );
+        PUBLISHED.set(DrainProgress {
+            last_success: Some("before".into()),
+            ..Default::default()
+        });
+        let mut in_flight = Vec::new();
+        let mut after_push = Vec::new();
+        let mut recovery_tip = None;
+        let mut publish = cycle_progress(conn, &PUBLISHED, Some(0), &mut recovery_tip, |_| ());
+        let report = outbox::drain_once_with_progress(
+            conn,
+            &cipher,
+            &relay,
+            Uuid::from_u128(1),
+            SYNC_SCHEMA_VERSION as i32,
+            CRSQLITE_ENGINE_VERSION as i32,
+            &mut |p| {
+                publish(p);
+                match p {
+                    outbox::Progress::Pushing { .. } => in_flight.push(PUBLISHED.get()),
+                    outbox::Progress::Pulling { .. } => after_push.push(PUBLISHED.get()),
+                    outbox::Progress::Applied(_) => {}
+                }
+            },
+        )
+        .await
+        .unwrap();
+        drop(publish);
+        assert!(report.first_transport_error().is_none(), "{report:?}");
+        assert!(report.pushed > 0, "this device's own changes go up");
+
+        assert!(
+            !in_flight.is_empty(),
+            "the push was reported before it went up"
+        );
+        for shown in &in_flight {
+            assert!(shown.syncing && shown.pending_entries > 0, "{shown:?}");
+            assert_eq!(shown.last_success.as_deref(), Some("before"));
+        }
+        for shown in &after_push {
+            assert!(!shown.syncing && shown.pending_entries == 0, "{shown:?}");
+        }
     }
 
     /// A cycle that sends this device back to the start reports the distance from there at
@@ -14477,18 +14578,132 @@ mod recording_folder_tests {
             tenant_id: [7; 16],
             epoch: 0,
         };
+        static LANE: PubCell<AudioLaneSnapshot> = PubCell::new();
         let relay = yapstack_sync::transport::MockRelay::new();
         let rt = current_thread_rt("test").unwrap();
         let temp = lib.own.parent().unwrap().join("upload-tmp");
         let mut uploaded = Vec::new();
         for _ in 0..10 {
-            match upload_next_recording(&rt, &lib.conn, &relay, &ctx, &temp, &dirs).unwrap() {
+            match upload_next_recording(&rt, &lib.conn, &relay, &ctx, &temp, &dirs, &LANE).unwrap()
+            {
                 yapstack_sync::audio::DrainStep::Idle => break,
                 yapstack_sync::audio::DrainStep::Uploaded { part_id, .. } => uploaded.push(part_id),
                 _ => {}
             }
         }
         assert_eq!(uploaded, [queued[0].clone()]);
+    }
+
+    /// A single new recording counts as outstanding while its upload is in flight, not only
+    /// once it is done, so the status can say it is backing up during a long upload.
+    #[test]
+    fn the_lane_shows_one_outstanding_while_a_single_upload_is_in_flight() {
+        use yapstack_common::sync::PresignResponse;
+        use yapstack_sync::transport::{MockRelay, SyncTransport};
+        static LANE: PubCell<AudioLaneSnapshot> = PubCell::new();
+
+        /// The mock relay, noting what the lane says while the upload's bytes go up.
+        struct Watching {
+            relay: MockRelay,
+            seen: std::sync::Mutex<Vec<AudioLaneSnapshot>>,
+        }
+        #[async_trait::async_trait]
+        impl SyncTransport for Watching {
+            async fn push(
+                &self,
+                req: yapstack_common::sync::PushRequest,
+            ) -> Result<yapstack_common::sync::PushResponse, yapstack_sync::SyncError> {
+                self.relay.push(req).await
+            }
+            async fn pull(
+                &self,
+                since: i64,
+                limit: i64,
+            ) -> Result<yapstack_common::sync::PullResponse, yapstack_sync::SyncError> {
+                self.relay.pull(since, limit).await
+            }
+            async fn completeness(
+                &self,
+            ) -> Result<yapstack_common::sync::CompletenessResponse, yapstack_sync::SyncError>
+            {
+                self.relay.completeness().await
+            }
+            async fn presign_audio(
+                &self,
+                sha256: &str,
+                size: u64,
+                part_id: &str,
+                session_id: &str,
+            ) -> Result<PresignResponse, yapstack_sync::SyncError> {
+                self.relay
+                    .presign_audio(sha256, size, part_id, session_id)
+                    .await
+            }
+            async fn put_audio(
+                &self,
+                upload_url: &str,
+                temp_path: &Path,
+                content_length: u64,
+            ) -> Result<(), yapstack_sync::SyncError> {
+                self.seen.lock().unwrap().push(LANE.get());
+                self.relay
+                    .put_audio(upload_url, temp_path, content_length)
+                    .await
+            }
+        }
+
+        let mut lib = Library::new();
+        let dirs = lib.dirs();
+        yapstack_sync::audio::ensure_queue_table(&lib.conn).unwrap();
+        let path = write(&lib.own.join(format!("{ID}.0.wav")));
+        let part = lib.part(ID, &path);
+        yapstack_sync::audio::enqueue_on_save(&lib.conn, &part, &path, ID).unwrap();
+
+        let ctx = yapstack_sync::audio::AudioSealContext {
+            vault_key: [7; 32],
+            tenant_id: [7; 16],
+            epoch: 0,
+        };
+        let relay = Watching {
+            relay: MockRelay::new(),
+            seen: Default::default(),
+        };
+        let rt = current_thread_rt("test").unwrap();
+        let temp = lib.own.parent().unwrap().join("upload-tmp");
+        let step =
+            upload_next_recording(&rt, &lib.conn, &relay, &ctx, &temp, &dirs, &LANE).unwrap();
+        assert!(
+            matches!(step, yapstack_sync::audio::DrainStep::Uploaded { .. }),
+            "{step:?}"
+        );
+
+        let seen = relay.seen.lock().unwrap();
+        assert_eq!(seen.len(), 1, "one upload");
+        assert_eq!(seen[0].outstanding, 1, "{:?}", seen[0]);
+        assert_eq!(seen[0].backfill_outstanding, 0, "{:?}", seen[0]);
+    }
+
+    /// Uploads checked again after a relay restore are the library, not new recordings.
+    #[test]
+    fn rechecked_uploads_count_as_backfill() {
+        static LANE: PubCell<AudioLaneSnapshot> = PubCell::new();
+        let mut lib = Library::new();
+        yapstack_sync::audio::ensure_queue_table(&lib.conn).unwrap();
+        let path = write(&lib.own.join(format!("{ID}.0.wav")));
+        let part = lib.part(ID, &path);
+        yapstack_sync::audio::enqueue_on_save(&lib.conn, &part, &path, ID).unwrap();
+        lib.conn
+            .execute("UPDATE _yapstack_audio_upload_queue SET state='done'", [])
+            .unwrap();
+        yapstack_sync::audio::recheck_uploaded(&lib.conn).unwrap();
+
+        publish_audio_lane_to(&lib.conn, &LANE);
+        let lane = LANE.get();
+        assert_eq!(
+            (lane.outstanding, lane.backfill_outstanding),
+            (1, 1),
+            "{lane:?}"
+        );
     }
 
     #[test]

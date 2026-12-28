@@ -32,6 +32,19 @@ pub const KNOWN_CLIENTS: &[&str] = &[
 
 pub const OTHER_CLIENT: &str = "other";
 
+/// The MCP client name the app's Test button gives. The server doesn't count
+/// it as a connected app.
+pub const TEST_CLIENT_NAME: &str = "yapstack-test";
+
+/// `client` if the app knows it, or [`OTHER_CLIENT`].
+pub fn client_key(client: &str) -> &'static str {
+    KNOWN_CLIENTS
+        .iter()
+        .find(|known| **known == client)
+        .copied()
+        .unwrap_or(OTHER_CLIENT)
+}
+
 /// The whole of `agents.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -120,12 +133,11 @@ impl Access {
         if !file.enabled {
             return Access::Off(Off::SwitchedOff);
         }
-        let key = if KNOWN_CLIENTS.contains(&client) {
-            client
-        } else {
-            OTHER_CLIENT
-        };
-        let view = file.clients.get(key).cloned().unwrap_or(file.default_view);
+        let view = file
+            .clients
+            .get(client_key(client))
+            .cloned()
+            .unwrap_or(file.default_view);
         if view.transcripts || view.notes || view.dictations {
             Access::On(view)
         } else {

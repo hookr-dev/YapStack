@@ -129,6 +129,7 @@ export const tauriCommandsMock = () => ({
         mic_active: false,
         system_audio_active: false,
         error_message: null,
+        mic_device_name: null,
       },
     }),
     checkSystemAudioPermission: vi
@@ -192,6 +193,7 @@ export const tauriCommandsMock = () => ({
         lag_seconds: null,
         live_drain_backlog_chunks: 0,
         live_drain_backlog_seconds: 0,
+        speech_outcome: null,
       },
     }),
     clipboardPaste: vi.fn().mockResolvedValue({ status: "ok", data: null }),
@@ -227,7 +229,7 @@ export const tauriCommandsMock = () => ({
     openPrivacySettings: vi.fn().mockResolvedValue({ status: "ok", data: null }),
     deleteAudioFiles: vi
       .fn()
-      .mockResolvedValue({ status: "ok", data: null }),
+      .mockResolvedValue({ status: "ok", data: [] }),
     deleteSessionWav: vi
       .fn()
       .mockResolvedValue({ status: "ok", data: null }),
@@ -289,6 +291,9 @@ export const tauriCommandsMock = () => ({
     getAgentActivity: vi
       .fn()
       .mockResolvedValue({ status: "ok", data: { recent: [], clientsThisWeek: [] } }),
+    getAgentConnections: vi
+      .fn()
+      .mockResolvedValue({ seq: 0, enabled: false, connected: [] }),
     clearAgentActivity: vi.fn().mockResolvedValue({ status: "ok", data: null }),
   },
 });

@@ -1,6 +1,6 @@
 [package]
 name = "yapstack-desktop"
-version = "1.0.0-alpha.14"
+version = "1.0.0-alpha.15"
 edition = "2021"
 license.workspace = true
 repository.workspace = true
@@ -137,6 +137,8 @@ harness = false
 required-features = ["sync-e2e"]
 
 [dev-dependencies]
+# A test transport that wraps the mock relay implements `SyncTransport`, an async trait.
+async-trait = { workspace = true }
 tauri = { version = "2", features = ["test"] }
 tempfile = { workspace = true }
 toml = "0.9"

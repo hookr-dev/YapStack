@@ -12,6 +12,7 @@ description = "Read-only queries over the local YapStack library (yapstack.db)."
 fixture = ["dep:tempfile"]
 
 [dependencies]
+yapstack-duplicates = { path = "../yapstack-duplicates" }
 yapstack-schema = { path = "../yapstack-schema" }
 tempfile = { workspace = true, optional = true }
 # `hooks` provides the progress handler that enforces the per-call time budget.
@@ -20,6 +21,7 @@ chrono = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+unicode-segmentation = "1.12"
 
 [dev-dependencies]
 tempfile = { workspace = true }

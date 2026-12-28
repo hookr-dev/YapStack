@@ -50,6 +50,7 @@ beforeEach(() => {
       mic_active: true,
       system_audio_active: true,
       error_message: null,
+      mic_device_name: null,
     },
     bufferInfo: { mic: ring(272), system: null },
     devices: [],
@@ -200,6 +201,28 @@ describe("StatusCard", () => {
       />,
     );
     expect(screen.getByText(line)).toBeInTheDocument();
+  });
+
+  it("names the mic that is recording, not a saved one that couldn't open", () => {
+    useAppStore.setState({
+      captureStatus: {
+        state: "Capturing",
+        mic_active: true,
+        system_audio_active: true,
+        error_message: null,
+        mic_device_name: "Laptop Mic",
+      },
+      devices: [
+        { id: "usb", name: "USB Mic", device_type: "Input", is_default: false },
+        { id: "laptop", name: "Laptop Mic", device_type: "Input", is_default: true },
+      ],
+      settings: { ...useAppStore.getState().settings, selectedMicDeviceId: "usb" },
+    });
+    render(
+      <StatusCard presence={PRESENCE_FIXTURES.Ready} onOpenSettings={vi.fn()} />,
+    );
+    expect(screen.getByText("Laptop Mic")).toBeInTheDocument();
+    expect(screen.queryByText("USB Mic")).not.toBeInTheDocument();
   });
 
   it("shows only the meters for the sources being captured", () => {

@@ -1,9 +1,12 @@
 import { listen, emit, emitTo } from "@tauri-apps/api/event";
 import type {
+  AgentConnections,
+  AgentRequest,
   AudioDeviceInfoDto,
   CaptureStatusDto,
   BufferStatusDto,
   EngineKindDto,
+  LiveSourceKind,
   LiveTranscriptionStatus,
   PresenceActionKind,
   ShellPresence,
@@ -38,11 +41,17 @@ export type SessionWavWarningEvent = {
 
 export type LiveTranscriptionWarningEvent = {
   message: string;
+  source_kind: LiveSourceKind;
+  session_id: string | null;
 };
 
 export type StreamHealthEvent = {
   source: "Mic" | "System";
-  status: "restarted" | "restart_failed" | "restart_abandoned";
+  /**
+   * `fell_back`: at capture start the chosen mic couldn't be opened, so the
+   * system default is recording instead. `message` names both.
+   */
+  status: "restarted" | "restart_failed" | "restart_abandoned" | "fell_back";
   message: string;
   /**
    * Human-readable name of the device the Stream is bound to after the
@@ -140,6 +149,8 @@ export type DictationStateEvent = {
   /** Why the AI rewrite failed, when it did and the pill stays up anyway
    *  (a failed paste), so the reason isn't lost. */
   reason?: string;
+  /** The dictation failed as a whole, and its audio was saved and kept. */
+  audioKept?: boolean;
 };
 
 /** Where a dictation shown in the notch is; `idle` ends it. Its outcome
@@ -186,6 +197,10 @@ export const EVENTS = {
 
   // Presence (Rust-derived; see commands/presence.rs)
   SHELL_PRESENCE: "shell-presence",
+
+  // Local agent access (agents/monitor.rs)
+  AGENT_CONNECTIONS: "agent-connections",
+  AGENT_REQUESTS: "agent-requests",
 
   // Model
   MODEL_DOWNLOAD_PROGRESS: "model-download-progress",
@@ -349,6 +364,8 @@ export interface DictationIssueFlash {
   retry: { keys: string; hold: boolean } | null;
   /** Why the AI rewrite failed, when the paste then failed too. */
   reason?: string;
+  /** The dictation failed as a whole, and its audio was saved and kept. */
+  audioKept?: boolean;
 }
 
 export interface OverlayPanelVisibility {
@@ -382,6 +399,9 @@ type EventPayloadMap = {
   [EVENTS.STREAM_HEALTH]: StreamHealthEvent;
   [EVENTS.DEVICES_CHANGED]: DevicesChangedEvent;
   [EVENTS.SHELL_PRESENCE]: ShellPresence;
+  [EVENTS.AGENT_CONNECTIONS]: AgentConnections;
+  /** The requests logged since the last event, oldest first. */
+  [EVENTS.AGENT_REQUESTS]: AgentRequest[];
   [EVENTS.MODEL_DOWNLOAD_PROGRESS]: ModelDownloadProgress;
   [EVENTS.TRAY_NEW_SESSION]: number;
   [EVENTS.TRAY_NEW_SESSION_ALL]: void;

@@ -5,6 +5,8 @@
 - `model-catalogue-vectors.json`: a verbatim copy of the desktop catalogue's vectors (`apps/desktop/src/lib/model-catalogue-vectors.json`). `ModelCatalogueTests` checks the Swift catalogue rules and search ranking against every case. The catalogue data itself is `Sources/YapCore/Resources/model-catalogue.json`, a verbatim copy of `apps/desktop/src/lib/model-catalogue.json`; when both apps are in one checkout, `ModelCatalogueTests` fails if either copy drifts. Copy both files again when the desktop's change.
 - `dictation-slots.json`: the desktop's default dictation slots (`DEFAULT_DICTATION_SLOTS` in `apps/desktop/src/stores/appStore.ts`). Prompts are stored as SHA-256 hashes to keep the file small. `DictationSlotTests` checks `DictationSlot.defaults` against it.
 
+- `retired-prompts/`: built-in prompts that earlier builds shipped, verbatim (no trailing newline). `DictationSlotTests` and `AISettingsTests` use them to check that a saved slot still holding one is upgraded. When a built-in prompt changes, save the old text here and add its SHA-256 to `DictationSlot.retiredPromptSHA256`.
+
 ## Regenerating `dictation-slots.json`
 
 When the desktop's default slots change, export them again from a checkout with the desktop's dependencies installed:

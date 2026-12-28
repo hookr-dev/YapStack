@@ -2,7 +2,35 @@
 // apps/desktop/src/stores/appStore.ts. DictationSlotTests checks them against the
 // fixture's SHA-256, so an edit on either side fails the test.
 
+import CryptoKit
+import Foundation
+
 extension DictationSlot {
+    /// The SHA-256 of every built-in prompt an earlier build shipped, by slot id. A saved slot
+    /// still holding one of these exact texts gets the current prompt on load; any other text is
+    /// the user's and stays. When a built-in prompt changes, append the old text's hash here.
+    static let retiredPromptSHA256: [String: Set<String>] = [
+        // Engineer, until rule 11 stopped adding guessed terms.
+        "3": ["eb40559713fd7873c000ef3f4d3a6c87ff67e64671e72601c2f19d1cb7b45c55"],
+    ]
+
+    /// The slots with every retired built-in prompt replaced by the current one.
+    static func replacingRetiredPrompts(_ slots: [DictationSlot]) -> [DictationSlot] {
+        slots.map { slot in
+            guard let retired = retiredPromptSHA256[slot.id],
+                  let current = defaults.first(where: { $0.id == slot.id })?.prompt,
+                  retired.contains(sha256Hex(slot.prompt))
+            else { return slot }
+            var upgraded = slot
+            upgraded.prompt = current
+            return upgraded
+        }
+    }
+
+    private static func sha256Hex(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
     static let cleanAndFocusPrompt = #"""
 You are a post-processor for dictated speech that will be sent to an LLM as a prompt. Your job is to turn raw transcription into a clean, precise version of what the speaker actually meant to say.
 

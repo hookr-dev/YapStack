@@ -22,16 +22,16 @@ export const EMPTY_LIBRARY: Library = {
   dictation_history: [],
 };
 
-const MINUTE = 60_000;
+export const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
-const DAY = 24 * HOUR;
+export const DAY = 24 * HOUR;
 
 /** SQLite `datetime('now')` shape: UTC, space separator, no zone suffix. */
-function dbTime(ms: number): string {
+export function dbTime(ms: number): string {
   return new Date(ms).toISOString().slice(0, 19).replace("T", " ");
 }
 
-function session(
+export function session(
   id: string,
   title: string,
   agoMs: number,
@@ -48,6 +48,7 @@ function session(
     status: "completed",
     duration_seconds: 1_820,
     total_segments: 0,
+    shown_segments: 0,
     folder_id: null,
     is_pinned: 0,
     pinned_at: null,
@@ -83,7 +84,7 @@ function segment(
   };
 }
 
-function dictation(
+export function dictation(
   id: string,
   slotName: string,
   agoMs: number,
@@ -114,10 +115,12 @@ export function seededLibrary(now: number): Library {
     is_pinned: 1,
     pinned_at: dbTime(now - HOUR),
     total_segments: 4,
+    shown_segments: 4,
   });
   const interview = session("ses-interview", "Customer interview: onboarding", 26 * HOUR, now, {
     duration_seconds: 2_640,
     total_segments: 2,
+    shown_segments: 2,
   });
   const ideas = session("ses-ideas", "Launch checklist ideas", 3 * DAY, now, {
     session_type: "manual",

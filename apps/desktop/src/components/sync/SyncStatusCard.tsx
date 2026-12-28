@@ -193,6 +193,8 @@ export function SyncStatusCard({
           detail: behind > 0 ? `${behind} ${behind === 1 ? "change" : "changes"} to go` : undefined,
         };
       }
+      case "backing-up":
+        return { title: "Backing up recordings" };
       case "pending":
         return { title: `${pending} ${pending === 1 ? "change" : "changes"} waiting to be sent` };
       case "starting":

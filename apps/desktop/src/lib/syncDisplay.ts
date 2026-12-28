@@ -17,18 +17,6 @@ import {
   type SyncStatus,
 } from "./sync";
 
-/**
- * Backlog size at/under which the syncing glyph does NOT animate. Our capture
- * batches at ~5s drain cycles, so a handful of entries is a routine blip, not a
- * sustained sync — animating it would strobe the sidebar (plan §3 motion gate,
- * HIG/Linear). Motion needs `pendingEntries > SMALL_N` OR a >2s continuous
- * in-flight window. Exported so T027/T028 can label the boundary if needed.
- */
-export const SMALL_N = 3;
-
-/** Continuous-syncing window (ms) that also unlocks motion, independent of N. */
-const SYNC_MOTION_MS = 2000;
-
 /** The mutually-exclusive display states (plan §3 table; `catching-up` added R12;
  *  `quarantined` added for the §11.3 crypto-quarantine honesty fix). */
 export type SyncDisplayState =
@@ -43,6 +31,7 @@ export type SyncDisplayState =
   | "too-big"
   | "syncing"
   | "catching-up"
+  | "backing-up"
   | "pending"
   | "auth-expired"
   | "unreachable"
@@ -66,7 +55,8 @@ export interface SyncDisplay {
   label: string;
   tone: SyncDisplayTone;
   icon: SyncDisplayIcon;
-  /** Animate the glyph — true ONLY for `syncing` past the motion gate. */
+  /** Animate the glyph: true only while sync is moving data (`syncing`, `catching-up`,
+   *  `backing-up`). */
   motion: boolean;
   /** Only when it adds to `label`; the glyph falls back to the label. */
   tooltip?: string;
@@ -83,9 +73,6 @@ export interface SyncDisplayInput {
   syncEnabled: boolean;
   /** Injected clock for deterministic tests; defaults to now. */
   now?: Date;
-  /** Epoch ms the current `syncing` window began; unlocks motion past
-   *  SYNC_MOTION_MS even for a small backlog. Undefined = time-gate off. */
-  syncingSince?: number;
 }
 
 const OFF: SyncDisplay = {
@@ -168,8 +155,8 @@ export function deriveSyncDisplay(input: SyncDisplayInput): SyncDisplay {
  * Whether sync itself is working on this device, leaving out requests from other devices.
  * The Sync page shows those in its device list, so a waiting request can't hide an
  * unreachable Relay there. Precedence: off → unreachable → auth-expired → update-needed →
- * error → syncing (push) → catching-up (pull behind) → pending → quarantined → starting →
- * too-big → caught-up.
+ * error → syncing (push) → catching-up (pull behind) → backing-up (recordings) → pending →
+ * quarantined → starting → too-big → caught-up.
  *
  * Connection failure short-circuits BEFORE any sync phase, "catching up" outranks "up to
  * date" so a pull backlog can never masquerade as green, and — at the caught-up slot only —
@@ -182,7 +169,7 @@ export function deriveSyncDisplay(input: SyncDisplayInput): SyncDisplay {
  * behind those transient/idle states never loses it — it only ever replaces the green.
  */
 export function deriveSyncHealth(input: SyncDisplayInput): SyncDisplay {
-  const { conn, status, signedIn, syncEnabled, syncingSince } = input;
+  const { conn, status, signedIn, syncEnabled } = input;
   const now = input.now ?? new Date();
 
   // 1. Signed in but sync not turned on — nothing to report.
@@ -260,19 +247,18 @@ export function deriveSyncHealth(input: SyncDisplayInput): SyncDisplay {
 
   // 5. Actively pushing. A held push (ADR 0006 §5.7) keeps phase "syncing" while its
   //    entries wait for another device or the relay to update, so it reads as queued below.
+  //    The glyph turns for any push, however small: the status is polled every 2-5s, so a
+  //    shown push lasts at least one poll and the turn can't strobe.
   const held =
     status?.capabilityNotice?.kind === "waiting-for-devices" ||
     status?.capabilityNotice?.kind === "relay-needs-update";
   if (phase === "syncing" && !held) {
-    const overN = pendingEntries > SMALL_N;
-    const overTime =
-      syncingSince != null && now.getTime() - syncingSince > SYNC_MOTION_MS;
     return {
       state: "syncing",
       label: `Syncing — ${formatSyncProgress(pendingEntries, pendingBytes)}`,
       tone: "active",
       icon: "refresh",
-      motion: overN || overTime,
+      motion: true,
     };
   }
 
@@ -286,6 +272,21 @@ export function deriveSyncHealth(input: SyncDisplayInput): SyncDisplay {
     return {
       state: "catching-up",
       label: formatCatchingUp(pullBehind),
+      tone: "active",
+      icon: "refresh",
+      motion: true,
+    };
+  }
+
+  // 6b. Changes are in, but recordings are uploading at normal priority (new recordings,
+  //     not the first-time library backfill, which the audio row reports on its own).
+  //     Below the problem states so they still win, above queued so it reads as moving.
+  const recordingsUploading =
+    (status?.audioUploadOutstanding ?? 0) - (status?.audioBackfillOutstanding ?? 0);
+  if (recordingsUploading > 0) {
+    return {
+      state: "backing-up",
+      label: "Backing up recordings",
       tone: "active",
       icon: "refresh",
       motion: true,

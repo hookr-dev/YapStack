@@ -7,7 +7,7 @@ use crate::error::AudioError;
 
 type Result<T> = std::result::Result<T, AudioError>;
 
-fn device_name(device: &cpal::Device) -> Option<String> {
+pub(crate) fn device_name(device: &cpal::Device) -> Option<String> {
     device.description().ok().map(|d| {
         // On Windows/WASAPI, name() returns the short DeviceDesc (e.g., "Microphone").
         // The FriendlyName (e.g., "Microphone (Razer BlackShark)") is in extended().

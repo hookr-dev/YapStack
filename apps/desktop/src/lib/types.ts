@@ -124,10 +124,11 @@ async deleteSessionWav(sessionId: string, audioSaveLocation: string | null) : Pr
  * after its owner.
  *
  * A path that leads to no recording here is skipped: the note was recorded
- * elsewhere. Returns `Err(CommandError)` listing every recording that is
- * still here, or may be on a disk that isn't connected, so the caller can say so.
+ * elsewhere. Returns the path of every recording that is still here, or may be
+ * on a disk that isn't connected, so the caller can say so and keep what it
+ * needs to try again.
  */
-async deleteAudioFiles(files: RecordingFile[]) : Promise<Result<null, CommandError>> {
+async deleteAudioFiles(files: RecordingFile[]) : Promise<Result<string[], CommandError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("delete_audio_files", { files }) };
 } catch (e) {
@@ -611,6 +612,74 @@ async dbSelect(query: string, values: JsonValue[]) : Promise<Result<(Partial<{ [
 async searchLibrary(search: LibrarySearch) : Promise<Result<LibraryResults, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("search_library", { search }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * The session's microphone lines that came in through the speakers.
+ */
+async findDuplicateLines(sessionId: string) : Promise<Result<DuplicateLines, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("find_duplicate_lines", { sessionId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Hides the given lines, leaving out any that changed since they were found.
+ * Returns how many were hidden.
+ */
+async hideDuplicateLines(sessionId: string, ids: string[]) : Promise<Result<number, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("hide_duplicate_lines", { sessionId, ids }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Brings back what the given runs hid.
+ */
+async showDuplicateLines(sessionId: string, runs: string[]) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("show_duplicate_lines", { sessionId, runs }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * How much the person dictated and recorded in the last four weeks. Read-only.
+ */
+async getPersonalStats() : Promise<Result<PersonalStats, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_personal_stats") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * How much of a finished recording was the person's own speech. Read-only.
+ */
+async getSessionStats(sessionId: string) : Promise<Result<SessionStats, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_session_stats", { sessionId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * The person's share of their recent calls, and what it usually is. Read-only.
+ * Apart from `get_personal_stats` because it reads transcripts and takes longer.
+ */
+async getCallStats() : Promise<Result<CallStats, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_call_stats") };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1225,6 +1294,13 @@ async clearAgentActivity() : Promise<Result<null, CommandError>> {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * The master switch and the apps connected now. `agent-connections` carries
+ * later changes.
+ */
+async getAgentConnections() : Promise<AgentConnections> {
+    return await TAURI_INVOKE("get_agent_connections");
 }
 }
 
@@ -1275,6 +1351,19 @@ clientsThisWeek: string[] }
  * (`yapstack_library::agents::KNOWN_CLIENTS`, plus "other").
  */
 export type AgentClient = "claude-code" | "claude-desktop" | "codex" | "cursor" | "vscode" | "windsurf" | "gemini-cli" | "other"
+export type AgentConnections = {
+/**
+ * Goes up with every change, so a late reply never replaces a newer event.
+ */
+seq: number;
+/**
+ * The master switch.
+ */
+enabled: boolean;
+/**
+ * Empty while the switch is off.
+ */
+connected: ConnectedAgent[] }
 /**
  * One request, by name only: never a query or library text.
  */
@@ -1390,6 +1479,20 @@ export type AudioPreparePartDto =
 { state: "error"; message: string }
 export type AudioSourceLabel = "Mic" | "System"
 export type BufferStatusDto = { mic: RingBufferInfoDto | null; system: RingBufferInfoDto | null }
+export type CallStats = {
+/**
+ * Null until there are enough calls.
+ */
+usual: UsualShare | null;
+/**
+ * How many calls `usual` covers, or would.
+ */
+usualCalls: number;
+/**
+ * The recordings of the last four weeks that have a share, or will once their
+ * copied lines are hidden. Newest first.
+ */
+calls: StatsCall[] }
 /**
  * One device holding up a floor raise, as lane status shows it.
  */
@@ -1406,7 +1509,7 @@ fingerprint: string | null }
 export type CaptureEnergyDto = { mic_rms: number | null; system_rms: number | null }
 export type CaptureSourceDto = "MicOnly" | "SystemOnly" | "Mixed"
 export type CaptureStateDto = "Idle" | "Capturing" | "Error"
-export type CaptureStatusDto = { state: CaptureStateDto; mic_active: boolean; system_audio_active: boolean; error_message: string | null }
+export type CaptureStatusDto = { state: CaptureStateDto; mic_active: boolean; system_audio_active: boolean; error_message: string | null; mic_device_name: string | null }
 export type ClientView = { client: AgentClient; view: AgentView }
 /**
  * Unified error type for all Tauri commands.
@@ -1415,6 +1518,14 @@ export type ClientView = { client: AgentClient; view: AgentView }
  * Auto-generated TypeScript types via specta.
  */
 export type CommandError = { kind: "Audio"; message: string } | { kind: "Transcription"; message: string } | { kind: "NotInitialized"; message: string } | { kind: "InvalidInput"; message: string } | { kind: "NotFound"; message: string } | { kind: "Internal"; message: string }
+/**
+ * One AI app with at least one running server.
+ */
+export type ConnectedAgent = { client: string; sessions: number;
+/**
+ * When it last read something from the library, if it has.
+ */
+lastReadAt: string | null }
 /**
  * The write path's affected-row signal — the only success-side answer a
  * `db_execute` returns. (It once mirrored tauri-plugin-sql's `QueryResult`; that
@@ -1450,6 +1561,19 @@ canDecline: boolean;
  */
 pairedNumber: string | null }
 export type DeviceTypeDto = "Input" | "Output"
+export type DuplicateLines = {
+/**
+ * The segments that can be hidden, in time order.
+ */
+copies: string[];
+/**
+ * Whether there are enough of them to offer it.
+ */
+offered: boolean;
+/**
+ * How many more lines are partly copied. They are never hidden.
+ */
+partlyCopied: number }
 /**
  * Engine capabilities + supported languages for Settings.
  */
@@ -1672,7 +1796,11 @@ live_drain_backlog_seconds: number;
  * in the frontend filter by this so a dictation runtime's `Stopped`
  * or `Error` does not flow into the session UI's phase machine.
  */
-source_kind: LiveSourceKind }
+source_kind: LiveSourceKind;
+/**
+ * Set on `Stopped` only. `None` means not known.
+ */
+speech_outcome: SpeechOutcome | null }
 /**
  * One log line visible to the frontend. `ts_ms` is unix-epoch milliseconds.
  */
@@ -1756,6 +1884,26 @@ export type ParakeetModelInfoDto = { variant: ParakeetVariantDto; downloaded: bo
  */
 export type ParakeetVariantDto = "TdtV3Int8" | "TdtV3CoreMl"
 export type PermissionStatusDto = "Granted" | "Denied" | "NotDetermined" | "Unavailable"
+/**
+ * Dates are local days, `YYYY-MM-DD`.
+ */
+export type PersonalStats = {
+/**
+ * Whether there is any dictation or recording at all, however old.
+ */
+hasDictations: boolean; hasRecordings: boolean; thisWeek: StatsPeriod;
+/**
+ * This week and the three before it.
+ */
+fourWeeks: StatsPeriod;
+/**
+ * Every day of the four weeks up to today, oldest first, from a Monday.
+ */
+days: StatsDay[]; pace: StatsPace;
+/**
+ * The recordings of the four weeks, newest first.
+ */
+recordings: StatsRecording[] }
 export type PersonalWordDto = { spelling: string; soundsLike: string[] }
 /**
  * A dictation slot's style. `docs/DICTATION_STYLES.md` defines each one.
@@ -1910,6 +2058,10 @@ export type ServedDeviceMark =
  * It left a list this install saved, and this list brings it back.
  */
 "removed"
+/**
+ * The person's own part in one recorded call, or why there is nothing to say.
+ */
+export type SessionStats = { kind: "share"; share: number; usual: UsualShare | null } | { kind: "without"; reason: WithoutStats }
 export type ShellPresence = {
 /**
  * Increases by one on every emitted change. A window keeps the value
@@ -1937,6 +2089,26 @@ matched: boolean }
 export type SortformerModelInfoDto = { variant: SortformerVariantDto; downloaded: boolean; display_name: string; approximate_size_bytes: number }
 export type SortformerVariantDto = "V2_1"
 /**
+ * What became of the speech in a recording. It says nothing about the text:
+ * the engine can return none for real words.
+ */
+export type SpeechOutcome =
+/**
+ * The speech detector checked all of the audio and heard nothing that
+ * could be speech, and nothing was sent to the engine.
+ */
+"no_speech" |
+/**
+ * The detector heard something that could be speech, or a chunk was sent,
+ * and nothing failed.
+ */
+"heard" |
+/**
+ * Some audio couldn't be checked, or a chunk failed, timed out or was
+ * cancelled.
+ */
+"incomplete"
+/**
  * The question in step 14, for the screen.
  */
 export type StagedQuestionDto = { number: string; name: string; email: string; relay: string;
@@ -1944,6 +2116,45 @@ export type StagedQuestionDto = { number: string; name: string; email: string; r
  * The address the account is saved under, for "Forget that account".
  */
 serverUrl: string }
+export type StatsCall = { id: string;
+/**
+ * Null until its copied lines are hidden.
+ */
+share: number | null }
+export type StatsDay = { date: string; dictations: number; words: number;
+/**
+ * 0 without a dictation, else 1 to 3 by how many words.
+ */
+level: number;
+/**
+ * The day as a half-open span of database timestamps.
+ */
+startUtc: string; endUtc: string }
+export type StatsDevice = "mac" | "windows" | "iphone"
+export type StatsDeviceWords = {
+/**
+ * Null where the device isn't known.
+ */
+device: StatsDevice | null; words: number }
+export type StatsPace = {
+/**
+ * Null until there is enough to go on.
+ */
+wordsPerMinute: number | null;
+/**
+ * How many dictations it covers.
+ */
+dictations: number }
+export type StatsPeriod = { start: string; dictations: number; words: number;
+/**
+ * How long the dictations that have a length ran, and how many those are.
+ */
+dictatedSeconds: number; timedDictations: number;
+/**
+ * Only devices with words, the unknown last.
+ */
+devices: StatsDeviceWords[]; recordings: number; recordedSeconds: number }
+export type StatsRecording = { id: string; title: string; date: string; seconds: number }
 export type StopReason = "requested" | "device_lost" | "engine_failed"
 /**
  * A sync capability notice (ADR 0006 §5.4, §5.7), tagged on `kind`.
@@ -2097,6 +2308,10 @@ export type TrustedPairingDto =
  */
 { phase: "otherAccount" } | { phase: "stopped"; reason: string }
 /**
+ * From 0 to 1.
+ */
+export type UsualShare = { low: number; high: number }
+/**
  * Advisory that this client is behind the relay's published minimum (mirrors
  * `RelayVersionAdvisory` in `lib/sync.ts`). Rides on probe SUCCESS, never a failure.
  */
@@ -2113,6 +2328,32 @@ raw: string }
  * A rect in the window's own top-left space, in logical points.
  */
 export type WindowRect = { x: number; y: number; width: number; height: number }
+export type WithoutStats = "notRecorded" | "nothingSaid" |
+/**
+ * Recorded on an iPhone, with everyone in one line.
+ */
+"oneTrack" |
+/**
+ * Only the microphone was recorded.
+ */
+"onlyYou" |
+/**
+ * Only the system audio was recorded.
+ */
+"onlyOthers" |
+/**
+ * Both were recorded, but no line shown is the person's.
+ */
+"noneFromYou" | "noneFromOthers" | "short" | "littleSpeech" |
+/**
+ * Words shown as the person's came in through the speakers. Hiding those
+ * lines brings the stats back.
+ */
+"copiedLines" |
+/**
+ * The same, but hiding what can be hidden wouldn't bring them back.
+ */
+"copiesWithoutShare"
 
 /** tauri-specta globals **/
 

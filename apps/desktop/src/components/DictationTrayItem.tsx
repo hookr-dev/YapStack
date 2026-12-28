@@ -27,15 +27,22 @@ export function DictationTrayItem({ entry }: { entry: DbDictationHistory }) {
     <ContextMenu>
       <ContextMenuTrigger asChild>
         <button
-          className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-sidebar-accent/50 cursor-default"
+          className="group/item flex w-full cursor-default items-center gap-2 rounded-md px-2 py-1 text-xs text-muted-foreground outline-none transition-colors hover:bg-sidebar-accent/50 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
           onClick={handleCopy}
           title={entry.output_text}
         >
           <span className="flex-1 truncate text-left">
             {entry.output_text}
           </span>
-          <span className="shrink-0 text-2xs tabular-nums opacity-60">
-            {formatRelativeTime(entry.created_at)}
+          {/* One cell, so the text doesn't move when Copy takes the time's place.
+              Faded, not hidden, so screen readers always get both. */}
+          <span className="grid shrink-0 justify-items-end text-2xs tabular-nums *:[grid-area:1/1]">
+            <span className="group-hover/item:opacity-0 group-focus-visible/item:opacity-0">
+              {formatRelativeTime(entry.created_at)}
+            </span>
+            <span className="opacity-0 group-hover/item:opacity-100 group-focus-visible/item:opacity-100">
+              Copy
+            </span>
           </span>
         </button>
       </ContextMenuTrigger>

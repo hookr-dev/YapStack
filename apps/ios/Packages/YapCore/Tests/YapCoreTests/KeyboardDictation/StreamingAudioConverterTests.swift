@@ -28,6 +28,7 @@ struct StreamingAudioConverterTests {
         // The flush drains what the resampler held back; without it the tail is lost.
         #expect(out > beforeFlush)
         #expect(abs(out - 16_000) <= 1)
+        #expect(abs(converter.secondsOut - 1) < 0.001)
     }
 
     @Test func outputIsInt16Mono16kHzAndKeepsTheSignal() throws {

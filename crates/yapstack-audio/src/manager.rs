@@ -101,6 +101,117 @@ where
     }
 }
 
+/// The requested microphone couldn't be opened at start, so capture opened
+/// the system default input instead. Read by the caller through
+/// [`AudioManager::mic_fallback`] to tell the user which mic is in use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MicFallback {
+    /// Display name of the device the caller asked for, when it is still
+    /// listed. `None` if the saved selection no longer matches any device.
+    pub requested_name: Option<String>,
+    /// Display name of the device actually opened, if known.
+    pub bound_name: Option<String>,
+}
+
+/// Windows' `AUDCLNT_E_UNSUPPORTED_FORMAT`: the endpoint's shared-mode format
+/// can't be opened. Surfaces as the raw HRESULT in the backend error text.
+const WASAPI_UNSUPPORTED_FORMAT: &str = "0x88890008";
+
+/// What the user is told when Windows won't open a mic in its current format.
+pub const MIC_UNSUPPORTED_FORMAT_WORDS: &str =
+    "Windows couldn't open this microphone. Check its format in Sound settings, \
+     or pick another microphone.";
+
+/// Plain words for the user when a microphone can't be opened, or `None` to
+/// keep the error text as it is. Only the Windows unsupported-format failure
+/// is translated; other errors keep their text, which the Windows
+/// microphone-permission check reads. Callers log the raw error themselves.
+pub fn mic_open_failure_words(err: &AudioError) -> Option<&'static str> {
+    err.to_string()
+        .contains(WASAPI_UNSUPPORTED_FORMAT)
+        .then_some(MIC_UNSUPPORTED_FORMAT_WORDS)
+}
+
+/// The error message to store for a capture error: plain words when known,
+/// else the error text.
+fn capture_error_message(err: &AudioError) -> String {
+    mic_open_failure_words(err)
+        .map(str::to_string)
+        .unwrap_or_else(|| err.to_string())
+}
+
+/// Runs `open` on `requested`, and when that fails on the system default
+/// (`None`). Returns the opened value and, when the default was used, the
+/// error the requested device gave. A `None` request has nothing to fall
+/// back to. When both fail, returns the requested device's error: it is
+/// the one the user picked.
+fn open_or_default<T, F>(requested: Option<&str>, mut open: F) -> Result<(T, Option<AudioError>)>
+where
+    F: FnMut(Option<&str>) -> Result<T>,
+{
+    let requested_err = match open(requested) {
+        Ok(value) => return Ok((value, None)),
+        // Nothing to fall back to, or the stream is already up.
+        Err(e) if requested.is_none() || matches!(e, AudioError::AlreadyRunning) => return Err(e),
+        Err(e) => e,
+    };
+    warn!(
+        "requested microphone ({:?}) failed to open: {}; trying the system default",
+        requested, requested_err
+    );
+    match open(None) {
+        Ok(value) => Ok((value, Some(requested_err))),
+        Err(default_err) => {
+            warn!(
+                "system default microphone failed to open too: {}",
+                default_err
+            );
+            Err(requested_err)
+        }
+    }
+}
+
+/// Display name of the input device a saved selection (an id, or a name
+/// from older settings) refers to, if it is still listed.
+fn input_device_name(selection: &str) -> Option<String> {
+    crate::device::list_input_devices()
+        .ok()?
+        .into_iter()
+        .find(|d| d.id.as_deref() == Some(selection) || d.name == selection)
+        .map(|d| d.name)
+}
+
+/// Starts the mic, then system audio whatever the mic did, for Mixed
+/// capture. One source failing leaves the other running. Returns the
+/// degradation message to store when exactly one source failed, or the
+/// mic's error when neither started.
+fn start_both_sources<C>(
+    ctx: &mut C,
+    start_mic: impl FnOnce(&mut C) -> Result<()>,
+    start_system: impl FnOnce(&mut C) -> Result<()>,
+) -> Result<Option<String>> {
+    let mic = start_mic(ctx);
+    let system = start_system(ctx);
+    match (mic, system) {
+        (Ok(()), Ok(())) => Ok(None),
+        (Ok(()), Err(e)) => {
+            error!("system audio capture failed to start: {}", e);
+            Ok(Some(format!("Mixed mode degraded to mic-only: {}", e)))
+        }
+        (Err(e), Ok(())) => {
+            error!("microphone capture failed to start: {}", e);
+            Ok(Some(match mic_open_failure_words(&e) {
+                Some(words) => words.to_string(),
+                None => format!("Mixed mode degraded to system-only: {}", e),
+            }))
+        }
+        (Err(mic_err), Err(system_err)) => {
+            error!("system audio capture failed to start: {}", system_err);
+            Err(mic_err)
+        }
+    }
+}
+
 pub struct AudioManager {
     config: AudioConfig,
     mic: MicrophoneCapture,
@@ -127,6 +238,9 @@ pub struct AudioManager {
     /// catching the earlier signal lets us start probing rebind candidates
     /// sooner. The flag is shared between mic and system health checks.
     devices_watcher: Option<DefaultDeviceWatcher>,
+    /// Set when the last `start_mic` opened the system default because the
+    /// requested mic couldn't be opened. Cleared on every `start_mic`.
+    mic_fallback: Option<MicFallback>,
 }
 
 impl AudioManager {
@@ -174,6 +288,7 @@ impl AudioManager {
             output_watcher,
             system_output_watcher,
             devices_watcher,
+            mic_fallback: None,
         }
     }
 
@@ -190,11 +305,27 @@ impl AudioManager {
                     .into(),
             ));
         }
-        // Query the device's native config. The buffer uses the device's actual
-        // sample rate and channel count — we no longer mutate self.config so that
-        // each buffer carries its own format independently.
-        let device_config = MicrophoneCapture::query_device_config(device_id)?;
+        self.mic_fallback = None;
+        // A saved mic the OS can't open (on Windows, a format WASAPI won't
+        // share) falls back to the system default, as `restart_mic` does.
+        // The caller tells the user through `mic_fallback`.
+        let ((), requested_err) = open_or_default(device_id, |candidate| self.open_mic(candidate))?;
+        if requested_err.is_some() {
+            self.mic_fallback = Some(MicFallback {
+                requested_name: device_id.and_then(input_device_name),
+                bound_name: self.mic.last_device_name().map(str::to_string),
+            });
+        }
+        self.state = CaptureState::Capturing;
+        self.error_message = None;
+        Ok(())
+    }
 
+    /// Opens the mic on one device: probes its native config, sizes a buffer
+    /// to it and starts the stream. The buffer uses the device's actual
+    /// sample rate and channel count, so each buffer carries its own format.
+    fn open_mic(&mut self, device_id: Option<&str>) -> Result<()> {
+        let device_config = MicrophoneCapture::query_device_config(device_id)?;
         let buffer = Arc::new(AudioRingBuffer::with_duration(
             self.config.capture_history_seconds,
             device_config.sample_rate,
@@ -202,9 +333,13 @@ impl AudioManager {
         ));
         self.mic.start(device_id, Arc::clone(&buffer))?;
         self.mic_buffer = Some(buffer);
-        self.state = CaptureState::Capturing;
-        self.error_message = None;
         Ok(())
+    }
+
+    /// The fallback the last `start_mic` took, if the requested mic couldn't
+    /// be opened and the system default was used instead.
+    pub fn mic_fallback(&self) -> Option<&MicFallback> {
+        self.mic_fallback.as_ref()
     }
 
     pub fn start_system_audio(&mut self) -> Result<()> {
@@ -238,22 +373,26 @@ impl AudioManager {
         };
         if let Err(ref e) = result {
             if !matches!(e, AudioError::AlreadyRunning) {
+                error!("capture failed to start: {}", e);
                 self.state = CaptureState::Error;
-                self.error_message = Some(e.to_string());
+                self.error_message = Some(capture_error_message(e));
             }
         }
         result
     }
 
+    /// Starts mic and system audio. Either one failing leaves the other
+    /// running, with the degradation stored in the status message; only
+    /// both failing is an error.
     pub fn start_all(&mut self, mic_device_id: Option<&str>) -> Result<()> {
-        self.start_mic(mic_device_id)?;
-
-        if let Err(e) = self.start_system_audio() {
-            error!("system audio capture failed to start: {}", e);
-            // Continue with mic-only capture but surface the degradation
-            self.error_message = Some(format!("Mixed mode degraded to mic-only: {}", e));
+        let degraded = start_both_sources(
+            self,
+            |m| m.start_mic(mic_device_id),
+            |m| m.start_system_audio(),
+        )?;
+        if degraded.is_some() {
+            self.error_message = degraded;
         }
-
         Ok(())
     }
 
@@ -298,6 +437,11 @@ impl AudioManager {
             mic_active: self.mic.is_running(),
             system_audio_active: self.system.is_running(),
             error_message: self.error_message.clone(),
+            mic_device_name: self
+                .mic
+                .is_running()
+                .then(|| self.mic.last_device_name().map(str::to_string))
+                .flatten(),
         }
     }
 
@@ -1063,6 +1207,193 @@ impl Default for AudioManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // --- Start-path fallback (no hardware: fakes drive the open calls) ---
+
+    fn format_error() -> AudioError {
+        AudioError::DeviceInit("A backend-specific error has occurred: 0x88890008".to_string())
+    }
+
+    fn denial_error() -> AudioError {
+        AudioError::DeviceInit("Access is denied. (0x80070005)".to_string())
+    }
+
+    /// Records the device each open was asked for, and fails the ones listed.
+    #[derive(Default)]
+    struct FakeSources {
+        mic_opens: Vec<Option<String>>,
+        failing_mics: Vec<Option<String>>,
+        system_starts: usize,
+        system_fails: bool,
+    }
+
+    impl FakeSources {
+        fn open_mic(&mut self, candidate: Option<&str>) -> Result<String> {
+            let candidate = candidate.map(str::to_string);
+            self.mic_opens.push(candidate.clone());
+            if self.failing_mics.contains(&candidate) {
+                Err(format_error())
+            } else {
+                Ok(candidate.unwrap_or_else(|| "default".to_string()))
+            }
+        }
+
+        fn start_mic(&mut self, requested: Option<&str>) -> Result<()> {
+            open_or_default(requested, |c| self.open_mic(c)).map(|_| ())
+        }
+
+        fn start_system(&mut self) -> Result<()> {
+            self.system_starts += 1;
+            if self.system_fails {
+                Err(AudioError::DeviceInit("no loopback".to_string()))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[test]
+    fn open_or_default_keeps_a_requested_mic_that_opens() {
+        let mut fake = FakeSources::default();
+        let (bound, fell_back) = open_or_default(Some("usb"), |c| fake.open_mic(c)).unwrap();
+        assert_eq!(bound, "usb");
+        assert!(fell_back.is_none());
+        assert_eq!(fake.mic_opens, vec![Some("usb".to_string())]);
+    }
+
+    #[test]
+    fn open_or_default_falls_back_when_the_requested_mic_fails() {
+        let mut fake = FakeSources {
+            failing_mics: vec![Some("usb".to_string())],
+            ..Default::default()
+        };
+        let (bound, fell_back) = open_or_default(Some("usb"), |c| fake.open_mic(c)).unwrap();
+        assert_eq!(bound, "default");
+        assert!(fell_back.is_some_and(|e| mic_open_failure_words(&e).is_some()));
+        assert_eq!(fake.mic_opens, vec![Some("usb".to_string()), None]);
+    }
+
+    #[test]
+    fn open_or_default_returns_the_requested_error_when_both_fail() {
+        let mut calls = 0;
+        let err = open_or_default(Some("usb"), |c| {
+            calls += 1;
+            Err::<(), _>(if c.is_some() {
+                format_error()
+            } else {
+                AudioError::NoDevicesAvailable
+            })
+        })
+        .unwrap_err();
+        assert_eq!(calls, 2);
+        assert!(err.to_string().contains("0x88890008"));
+    }
+
+    #[test]
+    fn open_or_default_has_nothing_to_fall_back_to_from_the_default() {
+        let mut fake = FakeSources {
+            failing_mics: vec![None],
+            ..Default::default()
+        };
+        assert!(open_or_default(None, |c| fake.open_mic(c)).is_err());
+        assert_eq!(fake.mic_opens, vec![None]);
+    }
+
+    #[test]
+    fn open_or_default_does_not_fall_back_when_already_running() {
+        let mut calls = 0;
+        let err = open_or_default(Some("usb"), |_| {
+            calls += 1;
+            Err::<(), _>(AudioError::AlreadyRunning)
+        })
+        .unwrap_err();
+        assert!(matches!(err, AudioError::AlreadyRunning));
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn mixed_start_falls_back_to_the_default_mic_and_starts_system_audio() {
+        let mut fake = FakeSources {
+            failing_mics: vec![Some("usb".to_string())],
+            ..Default::default()
+        };
+        let degraded = start_both_sources(
+            &mut fake,
+            |f| f.start_mic(Some("usb")),
+            FakeSources::start_system,
+        )
+        .unwrap();
+        assert_eq!(degraded, None);
+        assert_eq!(fake.mic_opens, vec![Some("usb".to_string()), None]);
+        assert_eq!(fake.system_starts, 1);
+    }
+
+    #[test]
+    fn mixed_start_keeps_system_audio_when_no_mic_opens() {
+        let mut fake = FakeSources {
+            failing_mics: vec![Some("usb".to_string()), None],
+            ..Default::default()
+        };
+        let degraded = start_both_sources(
+            &mut fake,
+            |f| f.start_mic(Some("usb")),
+            FakeSources::start_system,
+        )
+        .unwrap();
+        assert_eq!(fake.system_starts, 1);
+        assert_eq!(degraded.as_deref(), mic_open_failure_words(&format_error()));
+    }
+
+    #[test]
+    fn mixed_start_keeps_the_raw_mic_error_it_has_no_words_for() {
+        // The Windows permission check reads the denial from this text.
+        let degraded = start_both_sources(&mut (), |_| Err(denial_error()), |_| Ok(()))
+            .unwrap()
+            .unwrap();
+        assert!(degraded.contains("0x80070005"), "{degraded}");
+    }
+
+    #[test]
+    fn mixed_start_keeps_the_mic_when_system_audio_fails() {
+        let mut fake = FakeSources {
+            system_fails: true,
+            ..Default::default()
+        };
+        let degraded = start_both_sources(
+            &mut fake,
+            |f| f.start_mic(Some("usb")),
+            FakeSources::start_system,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(degraded.starts_with("Mixed mode degraded to mic-only"));
+    }
+
+    #[test]
+    fn mixed_start_fails_with_the_mic_error_when_nothing_starts() {
+        let mut fake = FakeSources {
+            failing_mics: vec![Some("usb".to_string()), None],
+            system_fails: true,
+            ..Default::default()
+        };
+        let err = start_both_sources(
+            &mut fake,
+            |f| f.start_mic(Some("usb")),
+            FakeSources::start_system,
+        )
+        .unwrap_err();
+        assert_eq!(fake.system_starts, 1);
+        assert!(err.to_string().contains("0x88890008"));
+    }
+
+    #[test]
+    fn capture_error_message_uses_plain_words_for_an_unsupported_format() {
+        let words = capture_error_message(&format_error());
+        assert!(!words.contains("0x"), "{words}");
+        assert!(words.contains("pick another microphone"), "{words}");
+        // Other errors keep their text.
+        assert!(capture_error_message(&denial_error()).contains("0x80070005"));
+    }
 
     #[test]
     fn test_new_audio_manager() {

@@ -28,9 +28,10 @@ const { segmentDbMocks } = vi.hoisted(() => ({
   segmentDbMocks: {
     updateSegmentText: vi.fn(),
     softDeleteSegment: vi.fn(),
-    toggleSegmentHidden: vi.fn(),
     softDeleteSegments: vi.fn(),
     setSegmentsHidden: vi.fn(),
+    hideDuplicateLines: vi.fn(),
+    showDuplicateLines: vi.fn(),
   },
 }));
 
@@ -84,7 +85,7 @@ vi.mock("@/lib/db", async (importOriginal) => {
 
 import { useAppStore } from "./appStore";
 
-/** The five store actions the right-click segment menu drives. */
+/** The store actions that change a transcript's segments. */
 const SEGMENT_ACTIONS: ReadonlyArray<{
   name: string;
   toastPrefix: string;
@@ -101,11 +102,6 @@ const SEGMENT_ACTIONS: ReadonlyArray<{
     run: () => useAppStore.getState().deleteSegment("seg-1"),
   },
   {
-    name: "toggleSegmentHidden",
-    toastPrefix: "Couldn't change segment visibility",
-    run: () => useAppStore.getState().toggleSegmentHidden("seg-1"),
-  },
-  {
     name: "deleteSegments",
     toastPrefix: "Couldn't delete segments",
     run: () => useAppStore.getState().deleteSegments(["seg-1", "seg-2"]),
@@ -115,7 +111,49 @@ const SEGMENT_ACTIONS: ReadonlyArray<{
     toastPrefix: "Couldn't update segment visibility",
     run: () => useAppStore.getState().setSegmentsHidden(["seg-1"], true),
   },
+  {
+    name: "showDuplicateLines",
+    toastPrefix: "Couldn't bring the lines back",
+    run: () => useAppStore.getState().showDuplicateLines("s1", ["duplicate:x"]),
+  },
 ];
+
+describe("changing lines refreshes the session list, whose count depends on them", () => {
+  const LINE_CHANGES = SEGMENT_ACTIONS.filter(({ name }) => name !== "editSegmentText");
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    for (const fn of Object.values(segmentDbMocks)) fn.mockResolvedValue(undefined);
+    useAppStore.setState({ sessions: [], selectedSessionId: null });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  it.each(LINE_CHANGES)("$name shows the new count", async ({ run }) => {
+    const row = { id: "s1", shown_segments: 2 };
+    sessionDbMocks.listSessions.mockResolvedValue([row]);
+    await run();
+    expect(useAppStore.getState().sessions).toEqual([row]);
+  });
+
+  it("reloads the list once however many lines change", async () => {
+    const ids = Array.from({ length: 40 }, (_, i) => `seg-${i}`);
+    sessionDbMocks.listSessions.mockResolvedValue([]);
+    await useAppStore.getState().setSegmentsHidden(ids, true);
+    expect(segmentDbMocks.setSegmentsHidden).toHaveBeenCalledTimes(1);
+    expect(sessionDbMocks.listSessions).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(LINE_CHANGES)(
+    "$name isn't reported as failed when only the list reload fails",
+    async ({ run }) => {
+      sessionDbMocks.listSessions.mockRejectedValue(DB_ERROR);
+      await expect(run()).resolves.toBeUndefined();
+      expect(sessionDbMocks.listSessions).toHaveBeenCalledTimes(1);
+      expect(toastMock.error).not.toHaveBeenCalled();
+      expect(logMock.error).not.toHaveBeenCalled();
+    },
+  );
+});
 
 describe("segment DB failures are surfaced, not swallowed", () => {
   beforeEach(() => {
@@ -149,6 +187,14 @@ describe("segment DB failures are surfaced, not swallowed", () => {
       );
     },
   );
+
+  it("leaves a failed hide of copied lines to the review that asked for it", async () => {
+    await expect(
+      useAppStore.getState().hideDuplicateLines("s1", ["seg-1"], []),
+    ).rejects.toBe(DB_ERROR);
+    expect(logMock.error).toHaveBeenCalledWith(`hideDuplicateLines failed: ${DB_ERROR}`, "db");
+    expect(toastMock.error).not.toHaveBeenCalled();
+  });
 
   it("clears the in-flight edit marker even when the write fails", async () => {
     await useAppStore.getState().editSegmentText("seg-1", "new text");
@@ -224,6 +270,7 @@ describe("createAndStartSession surfaces failures and marks itself busy", () => 
         mic_active: true,
         system_audio_active: false,
         error_message: null,
+        mic_device_name: null,
       },
       activeSessionId: null,
       creatingSession: false,

@@ -21,10 +21,10 @@ import type {
 } from "openai/resources/responses/responses";
 import { Marked } from "marked";
 import DOMPurify from "dompurify";
-import type { DbSegment } from "./db";
-import type { DbDictationHistory } from "./db";
+import { parseDbTimestampMs, type DbDictationHistory, type DbSegment } from "./db";
 import type { ToolCallResult } from "./ai-tools";
 import type { FolderTreeNode } from "./folder-tree";
+import { isSegmentHidden } from "./segment-visibility";
 import {
   resolveSpeakerLabel,
   type SessionSpeakers,
@@ -583,15 +583,16 @@ export function formatSegmentSpeaker(
 
 /**
  * The single visibility gate for AI processing. A segment is eligible to reach
- * any LLM / AI feature only if it is neither hidden nor soft-deleted. Hidden is
- * a user action meaning "keep this in the transcript UI but exclude it from AI";
+ * any LLM / AI feature only if it is neither hidden nor soft-deleted. Hidden, by
+ * the user or by the app as a copy of the other speaker, means "keep this in the
+ * transcript UI but exclude it from AI";
  * deleted is gone entirely. EVERY path that feeds segment text to a model
  * (transcript context, insights, chat tools, auto-tag suggestions) must gate on
  * this — segments are loaded unfiltered for the transcript UI (which renders and
  * un-hides them), so exclusion happens here at the AI boundary, not at load.
  */
 export function isVisibleSegment(seg: DbSegment): boolean {
-  return seg.hidden !== 1 && !seg.deleted_at;
+  return !isSegmentHidden(seg) && !seg.deleted_at;
 }
 
 export function assembleTranscriptContext(
@@ -658,6 +659,13 @@ export function assembleFolderTreeContext(tree: FolderTreeNode[]): string {
 
 // ----- Multi-session context -----
 
+/** The user's local day of a database time as `YYYY-MM-DD`, which reads the same everywhere. */
+export function localDay(dbTime: string): string {
+  const d = new Date(parseDbTimestampMs(dbTime));
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 /**
  * Compact, retrieval-friendly listing of session candidates. Used by
  * multi-session Chats so the LLM sees a candidate list (id + title + date
@@ -670,7 +678,7 @@ export function assembleSessionCandidates(
 ): string {
   if (candidates.length === 0) return "";
   const lines = candidates.map((c) => {
-    const date = c.date ? new Date(c.date).toLocaleDateString() : "";
+    const date = c.date ? localDay(c.date) : "";
     const folder = c.folderPath ? ` folder="${c.folderPath}"` : "";
     return `- session_id=${c.id} title="${c.title || "Untitled"}" date=${date}${folder}`;
   });
@@ -682,7 +690,7 @@ export function assembleSessionCandidates(
 export function assembleDictationContext(entries: DbDictationHistory[]): string {
   return entries
     .map((e) => {
-      const date = new Date(e.created_at);
+      const date = new Date(parseDbTimestampMs(e.created_at));
       const dateStr = date.toLocaleDateString(undefined, {
         month: "short",
         day: "numeric",

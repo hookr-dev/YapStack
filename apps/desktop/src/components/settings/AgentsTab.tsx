@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Check, ChevronRight, X } from "lucide-react";
 import { useAppStore } from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
@@ -23,6 +23,7 @@ import {
   getAgentAccess,
   getAgentActivity,
   getAgentSnippet,
+  joinNames,
   MORE_CLIENTS,
   OTHER_CLIENT,
   PRIMARY_CLIENTS,
@@ -36,6 +37,8 @@ import {
   type ClientInfo,
   type HandshakeVerdict,
 } from "@/lib/agents";
+import { EVENTS, listenEvent } from "@/lib/events";
+import { useAgentConnections } from "@/hooks/useAgentConnections";
 import { cn } from "@/lib/utils";
 import { SettingDescription, SettingRow, SettingsSection } from "./SettingRow";
 
@@ -46,12 +49,35 @@ export function AgentsTab() {
   const [error, setError] = useState<string | null>(null);
   const [activityError, setActivityError] = useState<string | null>(null);
 
+  const connections = useAgentConnections();
+  const activityLoads = useRef(0);
+
+  // Only the latest load counts, so a slow reply can't bring back older rows.
+  const loadActivity = useCallback(() => {
+    const load = ++activityLoads.current;
+    getAgentActivity().then(
+      (next) => {
+        if (load !== activityLoads.current) return;
+        setActivity(next);
+        setActivityError(null);
+      },
+      (e: Error) => {
+        if (load === activityLoads.current) setActivityError(e.message);
+      },
+    );
+  }, []);
+
+  useEffect(() => {
+    const unlisten = listenEvent(EVENTS.AGENT_REQUESTS, loadActivity);
+    unlisten.then(loadActivity);
+    return () => {
+      unlisten.then((fn) => fn());
+    };
+  }, [loadActivity]);
+
   useEffect(() => {
     const fail = (e: Error) => setError(e.message);
     getAgentAccess().then(setAccess, fail);
-    getAgentActivity().then(setActivity, (e: Error) =>
-      setActivityError(e.message),
-    );
     getAgentSnippet(OTHER_CLIENT.id).then(
       (s) => setMovePath(s.kind === "moveToApplications" ? s.serverPath : null),
       fail,
@@ -68,11 +94,14 @@ export function AgentsTab() {
   }
 
   const appsThisWeek = activity?.clientsThisWeek.length ?? 0;
-  const status = access.enabled
-    ? appsThisWeek === 0
-      ? "On · no app has used it this week"
-      : `On · ${appsThisWeek} ${appsThisWeek === 1 ? "app" : "apps"} used it this week`
-    : "Off";
+  const connected = connections?.connected ?? [];
+  const status = !access.enabled
+    ? "Off"
+    : connected.length > 0
+      ? `On · ${joinNames(connected.map((a) => clientName(a.client)))} connected`
+      : appsThisWeek === 0
+        ? "On · no app has used it this week"
+        : `On · ${appsThisWeek} ${appsThisWeek === 1 ? "app" : "apps"} used it this week`;
 
   return (
     <>
@@ -173,8 +202,10 @@ export function AgentsTab() {
         />
       </SettingsSection>
 
+      {/* Named once its rows are in, so a link here scrolls to its full height. */}
       <SettingsSection
-        id="agent-activity"
+        id={activity || activityError ? "agent-activity" : undefined}
+        className="scroll-mt-4"
         title="Recent activity"
         footer={
           <>
@@ -183,11 +214,11 @@ export function AgentsTab() {
               size="compact"
               variant="quiet"
               className="ml-auto"
+              data-skip-reveal-focus
               disabled={!activity?.recent.length}
               onClick={() =>
-                clearAgentActivity().then(
-                  () => setActivity({ recent: [], clientsThisWeek: [] }),
-                  (e: Error) => setActivityError(e.message),
+                clearAgentActivity().then(loadActivity, (e: Error) =>
+                  setActivityError(e.message),
                 )
               }
             >

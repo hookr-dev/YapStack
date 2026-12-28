@@ -16,9 +16,9 @@ struct DictationHistoryTests {
 
     var outbox: DictationOutbox { DictationOutbox(directory: directory.appending(path: "Dictations")) }
 
-    func record(_ output: String, at seconds: TimeInterval, prompt: String? = nil, rewrote: Bool = false) -> DictationRecord {
+    func record(_ output: String, at seconds: TimeInterval, prompt: String? = nil, rewrote: Bool = false, duration: TimeInterval? = nil) -> DictationRecord {
         DictationRecord(slotID: "3", slotName: "Engineer", raw: "um \(output)", output: output, aiPrompt: prompt,
-                        aiRewrote: rewrote, createdAt: Date(timeIntervalSince1970: seconds))
+                        aiRewrote: rewrote, createdAt: Date(timeIntervalSince1970: seconds), duration: duration)
     }
 
     @Test func theOutboxBecomesHistoryRowsNewestFirst() throws {
@@ -55,12 +55,12 @@ struct DictationHistoryTests {
 
     @Test func aHeldDictationRewrittenLaterUpdatesItsRow() throws {
         let library = try launch()
-        let held = record("Hi.", at: 1_796_392_800, prompt: "Clean it.")
+        let held = record("Hi.", at: 1_796_392_800, prompt: "Clean it.", duration: 2.5)
         try outbox.post(held)
         library.importDictations(from: outbox)
 
         let rewritten = DictationRecord(id: held.id, slotID: "3", slotName: "Engineer", raw: held.raw, output: "Hello.",
-                                        aiPrompt: "Clean it.", aiRewrote: true, createdAt: held.createdAt)
+                                        aiPrompt: "Clean it.", aiRewrote: true, createdAt: held.createdAt, duration: held.duration)
         try outbox.post(rewritten)
         let report = library.importDictations(from: outbox)
 
@@ -68,6 +68,7 @@ struct DictationHistoryTests {
         let rows = try library.dictations()
         #expect(rows.count == 1)
         #expect(rows[0].outputText == "Hello." && rows[0].aiEnabled && rows[0].createdAt == 1_796_392_800)
+        #expect(rows[0].durationSeconds == 2.5)
     }
 
     @Test func deleteRemovesTheRow() throws {

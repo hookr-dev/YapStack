@@ -24,6 +24,8 @@ final class InKeyboardDictation {
     private var converter: StreamingAudioConverter?
     private var envelope = LevelEnvelope()
     private var peak: Float = 0
+    /// How long the captured audio is, once it is sealed.
+    private var duration: TimeInterval = 0
     /// Audio that arrives before the recognizer is ready, fed to it once it is.
     private var backlog: [AVAudioPCMBuffer] = []
     private var transcriberReady = false
@@ -158,9 +160,12 @@ final class InKeyboardDictation {
 
     /// Drains the resampler into the file and seals it.
     private func sealTail() throws {
-        if let converter, let tail = try? converter.flush() {
-            try writer?.append(PCMData.int16Bytes(tail))
-            if transcriberReady { transcriber.feed(tail) }
+        if let converter {
+            if let tail = try? converter.flush() {
+                try writer?.append(PCMData.int16Bytes(tail))
+                if transcriberReady { transcriber.feed(tail) }
+            }
+            duration = converter.secondsOut
         }
         converter = nil
         try writer?.seal()
@@ -196,7 +201,7 @@ final class InKeyboardDictation {
             complete(.failed(.recognition))
             return
         }
-        let outcome = InKeyboardOutcome.finished(text: text, peak: peak)
+        let outcome = InKeyboardOutcome.finished(text: text, peak: peak, duration: duration)
         // Text keeps its audio until the keyboard has placed it, so words it can't place stay
         // saved for the app.
         if outcome == .noSpeech { discardCapture() }
@@ -205,6 +210,12 @@ final class InKeyboardDictation {
 
     func discardCapture() {
         if let id = writer?.audio.id { inbox?.discard(id) }
+    }
+
+    /// Deletes the sealed audio later, without keeping this dictation alive.
+    var captureDiscarder: () -> Void {
+        let inbox = inbox, id = writer?.audio.id
+        return { if let id { inbox?.discard(id) } }
     }
 
     private func complete(_ outcome: InKeyboardOutcome) {

@@ -2,9 +2,10 @@ import Database, { type DbConnection } from "./db-backend";
 import { log } from "./logger";
 import { commands } from "./tauri";
 import type { RecordingFile } from "./types";
+import { thisDeviceType } from "./device-type";
 import { enqueueAudioForDictation } from "./sync";
 import type { ModelRef } from "./ai";
-import type { LibraryResults, LibrarySearch } from "./types";
+import type { CallStats, DuplicateLines, LibraryResults, LibrarySearch, PersonalStats, SessionStats, StatsDay } from "./types";
 
 // --- Types ---
 
@@ -19,7 +20,10 @@ export interface DbSession {
   source: string;
   status: SessionStatus;
   duration_seconds: number | null;
+  /** Every line, deleted and hidden ones too. */
   total_segments: number;
+  /** The lines the transcript shows, counted when the session is read. */
+  shown_segments: number;
   folder_id: string | null;
   is_pinned: number;
   pinned_at: string | null;
@@ -153,7 +157,12 @@ export interface DbSegment {
   original_text: string | null;
   edited_at: string | null;
   deleted_at: string | null;
+  /** 1 when the user hid the line. Ask `isSegmentHidden`, not this. */
   hidden: number;
+  /** Why the app hid the line and in which run, or null (ADR 0016). */
+  auto_hidden_by?: string | null;
+  /** 1 once the user has shown the line, so the app never hides it. */
+  keep_visible?: number | null;
   // Populated when Parakeet + Sortformer diarization tagged this segment.
   // NULL/undefined for Whisper-transcribed segments and for any row written
   // before migration v11.
@@ -385,17 +394,25 @@ export async function deleteSession(id: string): Promise<void> {
   await db.execute("DELETE FROM sessions WHERE id = $1", [id]);
 }
 
+/** `shown_segments` counts what `withoutHiddenByApp` keeps, less empty lines. */
+const SELECT_SESSIONS = `SELECT sessions.*,
+  (SELECT COUNT(*) FROM segments g
+   WHERE g.session_id = sessions.id AND g.deleted_at IS NULL
+     AND trim(g.text, char(9, 10, 13, 32)) <> ''
+     AND (g.hidden = 1 OR g.auto_hidden_by IS NULL OR g.keep_visible IS 1)) AS shown_segments
+  FROM sessions`;
+
 export async function listSessions(): Promise<DbSession[]> {
   const db = await getDb();
   return await db.select<DbSession[]>(
-    "SELECT * FROM sessions ORDER BY created_at DESC",
+    `${SELECT_SESSIONS} ORDER BY created_at DESC`,
   );
 }
 
 export async function getSession(id: string): Promise<DbSession | null> {
   const db = await getDb();
   const rows = await db.select<DbSession[]>(
-    "SELECT * FROM sessions WHERE id = $1",
+    `${SELECT_SESSIONS} WHERE id = $1`,
     [id],
   );
   return rows[0] ?? null;
@@ -406,7 +423,7 @@ export async function getSessionsByIds(ids: string[]): Promise<DbSession[]> {
   const db = await getDb();
   const placeholders = ids.map((_, i) => `$${i + 1}`).join(",");
   return await db.select<DbSession[]>(
-    `SELECT * FROM sessions WHERE id IN (${placeholders})`,
+    `${SELECT_SESSIONS} WHERE id IN (${placeholders})`,
     ids,
   );
 }
@@ -708,14 +725,6 @@ export async function softDeleteSegment(id: string): Promise<void> {
   );
 }
 
-export async function toggleSegmentHidden(id: string): Promise<void> {
-  const db = await getReadyDb();
-  await db.execute(
-    "UPDATE segments SET hidden = CASE WHEN hidden = 0 THEN 1 ELSE 0 END WHERE id = $1",
-    [id],
-  );
-}
-
 export async function softDeleteSegments(ids: string[]): Promise<void> {
   if (ids.length === 0) return;
   const db = await getReadyDb();
@@ -726,17 +735,42 @@ export async function softDeleteSegments(ids: string[]): Promise<void> {
   );
 }
 
+/**
+ * The user's own choice for these segments, and the only writer of `hidden` and
+ * `keep_visible`. The app writes `auto_hidden_by` only, so neither can undo the
+ * other (ADR 0016).
+ */
 export async function setSegmentsHidden(
   ids: string[],
   hidden: boolean,
 ): Promise<void> {
   if (ids.length === 0) return;
   const db = await getReadyDb();
-  const placeholders = ids.map((_, i) => `$${i + 2}`).join(",");
+  const placeholders = ids.map((_, i) => `$${i + 1}`).join(",");
   await db.execute(
-    `UPDATE segments SET hidden = $1 WHERE id IN (${placeholders})`,
-    [hidden ? 1 : 0, ...ids],
+    `UPDATE segments SET ${hidden ? "hidden = 1" : "hidden = 0, keep_visible = 1"}
+     WHERE id IN (${placeholders})`,
+    ids,
   );
+}
+
+// --- Lines the microphone picked up from the speakers (ADR 0016) ---
+
+export async function findDuplicateLines(sessionId: string): Promise<DuplicateLines> {
+  const db = await getReadyDb();
+  return await db.findDuplicateLines(sessionId);
+}
+
+/** Hides these lines, except any that changed since they were found. */
+export async function hideDuplicateLines(sessionId: string, ids: string[]): Promise<number> {
+  const db = await getReadyDb();
+  return await db.hideDuplicateLines(sessionId, ids);
+}
+
+/** Brings back exactly what these runs hid. */
+export async function showDuplicateLines(sessionId: string, runs: string[]): Promise<void> {
+  const db = await getReadyDb();
+  await db.showDuplicateLines(sessionId, runs);
 }
 
 // --- Notes CRUD ---
@@ -813,6 +847,35 @@ export async function searchLibrary(
     snippetChars: 110,
     ...options,
   });
+}
+
+export async function getPersonalStats(): Promise<PersonalStats> {
+  const db = await getReadyDb();
+  return await db.personalStats();
+}
+
+/** Whether a session has stats to open: a finished recording, as opposed to a note
+ *  or one that is still going. */
+export function hasSessionStats(
+  session: Pick<DbSession, "id" | "session_type" | "status">,
+  activeSessionId: string | null,
+): boolean {
+  return (
+    session.id !== activeSessionId &&
+    session.session_type !== "manual" &&
+    session.status === "completed"
+  );
+}
+
+/** The person's own part in a finished recording, or why there is nothing to say. */
+export async function getSessionStats(sessionId: string): Promise<SessionStats> {
+  const db = await getReadyDb();
+  return await db.sessionStats(sessionId);
+}
+
+export async function getCallStats(): Promise<CallStats> {
+  const db = await getReadyDb();
+  return await db.callStats();
 }
 
 export async function searchFolders(
@@ -1201,8 +1264,8 @@ export async function insertDictationHistory(
 ): Promise<void> {
   const db = await getReadyDb();
   await db.execute(
-    `INSERT INTO dictation_history (id, slot_id, slot_name, input_text, output_text, ai_enabled, ai_prompt, output_action, wav_file_path, wav_duration_seconds, session_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+    `INSERT INTO dictation_history (id, slot_id, slot_name, input_text, output_text, ai_enabled, ai_prompt, output_action, wav_file_path, wav_duration_seconds, session_id, recording_device_type)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
     [
       entry.id,
       entry.slot_id,
@@ -1215,6 +1278,7 @@ export async function insertDictationHistory(
       entry.wav_file_path,
       entry.wav_duration_seconds,
       entry.session_id,
+      thisDeviceType,
     ],
   );
   // S3 dictation fold-in: back the dictation's WAV up to the sync relay so it can round-trip
@@ -1234,27 +1298,47 @@ export async function listDictationHistory(
   );
 }
 
-export async function getDictationHistoryEntry(
-  id: string,
-): Promise<DbDictationHistory | null> {
+/** Dictations from the end of `day` back: all of that day's, and at least 200
+ *  where there are as many. */
+export async function listDictationHistoryFromDay(
+  day: Pick<StatsDay, "startUtc" | "endUtc">,
+): Promise<DbDictationHistory[]> {
   const db = await getDb();
-  const rows = await db.select<DbDictationHistory[]>(
-    "SELECT * FROM dictation_history WHERE id = $1",
+  return await db.select<DbDictationHistory[]>(
+    `SELECT * FROM dictation_history
+     WHERE created_at < $1 AND created_at >= MIN($2, COALESCE(
+       (SELECT created_at FROM dictation_history WHERE created_at < $1
+        ORDER BY created_at DESC LIMIT 1 OFFSET 199), ''))
+     ORDER BY created_at DESC`,
+    [day.endUtc, day.startUtc],
+  );
+}
+
+/** One dictation, or all of them however many the app has loaded, each with the
+ *  audio file to delete along with it. `path` is null without audio, and for a
+ *  file that a session, or a dictation not listed here, still uses. */
+export async function listDictationAudio(
+  id: string | null,
+): Promise<{ id: string; path: string | null }[]> {
+  const db = await getReadyDb();
+  return await db.select(
+    `SELECT id, CASE
+       WHEN wav_file_path IN (SELECT file_path FROM session_audio_parts)
+         OR wav_file_path IN (SELECT wav_file_path FROM sessions WHERE wav_file_path IS NOT NULL)
+         OR ($1 IS NOT NULL AND wav_file_path IN
+           (SELECT wav_file_path FROM dictation_history WHERE id <> $1 AND wav_file_path IS NOT NULL))
+       THEN NULL ELSE NULLIF(wav_file_path, '') END AS path
+     FROM dictation_history WHERE $1 IS NULL OR id = $1`,
     [id],
   );
-  return rows[0] ?? null;
 }
 
-export async function deleteDictationHistoryEntry(
-  id: string,
-): Promise<void> {
+export async function deleteDictations(ids: string[]): Promise<void> {
   const db = await getReadyDb();
-  await db.execute("DELETE FROM dictation_history WHERE id = $1", [id]);
-}
-
-export async function clearDictationHistory(): Promise<void> {
-  const db = await getReadyDb();
-  await db.execute("DELETE FROM dictation_history");
+  await db.execute(
+    "DELETE FROM dictation_history WHERE id IN (SELECT value FROM json_each($1))",
+    [JSON.stringify(ids)],
+  );
 }
 
 export async function updateDictationHistorySessionId(

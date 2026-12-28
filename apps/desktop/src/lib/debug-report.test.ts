@@ -46,6 +46,7 @@ const LIVE_SESSION: DebugReportInput = {
     mic_active: true,
     system_audio_active: true,
     error_message: null,
+    mic_device_name: null,
   },
   selectedEngine: "Parakeet",
   diarizationEnabled: true,
@@ -79,6 +80,7 @@ const LIVE_SESSION: DebugReportInput = {
     live_drain_backlog_chunks: 2,
     live_drain_backlog_seconds: 3.5,
     source_kind: "session",
+    speech_outcome: null,
   },
 };
 
@@ -93,6 +95,7 @@ const FAILED: DebugReportInput = {
     mic_active: false,
     system_audio_active: false,
     error_message: "device disconnected",
+    mic_device_name: null,
   },
   selectedEngine: "Parakeet",
   diarizationEnabled: false,

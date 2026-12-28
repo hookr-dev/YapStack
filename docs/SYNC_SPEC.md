@@ -269,10 +269,20 @@ columns). At cutover and at every drain start they are applied through the
 left at an old arity by a bare ALTER. The front end's `addColumnIfMissing` refuses to
 bare-ALTER a CRR-tracked table and defers to this path.
 
-### 4.4 Attribution column
+**Columns with one kind of writer.** `segments.hidden` and `segments.keep_visible` hold the
+user's choice and `segments.auto_hidden_by` the app's (ADR 0016), so last-writer-wins never
+sets an automatic repair against the user. A peer that lacks the last two quarantines their
+changes and shows the line until it updates; its own `hidden = 1` counts everywhere
+(`tests/auto_hidden.rs`).
+
+### 4.4 Attribution columns
 
 `sessions.recording_device_id` (synced, nullable) = the recorder's device fingerprint.
 It drives the remote-live view (§8) and the ownership-gated boot sweep in `db.rs`.
+
+`dictation_history.recording_device_type` (synced, nullable) = the kind of device that made
+the dictation (ADR 0017). It is written once and grants nothing. A peer that
+lacks it quarantines its changes and keeps the rows (`tests/recording_device_type.rs`).
 
 ### 4.5 Settings
 
@@ -1158,22 +1168,31 @@ in again resumes sync only where it was on.
 
 ### 10.3 One status derivation
 
-`deriveSyncHealth({ conn, status, signedIn, syncEnabled, syncingSince? })` is how sync is
+`deriveSyncHealth({ conn, status, signedIn, syncEnabled })` is how sync is
 doing on this device, in precedence order:
 
 `off` → `unreachable` (probe failure or drain `unreachable`) → `auth-expired` →
 `update-needed` (`update-required` notice) → `error` (phase error or any `lastError`) →
-`syncing` (motion only past 3 entries or 2 s; a push held by `waiting-for-devices` or
-`relay-needs-update` reads as `pending`) → `catching-up` (phase or `pullBehind > 0`) →
-`pending` → `quarantined` ("Synced, N changes unreadable") → `starting` (nothing left to
-do but no successful cycle yet) → `caught-up`.
+`syncing` (a push held by `waiting-for-devices` or `relay-needs-update` reads as
+`pending`) → `catching-up` (phase or `pullBehind > 0`) → `backing-up` (recordings
+uploading beyond the first-time library backfill, `audioUploadOutstanding -
+audioBackfillOutstanding > 0`: "Backing up recordings") → `pending` → `quarantined`
+("Synced, N changes unreadable") → `starting` (nothing left to do but no successful cycle
+yet) → `caught-up`.
 
 `deriveSyncDisplay` puts `removed` and the approval states first (`off` signed out →
 `removed` → `waiting-approval` → `approval-needed` → `off` not enabled) and is what the
 sidebar glyph renders; the page uses `deriveSyncHealth` so a request to join doesn't hide a
 problem.
 
-The glyph polls every 5 s (2 s while syncing or catching up) once the user has ever signed
+The sync icon turns (one turn every 2 s, linear) while sync is sending or receiving:
+`syncing`, `catching-up` and `backing-up`; the first-time library backfill shows only in
+the Audio backup row. It never turns for a held push, a problem or any idle state, and
+Reduce Motion keeps it still; the status text says the same. The drain publishes
+`syncing` before each push batch goes up, so a push in flight shows while it runs, not only
+once it has landed.
+
+The glyph polls every 5 s (2 s while syncing, catching up or backing up recordings) once the user has ever signed
 in or enabled sync, and raises a persistent "A new device is requesting access" toast per
 pending peer count change.
 
@@ -1187,8 +1206,9 @@ onboarding completes.
 ## 11. Versioning and evolution
 
 - **Additive-only schema changes between releases** (decision report §6.2). A new
-  synced column must be added in `yapstack-schema` migrations (wrapped through `crsql_alter` on a
-  CRR DB by `run_migrations`) **and** registered in `OUT_OF_BAND_ALTERS`. A new synced
+  synced column is one `ALTER TABLE` migration in `yapstack-schema`, which `run_migrations` wraps
+  through `crsql_alter` on a CRR DB. `OUT_OF_BAND_ALTERS` is only for the columns the front end
+  used to add at runtime (§4.3); nothing new goes in it. A new synced
   table is a `CreateSyncTable` migration (§4.3) and ships gated (§4.1, §9.3); it never
   bumps `SYNC_SCHEMA_VERSION`.
 - `SYNC_SCHEMA_VERSION` (1) and `CRSQLITE_ENGINE_VERSION` (16003) are bound into every

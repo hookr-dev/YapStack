@@ -60,14 +60,18 @@ pub fn header_level(headers: &HeaderMap, name: &str) -> Result<i32, AppError> {
 /// transaction takes on sync state.
 ///
 /// # Errors
-/// A DB error.
+/// [`AppError::Unauthorized`] when the token names an account the relay doesn't have (its
+/// database was emptied after the token was issued): there is no floor row to create for it.
+/// A DB error otherwise.
 pub async fn lock_floor(
     tx: &mut Transaction<'_, Postgres>,
     tenant: Uuid,
     lock: FloorLock,
 ) -> Result<SyncCapabilityLevels, AppError> {
     sqlx::query(
-        "INSERT INTO tenant_sync_capability (workspace_id) VALUES ($1) ON CONFLICT DO NOTHING",
+        "INSERT INTO tenant_sync_capability (workspace_id) \
+         SELECT id FROM workspaces WHERE id = $1 \
+         ON CONFLICT DO NOTHING",
     )
     .bind(tenant)
     .execute(&mut **tx)
@@ -84,8 +88,9 @@ pub async fn lock_floor(
     };
     let (required, requested): (i32, i32) = sqlx::query_as(sql)
         .bind(tenant)
-        .fetch_one(&mut **tx)
-        .await?;
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or(AppError::Unauthorized)?;
     Ok(SyncCapabilityLevels {
         required_sync_capability: required,
         requested_sync_capability: requested,
@@ -132,6 +137,7 @@ pub async fn record_caller_level(
 ///
 /// # Errors
 /// [`AppError::Forbidden`] when the caller isn't an active device;
+/// [`AppError::Unauthorized`] when the token names an account the relay doesn't have;
 /// [`AppError::UpdateRequired`] below the floor; a DB error otherwise.
 pub async fn begin_gated_read<'a>(
     pool: &'a sqlx::PgPool,

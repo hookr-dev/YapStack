@@ -38,6 +38,11 @@ public final class AISettings {
         self.client = client
         self.rewriter = rewriter ?? TextRewriter(keys: keys, client: client)
         self.onDeviceReason = onDeviceReason
+        let upgraded = DictationSlot.replacingRetiredPrompts(slots)
+        if upgraded != slots {
+            slots = upgraded
+            saveSlots()
+        }
     }
 
     /// The file's value and the file to save to. An unreadable file gives the defaults and no

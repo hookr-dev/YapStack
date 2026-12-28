@@ -17,7 +17,7 @@ The type names below are the source of truth for the exact states. This doc reco
   - The status listener drops events from dictation and from any session that is not `activeSessionId`.
   - Segment writes are serialized before finalize. Rust inserts the audio-part row before it emits `session-part-ready`.
   - Resume refuses a row that is not `completed`, or one that another device still records (`isRecordingStale`).
-  - At boot, Rust sweeps orphaned rows this device owns and reconciles audio parts before the webview loads.
+  - At boot, Rust reconciles audio parts and then sweeps orphaned rows this device owns, before the webview loads.
 - **Tests.** Vitest under `apps/desktop/src/`: `stores/*Session*.test.ts`, `lib/session-*.test.ts`, `components/{Session,Recording}*.test.tsx`. Rust: the `tests` modules in `src-tauri/src/commands/live_transcription*` and `transcription_scheduler.rs`. Gap: no test drives the `RuntimeSlot` transitions themselves.
 
 ADR 0007 names `session_jobs` and `recording_runs`. Neither exists in code yet.
@@ -33,11 +33,12 @@ ADR 0007 names `session_jobs` and `recording_runs`. Neither exists in code yet.
 ## Dictation
 
 - **Owner.** Split. The renderer owns the run: `hooks/useDictation.ts`, started by the `yapstack:dictation-start|stop|cancel|idle` window events from `hooks/useGlobalShortcuts.ts`. Rust owns the `dictation` slot in `LiveTranscriptionSlots` and the dictation mic window (`DictationOwnsMic`, `MicOwnershipGuard` in `commands/transcription.rs`).
-- **States.** Renderer ref `DictationState`: `idle → recording → transcribing → processing → done`, or `cancelling`. Rust slot uses the same `RuntimeSlot` as sessions. The overlay shows `BubbleState`.
+- **States.** Renderer: each run has its own `RunState`, `recording → transcribing → processing → delivering → done`, or `cancelling`. No current run means idle. Rust slot uses the same `RuntimeSlot` as sessions. The overlay shows `BubbleState`.
 - **Boundary.** Commands `start_live_transcription` with `source_kind: dictation`, `stop_live_transcription("dictation")`, `apply_volume_duck`, `restore_volume`, `clipboard_paste`, `show_overlay_panel`, `hide_overlay_panel`. `dictation:state` goes from the renderer to the overlay window only.
 - **Rules.**
   - Each run has a fresh id. Listeners filter on `source_kind` and that id.
-  - If the run left `recording` before the start resolved, the renderer stops the orphaned Rust run.
+  - A stop that comes before the start resolved waits up to 5 s for it, then stops as usual or fails. A run that was cancelled or timed out by then is stopped once its start resolves, and a late failure is only logged. The next run's start is sent after that, because the stop command names no run.
+  - `delivering` begins just before the output action and can't be cancelled. The history entry owns the audio from there; Escape only hides the pill.
   - Volume duck and restore are ordered. A restore never runs before its duck.
   - Dictation segments never enter the session tables (`dictationSessionId`).
   - A session start clears a stale dictation mic flag only when the dictation slot is `Idle`.
@@ -95,3 +96,6 @@ The renderer listens for `transcription-engine-dropped`, but nothing in Rust emi
 | `models/<variant>` and the CoreML compile cache | Rust | Rust | Until the model is deleted |
 | Logs and `yapstack-panic.log` | Rust (renderer forwards through `log`) | Renderer `LogsPanel` | Rolling daily |
 | Rewind buffer | Rust | Rust | Memory only |
+| `agents.json` | Rust | `yapstack-mcp`, Rust | Permanent |
+| `agents-activity.jsonl` | `yapstack-mcp` appends; Rust trims and clears | Rust | About 30 days or 2,000 lines; rewritten at launch, then only when a day or 200 lines over |
+| `agents-connected/*.lock` | `yapstack-mcp` | Rust, which also deletes ended ones | While the AI app is connected |

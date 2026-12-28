@@ -8,11 +8,21 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags};
 
+mod device_type;
 mod migrations;
 pub mod paths;
 pub mod search_index;
 
+pub use device_type::DeviceType;
 pub use migrations::{migrations, Migration, MigrationKind, SchemaObject};
+
+/// SQL that is true for a `segments` row the user should see: not deleted, not hidden
+/// by them, and not hidden by the app unless they chose to show it (ADR 0016). Search,
+/// AI context and exports all leave out the rest. v37's triggers spell the same out, and
+/// the app's TypeScript has `isVisibleSegment`; `vectors/visible_segments.json` is the
+/// contract all three are tested against.
+pub const VISIBLE_SEGMENT: &str = "(deleted_at IS NULL AND hidden = 0 \
+     AND (auto_hidden_by IS NULL OR keep_visible IS 1))";
 
 /// How long a contended connection waits before giving up with `SQLITE_BUSY`.
 /// Matches the sync runtime's generous timeout so a brief writer/reader overlap
@@ -129,6 +139,47 @@ mod tests {
                 )
                 .unwrap_or_else(|e| panic!("{table} missing: {e}"));
             assert!(sql.contains("USING fts5"), "{table} is not FTS5: {sql}");
+        }
+    }
+
+    /// The query and the search index, which v37's triggers fill, for every state of a line.
+    #[test]
+    fn visible_segments_match_the_shared_vectors() {
+        let cases: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../vectors/visible_segments.json")).unwrap();
+        let (_dir, path) = migrated_db();
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "INSERT INTO sessions (id, title, source, status) \
+             VALUES ('s', '', 'Mixed', 'completed')",
+        )
+        .unwrap();
+        let mut expected = Vec::new();
+        for (i, case) in cases.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO segments (id, session_id, source, text, audio_offset_seconds, \
+                     chunk_duration_seconds, deleted_at, hidden, auto_hidden_by, keep_visible) \
+                 SELECT printf('%02d', ?1), 's', 'Mic', 'budget', ?1, 1, ?2 ->> 'deleted_at', \
+                     ?2 ->> 'hidden', ?2 ->> 'auto_hidden_by', ?2 ->> 'keep_visible'",
+                rusqlite::params![i as i64, case.to_string()],
+            )
+            .unwrap();
+            if case["visible"] == true {
+                expected.push(format!("{i:02}"));
+            }
+        }
+        for sql in [
+            format!("SELECT id FROM segments WHERE {VISIBLE_SEGMENT} ORDER BY id"),
+            "SELECT segment_id FROM segments_fts ORDER BY 1".to_string(),
+        ] {
+            let found: Vec<String> = conn
+                .prepare(&sql)
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(found, expected, "{sql}");
         }
     }
 

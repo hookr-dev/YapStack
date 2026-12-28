@@ -12,6 +12,7 @@ import { getBinding } from "@/lib/shortcuts";
 import { ArrowLeft, Search, PanelLeftClose, PanelLeftOpen, Plus, PenLine, Minus, Square, X, Loader2 } from "lucide-react";
 import { SearchCommand } from "@/components/SearchCommand";
 import { BackfillDropdown } from "@/components/BackfillDropdown";
+import { AgentIndicator } from "@/components/AgentIndicator";
 import { StatusItem } from "@/components/StatusItem";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
@@ -138,6 +139,7 @@ export function TitleBar() {
         <div className="flex-1" data-tauri-drag-region />
 
         <div className="flex items-center gap-1">
+            <AgentIndicator />
             <StatusItem />
 
             {/* Search button */}

@@ -29,6 +29,11 @@ pub(super) const SPEECH_THRESHOLD: f32 = 0.5;
 /// hysteresis and prevent flapping between states on short dips.
 pub(super) const SILENCE_THRESHOLD: f32 = 0.35;
 
+/// A frame at or above this may be speech, so the audio is kept. Lower than
+/// `SPEECH_THRESHOLD` because quiet and whispered sentences can stay under
+/// that one, and deleted audio can't be brought back.
+const POSSIBLE_SPEECH_THRESHOLD: f32 = 0.1;
+
 /// Target sample rate for Silero VAD. The model only supports 8 kHz and
 /// 16 kHz; we use 16 kHz for better accuracy.
 const TARGET_SAMPLE_RATE_HZ: u32 = 16_000;
@@ -38,6 +43,8 @@ const TARGET_SAMPLE_RATE_HZ: u32 = 16_000;
 /// callers must hold a mutable reference across a single call).
 pub(super) struct SileroVad {
     session: Session,
+    missed_audio: bool,
+    heard_possible_speech: bool,
 }
 
 impl SileroVad {
@@ -46,7 +53,33 @@ impl SileroVad {
     pub(super) fn new() -> Result<Self, silero::Error> {
         let options = SessionOptions::default();
         let session = Session::bundled_with_options(options)?;
-        Ok(Self { session })
+        Ok(Self {
+            session,
+            missed_audio: false,
+            heard_possible_speech: false,
+        })
+    }
+
+    /// Whether some audio was never checked for speech.
+    pub(super) fn missed_audio(&self) -> bool {
+        self.missed_audio
+    }
+
+    /// Whether any frame `score_stream` scored may have been speech. Only for
+    /// deciding whether audio may be deleted, not for what is transcribed.
+    pub(super) fn heard_possible_speech(&self) -> bool {
+        self.heard_possible_speech
+    }
+
+    fn note_scores(&mut self, probs: &[f32]) {
+        self.heard_possible_speech |= probs.iter().any(|&p| p >= POSSIBLE_SPEECH_THRESHOLD);
+    }
+
+    /// Records that `audio_secs` of audio couldn't be checked. A read shorter
+    /// than a frame resamples to nothing, which is an error to the resampler
+    /// but loses no speech.
+    pub(super) fn note_unchecked(&mut self, audio_secs: f32) {
+        self.missed_audio |= audio_secs >= FRAME_DURATION_SECS;
     }
 
     /// Feed new audio samples (at `source_sample_rate`) into `stream`'s
@@ -74,6 +107,7 @@ impl SileroVad {
             Ok(r) => r,
             Err(e) => {
                 warn!("silero resample failed: {e}");
+                self.note_unchecked(samples.len() as f32 / source_sample_rate as f32);
                 return Vec::new();
             }
         };
@@ -88,8 +122,11 @@ impl SileroVad {
             // Don't crash the live loop on a transient inference error —
             // the next poll tick will retry with fresh audio.
             warn!("silero inference failed: {e}");
+            // Always loses a frame, even on a short read that completed one.
+            self.missed_audio = true;
             return Vec::new();
         }
+        self.note_scores(&probs);
         probs
     }
 
@@ -246,6 +283,38 @@ mod tests {
     use super::*;
 
     const FRAME_MS: f32 = FRAME_DURATION_SECS * 1000.0;
+
+    #[test]
+    fn a_failed_score_is_remembered() {
+        let mut vad = SileroVad::new().unwrap();
+        let mut stream = StreamState::new(SampleRate::Rate16k);
+        vad.score_stream(&mut stream, &[0.0; 4800], 48_000);
+        vad.score_stream(&mut stream, &[0.0; 16], 48_000);
+        assert!(!vad.missed_audio());
+        vad.note_unchecked(0.1);
+        vad.score_stream(&mut stream, &[0.0; 4800], 48_000);
+        assert!(vad.missed_audio());
+    }
+
+    #[test]
+    fn a_frame_at_the_cutoff_is_possible_speech() {
+        for (prob, possible) in [(0.099, false), (0.1, true), (0.3, true)] {
+            let mut vad = SileroVad::new().unwrap();
+            vad.note_scores(&[0.0, prob, 0.0]);
+            assert_eq!(vad.heard_possible_speech(), possible, "{prob}");
+        }
+    }
+
+    #[test]
+    fn speech_heard_once_is_remembered() {
+        let mut vad = SileroVad::new().unwrap();
+        let mut stream = StreamState::new(SampleRate::Rate16k);
+        vad.score_stream(&mut stream, &[0.0; 4800], 48_000);
+        assert!(!vad.heard_possible_speech());
+        vad.note_scores(&[0.1, SPEECH_THRESHOLD, 0.1]);
+        vad.score_stream(&mut stream, &[0.0; 4800], 48_000);
+        assert!(vad.heard_possible_speech());
+    }
 
     /// 12 s of steady speech with one quiet frame at ~9.2 s: the lowest
     /// frame in the 2 s before a 10 s cap is the dip.

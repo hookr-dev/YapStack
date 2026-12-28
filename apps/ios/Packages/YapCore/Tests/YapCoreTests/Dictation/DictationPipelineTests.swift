@@ -278,7 +278,7 @@ struct HeldRewriteTests {
         RewriteInput(
             raw: "um hi", polished: "Hi.",
             slot: DictationPipelineTests.slot(.standard, model: model, prompt: prompt), config: config,
-            startedInPrivateField: startedPrivate
+            startedInPrivateField: startedPrivate, duration: nil
         )
     }
 

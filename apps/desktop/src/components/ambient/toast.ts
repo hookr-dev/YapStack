@@ -76,15 +76,18 @@ export interface IssueToast {
   detail: string | null;
 }
 
+/** Said by the notch and the pill. */
+export const FAILED_AUDIO_KEPT = "Dictation failed, audio kept";
+
 const ISSUE_TITLES = {
   "no-input": "No sound from the mic",
   "no-speech": "Didn't catch that",
   error: "Dictation failed",
 } as const;
 
-export function issueToast({ issue, retry, reason }: DictationIssueFlash): IssueToast {
+export function issueToast({ issue, retry, reason, audioKept }: DictationIssueFlash): IssueToast {
   return {
-    title: ISSUE_TITLES[issue],
+    title: audioKept ? FAILED_AUDIO_KEPT : ISSUE_TITLES[issue],
     // One wing holds one detail: an AI failure's reason outranks the hint.
     detail: reason ?? (retry ? `${retry.hold ? "hold" : "press"} ${retry.keys} to try again` : null),
   };

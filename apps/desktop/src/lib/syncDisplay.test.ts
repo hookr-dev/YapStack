@@ -2,7 +2,6 @@ import { describe, it, expect } from "vitest";
 import {
   deriveSyncDisplay,
   deriveSyncHealth,
-  SMALL_N,
   type SyncDisplayInput,
 } from "./syncDisplay";
 import type { RelayConnState, SyncStatus } from "./sync";
@@ -255,39 +254,82 @@ describe("deriveSyncDisplay — error", () => {
   });
 });
 
-describe("deriveSyncDisplay — syncing + motion gate", () => {
-  it("syncing with a small backlog does not animate", () => {
+describe("deriveSyncDisplay — syncing motion", () => {
+  it("animates any push, however small", () => {
     const d = derive({
-      status: status({ phase: "syncing", pendingEntries: SMALL_N, pendingBytes: 0 }),
+      status: status({ phase: "syncing", pendingEntries: 1, pendingBytes: 0 }),
     });
     expect(d.state).toBe("syncing");
     expect(d.tone).toBe("active");
     expect(d.icon).toBe("refresh");
-    expect(d.motion).toBe(false);
-    expect(d.label).toBe("Syncing — 3 items remaining");
+    expect(d.motion).toBe(true);
+    expect(d.label).toBe("Syncing — 1 item remaining");
   });
 
-  it("animates once the backlog exceeds SMALL_N", () => {
-    const d = derive({
-      status: status({ phase: "syncing", pendingEntries: SMALL_N + 1 }),
-    });
+  it("animates a large push", () => {
+    const d = derive({ status: status({ phase: "syncing", pendingEntries: 40 }) });
     expect(d.motion).toBe(true);
   });
 
-  it("animates for a small backlog once it has been syncing continuously > 2s", () => {
+  it("stays still when nothing is moving: starting, queued, up to date", () => {
+    const still = [
+      status({ phase: "connected", lastSuccess: null }),
+      status({ phase: "connected", pendingEntries: 2 }),
+      status({ phase: "connected" }),
+    ].map((s) => derive({ status: s }));
+    expect(still.map((d) => d.state)).toEqual(["starting", "pending", "caught-up"]);
+    expect(still.every((d) => !d.motion)).toBe(true);
+  });
+});
+
+describe("deriveSyncDisplay — recordings uploading", () => {
+  it("turns while new recordings upload", () => {
     const d = derive({
-      status: status({ phase: "syncing", pendingEntries: 1 }),
-      syncingSince: NOW.getTime() - 3000,
+      status: status({ audioUploadOutstanding: 2, audioBackfillOutstanding: 0 }),
     });
-    expect(d.motion).toBe(true);
+    expect(d).toMatchObject({
+      state: "backing-up",
+      label: "Backing up recordings",
+      tone: "active",
+      icon: "refresh",
+      motion: true,
+    });
   });
 
-  it("does not animate for a small backlog just-started (< 2s)", () => {
-    const d = derive({
-      status: status({ phase: "syncing", pendingEntries: 1 }),
-      syncingSince: NOW.getTime() - 500,
+  it("counts only uploads beyond the first-time library backfill", () => {
+    const backfillOnly = derive({
+      status: status({ audioUploadOutstanding: 42, audioBackfillOutstanding: 42 }),
     });
-    expect(d.motion).toBe(false);
+    expect(backfillOnly.state).toBe("caught-up");
+    expect(backfillOnly.motion).toBe(false);
+    const both = derive({
+      status: status({ audioUploadOutstanding: 43, audioBackfillOutstanding: 42 }),
+    });
+    expect(both.state).toBe("backing-up");
+  });
+
+  it("ranks below problems, pushing and catching up, above queued changes", () => {
+    const uploading = { audioUploadOutstanding: 1 };
+    const states = [
+      status({ ...uploading, phase: "error", lastError: "boom" }),
+      status({ ...uploading, phase: "auth_expired" }),
+      status({ ...uploading, phase: "unreachable" }),
+      status({ ...uploading, phase: "syncing", pendingEntries: 3 }),
+      status({ ...uploading, phase: "catching_up", pullBehind: 5 }),
+      status({ ...uploading, pendingEntries: 2 }),
+      status({ ...uploading, lastSuccess: null }),
+      status({ ...uploading, cryptoQuarantined: 1 }),
+    ].map((s) => derive({ status: s }).state);
+    expect(states).toEqual([
+      "error",
+      "auth-expired",
+      "unreachable",
+      "syncing",
+      "catching-up",
+      "backing-up",
+      "backing-up",
+      "backing-up",
+    ]);
   });
 });
 

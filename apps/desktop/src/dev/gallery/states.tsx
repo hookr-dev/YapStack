@@ -9,12 +9,17 @@ import { EVENTS, emitEvent, type BubbleState, type DictationStateEvent } from "@
 import type { useAppStore } from "@/stores/appStore";
 import { seededLibrary, type Library } from "./library";
 import { EmitOnMount } from "./EmitOnMount";
-import { SYNC_STATES } from "./sync-states";
+import { AGENT_STATES } from "./agent-states";
+import { COPIED_LINE_STATES } from "./copied-line-states";
+import { STATS_STATES } from "./stats-states";
+import { SESSION_STATS_STATES } from "./session-stats-states";
+import { SIDEBAR_SYNC_STATES, SYNC_STATES } from "./sync-states";
 
 type AppState = ReturnType<typeof useAppStore.getState>;
 
 /** One named UI state. A frame renders it in isolation: `store` is merged into
- *  the app store and `library` backs the database before `render` mounts. */
+ *  the app store, `library` backs the database and `commands` answers other
+ *  commands by name before `render` mounts. */
 export interface GalleryState {
   id: string;
   label: string;
@@ -22,6 +27,7 @@ export interface GalleryState {
   height: number;
   store?: () => Partial<AppState>;
   library?: (now: number) => Library;
+  commands?: () => Record<string, unknown>;
   render: () => ReactNode;
 }
 
@@ -30,7 +36,7 @@ export interface GalleryGroup {
   states: GalleryState[];
 }
 
-const capturing = { state: "Capturing", mic_active: true, system_audio_active: true, error_message: null } as const;
+const capturing = { state: "Capturing", mic_active: true, system_audio_active: true, error_message: null, mic_device_name: null } as const;
 const engineReady: () => Partial<AppState> = () => ({ enginePhase: "ready", captureStatus: capturing });
 
 // Keyed by BubbleState so a new bubble state fails typecheck until it is added here.
@@ -82,6 +88,7 @@ const persistent = { duration: Infinity } as const;
 
 export const GALLERY: GalleryGroup[] = [
   { title: "Sync settings", states: SYNC_STATES },
+  { title: "Sidebar sync status", states: SIDEBAR_SYNC_STATES },
   {
     title: "Dictation pill",
     states: [
@@ -150,6 +157,7 @@ export const GALLERY: GalleryGroup[] = [
       render: () => <TitleBar />,
     })),
   },
+  { title: "Connected AI apps", states: AGENT_STATES },
   {
     title: "Session list",
     states: ([
@@ -193,6 +201,9 @@ export const GALLERY: GalleryGroup[] = [
       },
     ] satisfies Omit<GalleryState, "width" | "height">[]).map((s) => ({ ...s, width: 380, height: 460 })),
   },
+  { title: "Copied lines", states: COPIED_LINE_STATES },
+  { title: "Stats", states: STATS_STATES },
+  { title: "Session stats", states: SESSION_STATS_STATES },
   {
     title: "Toasts",
     states: ([

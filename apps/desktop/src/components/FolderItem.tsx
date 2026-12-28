@@ -123,7 +123,7 @@ export const FolderItem = memo(function FolderItem({ folder, childNodes, depth }
               <CollapsibleTrigger asChild>
                 <button
                   className={cn(
-                    "flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs transition-colors",
+                    "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs transition-colors",
                     isActive
                       ? "bg-accent text-accent-foreground"
                       : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",

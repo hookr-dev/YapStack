@@ -25,6 +25,7 @@ vi.mock("sonner", () => ({
   toast: { info: vi.fn(), error: vi.fn(), warning: vi.fn(), success: vi.fn() },
 }));
 
+import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { useAppStore } from "@/stores/appStore";
 import { commands } from "@/lib/tauri";
 import { invoke } from "@tauri-apps/api/core";
@@ -62,6 +63,7 @@ function makeSession(over: Partial<DbSession> = {}): DbSession {
     status: "recording",
     duration_seconds: null,
     total_segments: 0,
+    shown_segments: 0,
     folder_id: null,
     is_pinned: 0,
     pinned_at: null,
@@ -1120,5 +1122,71 @@ describe("NoteDetailView audio row — fetch-state presentation", () => {
     );
     await screen.findByText("Waiting to fetch…");
     expect(container.querySelector(".animate-command-loading")).not.toBeNull();
+  });
+});
+
+describe("lines the app hid, where nothing above the transcript mentions them", () => {
+  const hidden = (createdAt: string) => ({
+    ...makeSegment("copy", "a copied line", createdAt),
+    auto_hidden_by: "duplicate:1",
+  });
+
+  it.each([
+    ["live on another device", () => openRemote({}, [hidden(dbTs(-3))])],
+    [
+      "interrupted",
+      () => openRemote({ created_at: dbTs(-9000) }, [hidden(dbTs(-9000))]),
+    ],
+    [
+      "recording here again",
+      () => {
+        openRemote({ recording_device_id: "ME" });
+        useAppStore.setState({
+          activeSessionId: "s-remote",
+          sessions: [makeSession({ recording_device_id: "ME" })],
+          activeSessionSegments: [hidden(dbTs(-3))],
+        });
+      },
+    ],
+  ])("shows them dimmed: %s", async (_name, open) => {
+    open();
+    render(
+      <TooltipProvider>
+        <NoteDetailView />
+      </TooltipProvider>,
+    );
+    expect(await screen.findByText("a copied line")).toBeInTheDocument();
+    expect(screen.getByLabelText("Hidden from AI and exports")).toBeInTheDocument();
+    act(() => useAppStore.setState({ activeSessionId: null, sessions: [] }));
+  });
+});
+
+describe("Esc in a session with its stats open", () => {
+  const Shortcuts = () => (useKeyboardShortcuts(), null);
+  const popover = () => screen.queryByRole("dialog", { name: "Session stats" });
+  const view = () => useAppStore.getState().currentView;
+
+  it("closes them and returns to their button, then goes back", async () => {
+    openRemote({ status: "completed", duration_seconds: 900 }, [makeSegment("a", "hello")]);
+    useAppStore.setState({ currentView: "note-detail" });
+    render(
+      <TooltipProvider>
+        <NoteDetailView />
+        <Shortcuts />
+      </TooltipProvider>,
+    );
+    // The notes take the focus when a session opens.
+    await waitFor(() => expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"));
+    const button = screen.getByRole("button", { name: /^Session stats/ });
+    // By keyboard: without layout, a click anywhere also lands on the divider.
+    act(() => button.focus());
+    await userEvent.keyboard("{Enter}");
+    expect(popover()).toBeTruthy();
+    await userEvent.keyboard("{Escape}");
+    expect(popover()).toBeNull();
+    expect(view()).toBe("note-detail");
+    await waitFor(() => expect(document.activeElement).toBe(button));
+    await userEvent.keyboard("{Escape}");
+    expect(view()).toBe("note-list");
   });
 });

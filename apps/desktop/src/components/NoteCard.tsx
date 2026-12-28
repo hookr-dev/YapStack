@@ -136,7 +136,7 @@ export const NoteCard = memo(function NoteCard({ session }: { session: DbSession
         title: session.title,
         sessionType: session.session_type,
         isPinned: session.is_pinned === 1,
-        totalSegments: session.total_segments,
+        totalSegments: session.shown_segments,
         createdAt: session.created_at,
       },
     });
@@ -182,8 +182,8 @@ export const NoteCard = memo(function NoteCard({ session }: { session: DbSession
             </div>
             <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
               <span>{formatRelativeTime(session.created_at)}</span>
-              {session.total_segments > 0 && (
-                <span>&middot; {session.total_segments} segments</span>
+              {session.shown_segments > 0 && (
+                <span>&middot; {session.shown_segments} segments</span>
               )}
             </div>
           </div>

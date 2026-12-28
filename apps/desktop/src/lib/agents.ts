@@ -3,9 +3,11 @@ import {
   type AgentAccess,
   type AgentActivity,
   type AgentClient,
+  type AgentConnections,
   type AgentRequest,
   type AgentSnippet,
   type AgentView,
+  type ConnectedAgent,
   type HandshakeVerdict,
 } from "./tauri";
 import { unwrapCommand } from "./command-error";
@@ -16,9 +18,11 @@ export type {
   AgentAccess,
   AgentActivity,
   AgentClient,
+  AgentConnections,
   AgentRequest,
   AgentSnippet,
   AgentView,
+  ConnectedAgent,
   HandshakeVerdict,
 };
 
@@ -101,6 +105,61 @@ const TOOL_ACTIONS: Record<string, string> = {
   list_dictations: "listed dictations",
 };
 
+const TOOL_LABELS: Record<string, string> = {
+  yapstack_status: "Checking the library",
+  list_sessions: "Listing sessions",
+  search_library: "Searching",
+  get_transcript: "Reading a transcript",
+  get_notes: "Reading notes",
+  list_dictations: "Listing dictations",
+};
+
+const RESOURCE_LABELS: Record<string, string> = {
+  today: "Reading a day",
+  day: "Reading a day",
+  session: "Reading a session",
+  "session/latest": "Reading a session",
+  "dictations/recent": "Listing dictations",
+  skill: "Reading the guide",
+};
+
+/** What a request is doing, for the title bar: "Searching". */
+export function describeAction(r: AgentRequest): string {
+  switch (r.kind) {
+    case "tool":
+      return TOOL_LABELS[r.name] ?? "Using a tool";
+    case "prompt":
+      return "Using a prompt";
+    case "resource":
+      return RESOURCE_LABELS[r.name] ?? "Reading a page";
+  }
+}
+
+function timeAgo(at: number, now: number): string {
+  const minutes = Math.floor((now - at) / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} hr ago`;
+  const days = Math.floor(hours / 24);
+  return `${days} ${days === 1 ? "day" : "days"} ago`;
+}
+
+/** "Claude Code connected · last read 20 min ago" */
+export function describeConnection(agent: ConnectedAgent, now: number): string {
+  const connected = `${clientName(agent.client)} connected`;
+  return agent.lastReadAt
+    ? `${connected} · last read ${timeAgo(Date.parse(agent.lastReadAt), now)}`
+    : connected;
+}
+
+/** "Claude Code, Codex and Cursor" */
+export function joinNames(names: string[]): string {
+  return names.length > 1
+    ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`
+    : (names[0] ?? "");
+}
+
 /** "searched the library · 4 results", without the query or any content. */
 export function describeRequest(r: AgentRequest): string {
   const action =
@@ -120,9 +179,7 @@ export function describeKinds(view: AgentView): string {
     view.notes && "notes",
     view.dictations && "dictations",
   ].filter((k): k is string => Boolean(k));
-  return kinds.length > 1
-    ? `${kinds.slice(0, -1).join(", ")} and ${kinds[kinds.length - 1]}`
-    : kinds[0];
+  return joinNames(kinds);
 }
 
 export function describeVerdict(v: HandshakeVerdict, view: AgentView): string {

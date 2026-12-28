@@ -61,6 +61,18 @@ The constraints that shape the design:
    to `agents-activity.jsonl`: time, client, tool, result count, returned
    ids. Never query text or content. The app shows it and trims it. Neither
    file syncs.
+
+   *Amended 2026-12-21: the app shows live state too.* While its client is
+   connected, each server process holds an OS file lock on its own file in
+   `agents-connected/`, named with the client id (or `other`), its process id
+   and the time. The app tries each lock about once a second: held means
+   connected, free means the server ended, and the app deletes free files
+   older than a minute. The OS drops the lock on a crash or a kill, so an app
+   can't be shown as connected after its server is gone. A server that can't
+   register says so on stderr and serves requests as usual. The Test button
+   isn't counted. The title bar shows an icon while an app is connected and
+   access is on, with a short label while requests arrive; those come from new
+   lines in the activity log.
 6. **Hook-up is a snippet plus a Test button.** Settings → Agents gives a
    copy-paste snippet per client (a JSON `mcpServers` entry, a
    `claude mcp add` line, a Codex TOML entry, a generic entry) with the
