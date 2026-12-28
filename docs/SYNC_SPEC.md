@@ -1154,15 +1154,16 @@ asks for its last 4 characters from the person's own copy, and only then calls
 `sync_activate_recovery_code`. Every outcome says which code to keep:
 
 - Closing before the switch asks first, then calls `sync_cancel_recovery_code`.
-- After an unconfirmed switch the row says to keep both codes and offers Try again, until the
-  Relay gives a clear answer. From then on a `notActive` answer isn't believed, because the
+- From the moment a switch is sent until a clear answer, the row says to keep both codes and offers
+  Try again. An answer that comes after the dialog is gone shows as a notice. Once a switch went
+  unanswered, a `notActive` answer isn't believed, because the
   command can't look at the Relay when the sign-in is gone.
 - A code whose screen went away before the switch (the page was left or reloaded) is dropped when
   the page is next opened, and a notice says it isn't active.
 
-The page keeps the "not confirmed" mark in memory, never the code. The notices of
+The app keeps the "not confirmed" mark and an untold answer in memory, never the code. The notices of
 `sync_recovery_code_status` show under the status card until dismissed. The status is asked for
-when the page opens, when the window gets focus and after the dialog closes.
+when the page opens, when a switch settles, when the window gets focus and after the dialog closes.
 
 Rust's text is shown as it is: it often ends with what to do. `describeSyncError`
 (`lib/syncErrors.ts`) replaces only text with a technical shape (Relay status, request,

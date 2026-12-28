@@ -32,11 +32,10 @@ export function RecoveryCodeNoticeCard({ recovery }: { recovery: RecoveryCodeSta
   const dismiss = useAttempt(recovery.dismiss);
   // Which code counts is still open, and the row says what to do about it.
   if (recovery.unsettled) return null;
-  const notice: RecoveryCodeNotice | null =
-    recovery.status?.notice ??
-    (recovery.abandoned ? { kind: "lastCodeNotActive", version: 0 } : null);
-  if (!notice) return null;
-  const { title, body } = noticeText(notice);
+  const notice = recovery.status?.notice;
+  const text = notice ? noticeText(notice) : recovery.untold && untoldText(recovery.untold);
+  if (!text) return null;
+  const { title, body } = text;
   return (
     <SettingsSection>
       <div role="status">
@@ -67,7 +66,28 @@ export function RecoveryCodeNoticeCard({ recovery }: { recovery: RecoveryCodeSta
   );
 }
 
-function noticeText(notice: RecoveryCodeNotice): { title: ReactNode; body: string } {
+/// The outcome of a switch whose dialog was gone when the answer came.
+function untoldText(result: NonNullable<RecoveryCodeState["untold"]>) {
+  if (result.outcome === "active") return noticeText({ kind: "lastCodeActive", version: 0 });
+  const notActive = noticeText({ kind: "lastCodeNotActive", version: 0 });
+  return result.outcome === "replaced"
+    ? { ...notActive, body: replacedText(result) }
+    : notActive;
+}
+
+function replacedText(result: Extract<RecoveryCodeOutcome, { outcome: "replaced" }>): ReactNode {
+  if (result.thisDevice) {
+    return "A code you made earlier on this device is already active. Keep that one and throw this one away.";
+  }
+  return (
+    <>
+      {result.device ? <bdi>{result.device}</bdi> : "Another device"} switched to a different code
+      first. Keep that one and throw this one away.
+    </>
+  );
+}
+
+function noticeText(notice: RecoveryCodeNotice): { title: ReactNode; body: ReactNode } {
   switch (notice.kind) {
     case "changedElsewhere":
       return notice.device
@@ -188,7 +208,8 @@ export function RecoveryCodeRow({ recovery }: { recovery: RecoveryCodeState }) {
         <ReplaceDialog
           settle={open === "settle"}
           biometrics={!!status?.biometrics}
-          setUnsettled={recovery.setUnsettled}
+          switchCodes={recovery.switchCodes}
+          told={recovery.told}
           onClose={close}
           returnFocus={() => (button.current ? button.current.focus() : focusSyncHeading())}
         />
@@ -209,14 +230,16 @@ type Step =
 function ReplaceDialog({
   settle,
   biometrics,
-  setUnsettled,
+  switchCodes,
+  told,
   onClose,
   returnFocus,
 }: {
   /** Ask again about a switch that wasn't confirmed, instead of making a code. */
   settle: boolean;
   biometrics: boolean;
-  setUnsettled: (unsettled: boolean) => void;
+  switchCodes: () => Promise<RecoveryCodeOutcome>;
+  told: () => void;
   onClose: () => void;
   returnFocus: () => void;
 }) {
@@ -224,16 +247,38 @@ function ReplaceDialog({
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState<RecoveryCodeStop | null>(null);
   const [passwordOnly, setPasswordOnly] = useState(!biometrics);
-  // Sent once without an answer: from then on only a clear answer says which code works.
-  const unanswered = useRef(settle);
+  const [touchId, setTouchId] = useState(false);
+  // How often in a row trying again got the same answer.
+  const [repeats, setRepeats] = useState(0);
+  // Asked to close while a code was being made, which can't be stopped halfway.
+  const [closing, setClosing] = useState(false);
+  const closeAfter = useRef(false);
+  const live = useRef(true);
+  useEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+    };
+  }, []);
 
   const make = async (password: string | null) => {
     setBusy(true);
+    setTouchId(password === null);
     setRefused(null);
     try {
       const { recoveryCode } = await syncCommands.makeRecoveryCode(password);
+      if (!live.current || closeAfter.current) {
+        // Nobody saw it.
+        await syncCommands.cancelRecoveryCode().catch(() => {});
+        if (live.current) onClose();
+        return;
+      }
       setStep({ at: "save", code: recoveryCode });
     } catch (e) {
+      if (closeAfter.current) {
+        if (live.current) onClose();
+        return;
+      }
       const why = asStop(e);
       if (why.reason === "passwordNeeded") setPasswordOnly(true);
       setRefused(why);
@@ -244,17 +289,12 @@ function ReplaceDialog({
 
   const activate = async () => {
     setBusy(true);
-    let result: RecoveryCodeOutcome;
-    try {
-      result = await syncCommands.activateRecoveryCode();
-    } catch (e) {
-      result = { outcome: "unknown", why: asStop(e) };
-    }
-    if (result.outcome === "notActive" && unanswered.current) {
-      result = { outcome: "unknown", why: result.why };
-    }
-    unanswered.current = result.outcome === "unknown";
-    setUnsettled(unanswered.current);
+    const result = await switchCodes();
+    // The page says it instead when this screen is gone.
+    if (!live.current) return;
+    told();
+    const same = step.at === "result" && step.result.outcome === result.outcome;
+    setRepeats((n) => (same ? n + 1 : 0));
     setBusy(false);
     setStep(result.outcome === "active" ? { at: "active" } : { at: "result", result });
   };
@@ -282,7 +322,13 @@ function ReplaceDialog({
     step.at === "switch" ||
     (step.at === "result" && step.result.outcome === "notActive" && step.result.canRetry);
   const requestClose = () => {
-    if (busy) return;
+    if (busy) {
+      if (step.at === "check") {
+        closeAfter.current = true;
+        setClosing(true);
+      }
+      return;
+    }
     if (codeWaits) setStep({ at: "discard", back: step });
     else if (step.at === "discard") setStep(step.back);
     else onClose();
@@ -299,6 +345,13 @@ function ReplaceDialog({
     }
     if (!(document.activeElement instanceof HTMLInputElement)) title.current?.focus();
   }, [stepKey]);
+
+  // The same answer again changes nothing on the screen, so it's said. Keyed, so each is.
+  const sameAgain = repeats > 0 && (
+    <p key={repeats} role="alert" className="text-xs/4 text-muted-foreground">
+      Tried again, but nothing changed.
+    </p>
+  );
 
   const heading = (text: string, description: ReactNode) => (
     <DialogHeader className="pr-6">
@@ -347,6 +400,19 @@ function ReplaceDialog({
               onBiometrics={() => void make(null)}
               onPassword={(password) => void make(password)}
             />
+            {closing ? (
+              <p role="alert" className="text-xs/4 text-muted-foreground">
+                This closes as soon as the check is done. Your old code still works.
+              </p>
+            ) : (
+              busy && (
+                <SlowWait
+                  text={
+                    touchId ? "Waiting for Touch ID or your Relay. This can take a minute." : undefined
+                  }
+                />
+              )
+            )}
           </>
         );
       case "save":
@@ -398,7 +464,7 @@ function ReplaceDialog({
         return (
           <>
             {heading("Checking your codes", "Keep both until this is done.")}
-            <SwitchWait />
+            <SlowWait />
           </>
         );
       case "active":
@@ -427,7 +493,7 @@ function ReplaceDialog({
                 ? "Either one could be the code that works. Sign in again, then come back here to find out."
                 : "Your Relay didn't confirm the switch, so either one could be the code that works.",
             )}
-            {busy && <SwitchWait />}
+            {busy ? <SlowWait /> : sameAgain}
             <DialogFooter>
               {result.why.reason === "signedOut" ? (
                 close("Done")
@@ -445,14 +511,7 @@ function ReplaceDialog({
           <>
             {heading(
               "The new code won't work",
-              result.thisDevice ? (
-                "A code you made earlier on this device is already active. Keep that one and throw this one away."
-              ) : (
-                <>
-                  {result.device ? <bdi>{result.device}</bdi> : "Another device"} switched to a
-                  different code first. Keep that one and throw this one away.
-                </>
-              ),
+              replacedText(result),
             )}
             <DialogFooter>
               {makeAnother}
@@ -467,7 +526,7 @@ function ReplaceDialog({
           return (
             <>
               {heading("The new code isn't active yet", `${why.reason} Your old code still works.`)}
-              {busy && <SwitchWait />}
+              {busy ? <SlowWait /> : sameAgain}
               <DialogFooter>
                 <Button
                   size="sm"
@@ -615,7 +674,7 @@ function SwitchStep({
           </p>
         )}
       </div>
-      {busy && <SwitchWait />}
+      {busy && <SlowWait />}
       <DialogFooter>
         <Button type="button" size="sm" variant="outline" disabled={busy} onClick={onBack}>
           Back
@@ -632,7 +691,7 @@ function SwitchStep({
 /** Said only once the Relay is slow: the app asks it up to three times before giving up. */
 const SLOW_MS = 3000;
 
-function SwitchWait() {
+function SlowWait({ text = "Waiting for your Relay. This can take a minute." }) {
   const [slow, setSlow] = useState(false);
   useEffect(() => {
     const id = window.setTimeout(() => setSlow(true), SLOW_MS);
@@ -640,7 +699,7 @@ function SwitchWait() {
   }, []);
   return (
     <p role="status" className="text-xs/4 text-muted-foreground empty:hidden">
-      {slow && "Waiting for your Relay. This can take a minute."}
+      {slow && text}
     </p>
   );
 }

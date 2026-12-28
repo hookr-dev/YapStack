@@ -14,13 +14,17 @@ function frameUrl(id: string, theme: GalleryTheme) {
  *  into another state's. Sets `data-gallery-ready` once driven to its state and painted. */
 export function GalleryFrame({ state }: { state: GalleryState }) {
   useEffect(() => {
+    let live = true;
     void Promise.resolve(state.drive?.()).then(() =>
       requestAnimationFrame(() =>
         requestAnimationFrame(() => {
-          document.documentElement.dataset.galleryReady = "true";
+          if (live) document.documentElement.dataset.galleryReady = "true";
         }),
       ),
     );
+    return () => {
+      live = false;
+    };
   }, [state]);
   return <TooltipProvider>{state.render()}</TooltipProvider>;
 }

@@ -350,6 +350,19 @@ describe("what became of the code", () => {
     expect(calls("sync_make_recovery_code")).toHaveLength(1);
   });
 
+  it("says so each time trying again changes nothing", async () => {
+    app.outcomes = [UNCONFIRMED, UNCONFIRMED, UNCONFIRMED];
+    show();
+    await switchCodes();
+    await dialog("Keep both codes for now");
+    expect(screen.queryByRole("alert")).toBeNull();
+    await click("Try again");
+    const said = await screen.findByRole("alert");
+    expect(said).toHaveTextContent("Tried again, but nothing changed.");
+    await click("Try again");
+    await waitFor(() => expect(screen.getByRole("alert")).not.toBe(said));
+  });
+
   it("keeps saying to keep both codes until a clear answer, even after leaving the page", async () => {
     app.outcomes = [UNCONFIRMED];
     const page = show();
@@ -380,6 +393,128 @@ describe("what became of the code", () => {
     await click("Try again");
     expect(await screen.findByText(/Sign in again, then come back here/)).toBeInTheDocument();
     expect(screen.queryByText(/old code/i)).toBeNull();
+  });
+});
+
+describe("leaving while the switch is under way", () => {
+  /** Holds back the Relay's answer to the switch. */
+  function slowSwitch() {
+    const others = invokeMock.getMockImplementation()!;
+    const answers: ((outcome: RecoveryCodeOutcome) => void)[] = [];
+    invokeMock.mockImplementation((cmd, args) =>
+      cmd === "sync_activate_recovery_code"
+        ? new Promise((resolve) => answers.push(resolve))
+        : others(cmd, args),
+    );
+    return async (outcome: RecoveryCodeOutcome, waiting = false) => {
+      app.status.waiting = waiting;
+      await act(async () => answers.shift()!(outcome));
+    };
+  }
+  async function leaveAndReturn() {
+    const page = show();
+    await switchCodes();
+    page.unmount();
+    show();
+    await screen.findByText(/^Keep both codes\./);
+  }
+
+  it("keeps the code and both options open until the answer", async () => {
+    slowSwitch();
+    await leaveAndReturn();
+    act(() => void window.dispatchEvent(new Event("focus")));
+    await waitFor(() => expect(calls("sync_recovery_code_status").length).toBeGreaterThan(2));
+    expect(calls("sync_cancel_recovery_code")).toHaveLength(0);
+    expect(screen.queryByText(/isn't active/)).toBeNull();
+  });
+
+  it.each<[string, RecoveryCodeOutcome, boolean, string, RegExp]>([
+    ["active", { outcome: "active" }, false, "Your new recovery code is active", /Your old one no longer works/],
+    ["replaced", { outcome: "replaced", device: "Office PC", thisDevice: false }, false, "The last recovery code you made here isn't active", /switched to a different code first/],
+    ["not active", { outcome: "notActive", why: { reason: "signedOut" }, canRetry: false }, false, "The last recovery code you made here isn't active", /keep the one you had before/],
+    ["not sent", { outcome: "notActive", why: { reason: "unreachable" }, canRetry: true }, true, "The last recovery code you made here isn't active", /keep the one you had before/],
+  ])("the page corrects itself once the answer is in: %s", async (_name, outcome, waiting, title, body) => {
+    const answer = slowSwitch();
+    await leaveAndReturn();
+    await answer(outcome, waiting);
+    expect(await screen.findByText(title)).toBeInTheDocument();
+    expect(screen.getByText(body)).toBeInTheDocument();
+    expect(screen.queryByText(/^Keep both codes\./)).toBeNull();
+    expect(await screen.findByRole("button", { name: "Replace recovery code" })).toBeEnabled();
+    await click("Dismiss recovery code notice");
+    expect(screen.queryByText(title)).toBeNull();
+  });
+
+  it("keeps saying to keep both when the answer never came", async () => {
+    const answer = slowSwitch();
+    await leaveAndReturn();
+    await answer(UNCONFIRMED, true);
+    expect(screen.getByText(/^Keep both codes\./)).toBeInTheDocument();
+    expect(calls("sync_cancel_recovery_code")).toHaveLength(0);
+  });
+
+  it("says what happened when the answer came before the page was opened again", async () => {
+    const answer = slowSwitch();
+    const page = show();
+    await switchCodes();
+    page.unmount();
+    await answer({ outcome: "active" });
+    show();
+    expect(await screen.findByText("Your new recovery code is active")).toBeInTheDocument();
+  });
+
+  it("Try again joins the switch under way instead of sending another", async () => {
+    const answer = slowSwitch();
+    await leaveAndReturn();
+    await click("Try again to switch recovery codes");
+    await dialog("Checking your codes");
+    expect(calls("sync_activate_recovery_code")).toHaveLength(1);
+    await answer({ outcome: "active" });
+    await dialog("Your new code is active");
+    await click("Done");
+    expect(screen.queryByText("Your new recovery code is active")).toBeNull();
+  });
+});
+
+describe("closing while a code is being made", () => {
+  function slowMake() {
+    const others = invokeMock.getMockImplementation()!;
+    let finish!: (made: boolean) => void;
+    invokeMock.mockImplementation((cmd, args) =>
+      cmd === "sync_make_recovery_code"
+        ? new Promise((resolve, reject) => {
+            finish = (made) =>
+              made ? resolve({ recoveryCode: CODE }) : reject({ reason: "checkNotPassed" });
+          })
+        : others(cmd, args),
+    );
+    return (made: boolean) => act(async () => finish(made));
+  }
+  const start = async () => {
+    const page = show();
+    await screen.findByText(/signed up/);
+    await click("Replace recovery code");
+    await click("Use Touch ID");
+    return page;
+  };
+
+  it.each([true, false])("says it closes when done, and does (code made: %s)", async (made) => {
+    const finish = slowMake();
+    await start();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.getByRole("alert")).toHaveTextContent(/^This closes as soon as the check is done/);
+    await finish(made);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByText(SHOWN)).toBeNull();
+    expect(calls("sync_cancel_recovery_code")).toHaveLength(made ? 1 : 0);
+  });
+
+  it("drops a code made after the page was left, which nobody saw", async () => {
+    const finish = slowMake();
+    const page = await start();
+    page.unmount();
+    await finish(true);
+    expect(calls("sync_cancel_recovery_code")).toHaveLength(1);
   });
 });
 
