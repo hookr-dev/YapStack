@@ -21,8 +21,7 @@ import type {
 } from "openai/resources/responses/responses";
 import { Marked } from "marked";
 import DOMPurify from "dompurify";
-import type { DbSegment } from "./db";
-import type { DbDictationHistory } from "./db";
+import { parseDbTimestampMs, type DbDictationHistory, type DbSegment } from "./db";
 import type { ToolCallResult } from "./ai-tools";
 import type { FolderTreeNode } from "./folder-tree";
 import { isSegmentHidden } from "./segment-visibility";
@@ -660,6 +659,13 @@ export function assembleFolderTreeContext(tree: FolderTreeNode[]): string {
 
 // ----- Multi-session context -----
 
+/** The user's local day of a database time as `YYYY-MM-DD`, which reads the same everywhere. */
+export function localDay(dbTime: string): string {
+  const d = new Date(parseDbTimestampMs(dbTime));
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 /**
  * Compact, retrieval-friendly listing of session candidates. Used by
  * multi-session Chats so the LLM sees a candidate list (id + title + date
@@ -672,7 +678,7 @@ export function assembleSessionCandidates(
 ): string {
   if (candidates.length === 0) return "";
   const lines = candidates.map((c) => {
-    const date = c.date ? new Date(c.date).toLocaleDateString() : "";
+    const date = c.date ? localDay(c.date) : "";
     const folder = c.folderPath ? ` folder="${c.folderPath}"` : "";
     return `- session_id=${c.id} title="${c.title || "Untitled"}" date=${date}${folder}`;
   });
@@ -684,7 +690,7 @@ export function assembleSessionCandidates(
 export function assembleDictationContext(entries: DbDictationHistory[]): string {
   return entries
     .map((e) => {
-      const date = new Date(e.created_at);
+      const date = new Date(parseDbTimestampMs(e.created_at));
       const dateStr = date.toLocaleDateString(undefined, {
         month: "short",
         day: "numeric",
