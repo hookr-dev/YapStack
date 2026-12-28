@@ -22,7 +22,6 @@ import {
   FolderPlus,
   Inbox,
   PenLine,
-  ChevronDown,
   ChevronRight,
   Loader2,
 } from "lucide-react";
@@ -59,7 +58,8 @@ export function AppSidebar() {
   const dictationHistory = useAppStore((s) => s.dictationHistory);
   const { canCreate, creatingSession, handleNew } = useCreateSession();
 
-  const [dictationOpen, setDictationOpen] = useState(true);
+  const dictationOpen = useAppStore((s) => s.settings.recentDictationsOpen);
+  const updateSettings = useAppStore((s) => s.updateSettings);
   const recentDictations = useMemo(() => dictationHistory.slice(0, 5), [dictationHistory]);
 
   const [newFolderOpen, setNewFolderOpen] = useState(false);
@@ -189,16 +189,18 @@ export function AppSidebar() {
       {/* Dictation tray */}
       {dictationEnabled && recentDictations.length > 0 && (
         <>
-          <Separator className="my-1.5" />
-          <Collapsible open={dictationOpen} onOpenChange={setDictationOpen}>
-            <div className="flex items-center justify-between pl-4 pr-2 pb-1">
-              <CollapsibleTrigger className="-ml-0.5 flex items-center gap-0.5 text-2xs font-medium uppercase text-muted-foreground hover:text-foreground transition-colors">
-                {dictationOpen ? (
-                  <ChevronDown className="h-2.5 w-2.5" />
-                ) : (
-                  <ChevronRight className="h-2.5 w-2.5" />
-                )}
+          <Separator className="mt-1.5" />
+          <Collapsible
+            open={dictationOpen}
+            onOpenChange={(open) => updateSettings({ recentDictationsOpen: open })}
+          >
+            <div className="flex items-center justify-between px-4 py-1.5">
+              <CollapsibleTrigger className="group flex items-center gap-1 rounded-sm text-2xs font-medium uppercase text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">
                 Dictation
+                <ChevronRight
+                  className="size-3 transition-transform duration-(--duration-state) ease-(--ease-state) group-data-[state=open]:rotate-90"
+                  aria-hidden
+                />
               </CollapsibleTrigger>
               <Button
                 variant="inline"
@@ -211,8 +213,9 @@ export function AppSidebar() {
                 View all &rarr;
               </Button>
             </div>
-            <CollapsibleContent>
-              <div className="px-2 pb-1 space-y-0.5">
+            {/* Room for the first row's focus ring inside the content's clip. */}
+            <CollapsibleContent className="-mt-0.75">
+              <div className="space-y-0.5 px-2 pt-0.75 pb-1">
                 {recentDictations.map((entry) => (
                   <DictationTrayItem key={entry.id} entry={entry} />
                 ))}
