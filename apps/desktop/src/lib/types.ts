@@ -1070,6 +1070,52 @@ async syncPairedNo() : Promise<void> {
     await TAURI_INVOKE("sync_paired_no");
 },
 /**
+ * Where the account's recovery code stands, and anything to tell the person about it.
+ */
+async syncRecoveryCodeStatus() : Promise<Result<RecoveryCodeStatusDto, RecoveryCodeStop>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_recovery_code_status") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * The person read a notice from `sync_recovery_code_status`.
+ */
+async syncDismissRecoveryCodeNotice(version: number) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_dismiss_recovery_code_notice", { version }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Check the owner and return a new recovery code (CRYPTO_SPEC §16.7). It is not active until
+ * `sync_activate_recovery_code`. Without a password, asks for a fingerprint or face.
+ */
+async syncMakeRecoveryCode(password: string | null) : Promise<Result<NewRecoveryCodeDto, RecoveryCodeStop>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_make_recovery_code", { password }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * The person saved the code from `sync_make_recovery_code`: replace the old one with it.
+ */
+async syncActivateRecoveryCode() : Promise<RecoveryCodeOutcome> {
+    return await TAURI_INVOKE("sync_activate_recovery_code");
+},
+/**
+ * Drop the code from `sync_make_recovery_code`.
+ */
+async syncCancelRecoveryCode() : Promise<void> {
+    await TAURI_INVOKE("sync_cancel_recovery_code");
+},
+/**
  * S2 producer seam: enqueue every finalized audio part of `session_id` onto the durable
  * upload queue at NORMAL priority (jumps ahead of the LOW-priority backfill). Called
  * FIRE-AND-FORGET from the frontend on session finalize — recording is never blocked by
@@ -1851,6 +1897,14 @@ export type NewPairingDto =
  */
 { phase: "otherAccount"; ownId: boolean } | { phase: "stopped"; reason: string }
 /**
+ * A new code, not active yet. Has no `Debug`: it is the code.
+ */
+export type NewRecoveryCodeDto = {
+/**
+ * Base32, 32 characters, ungrouped. The same form as at sign-up.
+ */
+recoveryCode: string }
+/**
  * A Yes that was refused, for the screen.
  */
 export type PairedYesRefusedDto = { reason: string;
@@ -1953,6 +2007,98 @@ export type RecordingJournalEvent = { kind: "started"; source: CaptureSourceDto;
  * Found at launch: the app ended while this recording was running.
  */
 { kind: "interrupted" }
+/**
+ * Something to tell the person until they dismiss it with `sync_dismiss_recovery_code_notice`.
+ */
+export type RecoveryCodeNotice =
+/**
+ * Another device replaced the code. `device` is `None` when it isn't on the list any more.
+ */
+{ kind: "changedElsewhere"; device: string | null; version: number } |
+/**
+ * The last code shown here is the active one, though its confirmation never arrived.
+ */
+{ kind: "lastCodeActive"; version: number } |
+/**
+ * The last code shown here is not active. The one before it still is.
+ */
+{ kind: "lastCodeNotActive"; version: number }
+/**
+ * What became of the code the person saved.
+ */
+export type RecoveryCodeOutcome =
+/**
+ * The new code works and the old one stopped.
+ */
+{ outcome: "active" } |
+/**
+ * Another code was made active first, so this one never will be. `device` made it; `None`
+ * if that isn't known. `this_device`: it was an earlier code shown here.
+ */
+{ outcome: "replaced"; device: string | null; thisDevice: boolean } |
+/**
+ * The new code isn't active, the old one still works. With `can_retry` the shown code can
+ * be tried again; otherwise it is void.
+ */
+{ outcome: "notActive"; why: RecoveryCodeStop; canRetry: boolean } |
+/**
+ * The relay may have accepted the new code, but no answer arrived. Keep both codes, and
+ * try again: that is safe and settles it.
+ */
+{ outcome: "unknown"; why: RecoveryCodeStop }
+/**
+ * Where the account's recovery code stands.
+ */
+export type RecoveryCodeStatusDto = {
+/**
+ * A fingerprint or face can be used for the check. Otherwise the account password.
+ */
+biometrics: boolean;
+/**
+ * When the code was last replaced (RFC 3339). `None` for the code from sign-up.
+ */
+changedAt: string | null;
+/**
+ * A code was shown in this run of the app and still waits to be made active.
+ */
+waiting: boolean; notice: RecoveryCodeNotice | null }
+/**
+ * Why something didn't happen. Unless said otherwise, the old code still works.
+ */
+export type RecoveryCodeStop =
+/**
+ * Not signed in, or the sign-in expired.
+ */
+{ reason: "signedOut" } |
+/**
+ * This device waits for approval or was removed.
+ */
+{ reason: "notApproved" } |
+/**
+ * The relay is too old to replace a recovery code.
+ */
+{ reason: "relayNeedsUpdate" } | { reason: "unreachable" } | { reason: "tooManyTries" } |
+/**
+ * This device doesn't hold the account's current key, so a code made here would open
+ * nothing. Another device can make one.
+ */
+{ reason: "keyMismatch" } |
+/**
+ * No fingerprint or face counts on this computer: ask for the account password.
+ */
+{ reason: "passwordNeeded" } |
+/**
+ * The fingerprint or face check was cancelled or didn't match.
+ */
+{ reason: "checkNotPassed" } | { reason: "wrongPassword" } |
+/**
+ * No code waits to be made active, for example after a restart. Make a new one.
+ */
+{ reason: "noCode" } |
+/**
+ * Anything else, in words.
+ */
+{ reason: "failed"; message: string }
 /**
  * The list a sign-in was refused for, compared with the saved one, for the person to decide.
  */

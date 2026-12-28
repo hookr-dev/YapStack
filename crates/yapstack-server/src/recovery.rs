@@ -99,6 +99,10 @@ async fn read_info(
     })
 }
 
+/// `recovery_version`, wrap, salt and verifier. The last two are NULL for an account without a
+/// recovery sign-in.
+type StoredCode = (i64, Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>);
+
 /// `PUT /auth/recovery-code` — replace the recovery code. The wrap, the salt and the verifier
 /// change together, so the old code counts until the commit and not after it.
 ///
@@ -143,7 +147,7 @@ pub async fn replace(
     let mut tx = db::begin_tenant_tx(&st.pool, auth.tenant_id).await?;
     // User, device, tokens: the order the sign-in routes use. The user row is what a recovery,
     // a password change and every list upload lock first, so none of them runs meanwhile.
-    let row: Option<(i64, Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>)> = sqlx::query_as(
+    let row: Option<StoredCode> = sqlx::query_as(
         "SELECT recovery_version, wrapped_vault_key_recovery, recovery_salt, recovery_verifier \
          FROM users WHERE id = $1 FOR UPDATE",
     )

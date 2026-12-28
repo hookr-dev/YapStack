@@ -9,7 +9,6 @@
 -- false yet.
 --
 -- Additive: a relay from before this migration never reads or writes these columns.
--- (0019 belongs to another change.)
 ALTER TABLE users
     ADD COLUMN recovery_version    bigint  NOT NULL DEFAULT 0,
     ADD COLUMN recovery_saved      boolean NOT NULL DEFAULT true,
