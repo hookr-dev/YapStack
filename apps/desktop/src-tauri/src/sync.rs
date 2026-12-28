@@ -44,6 +44,9 @@
 //! per-item allow on both halves would be the same suppression written 25 times.
 #![allow(dead_code)]
 
+#[cfg(feature = "sync-e2e")]
+pub mod e2e;
+
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
