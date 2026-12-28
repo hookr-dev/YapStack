@@ -1,12 +1,13 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { ArrowLeft, ChartNoAxesColumn } from "lucide-react";
-import { SettingRow, SettingsSection } from "@/components/settings/SettingRow";
+import { SettingDescription, SettingRow, SettingsSection } from "@/components/settings/SettingRow";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { useCallStats, usePersonalStats } from "@/hooks/usePersonalStats";
 import { useScrollPositionMemory } from "@/hooks/useScrollPositionMemory";
-import type { PersonalStats, StatsCall, StatsPeriod } from "@/lib/types";
+import type { PersonalStats, StatsCall, StatsDevice, StatsPeriod } from "@/lib/types";
+import { cn } from "@/lib/utils";
 import { useAppStore, type StatsPeriodKey } from "@/stores/appStore";
 import { DayGrid } from "./DayGrid";
 import { minutes, percent, shortDate, usualRange } from "./format";
@@ -187,6 +188,20 @@ function Figure({ label, value, of }: { label: string; value: string; of?: strin
   );
 }
 
+/** A length of time in hours, or in minutes below one. */
+function LengthFigure({ seconds, of }: { seconds: number; of?: string }) {
+  const hours = seconds / 3600;
+  if (hours >= 1) {
+    const value = hours.toLocaleString(undefined, {
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1,
+    });
+    return <Figure label="Hours" value={value} of={of} />;
+  }
+  const value = seconds > 0 && seconds < 60 ? "<1" : String(Math.round(seconds / 60));
+  return <Figure label="Minutes" value={value} of={of} />;
+}
+
 function None({ children }: { children: ReactNode }) {
   return <p className="flex min-h-12 items-center text-muted-foreground">{children}</p>;
 }
@@ -211,11 +226,16 @@ function Dictation({ stats, period }: { stats: PersonalStats; period: StatsPerio
       <Figures>
         <Figure label="Dictations" value={period.dictations.toLocaleString()} />
         <Figure label="Words" value={period.words.toLocaleString()} />
-        <Figure
-          label="Active days"
-          value={period.activeDays.toLocaleString()}
-          of={`of ${period.days}`}
-        />
+        {(period.timedDictations > 0 || period.dictations === 0) && (
+          <LengthFigure
+            seconds={period.dictatedSeconds}
+            of={
+              period.timedDictations < period.dictations
+                ? `from ${period.timedDictations.toLocaleString()} of ${period.dictations.toLocaleString()}`
+                : undefined
+            }
+          />
+        )}
       </Figures>
       <DayGrid
         days={stats.days.filter((d) => d.date >= period.start)}
@@ -223,6 +243,7 @@ function Dictation({ stats, period }: { stats: PersonalStats; period: StatsPerio
           setListFilter({ type: "dictation", day, backTo: { ...listFilter, focus: day.date } })
         }
       />
+      <Devices stats={stats} period={period} />
       <SettingRow
         label="Pace, including pauses"
         description={
@@ -243,6 +264,48 @@ function Dictation({ stats, period }: { stats: PersonalStats; period: StatsPerio
         }
       />
     </SettingsSection>
+  );
+}
+
+const DEVICES: Record<StatsDevice, string> = {
+  mac: "Mac",
+  windows: "Windows",
+  iphone: "iPhone",
+};
+
+/** Nothing until two kinds of device have dictated: one would repeat the total. */
+function Devices({ stats, period }: { stats: PersonalStats; period: StatsPeriod }) {
+  const known = stats.fourWeeks.devices.flatMap((d) => d.device ?? []);
+  if (known.length < 2 || period.words === 0) return null;
+  const words = (device: StatsDevice | null) =>
+    period.devices.find((d) => d.device === device)?.words ?? 0;
+  const unknown = words(null);
+  return (
+    <div className="py-3">
+      <h4 id="words-by-device">Words by device</h4>
+      <dl aria-labelledby="words-by-device" className="mt-1">
+        {known.map((device) => (
+          <DeviceRow key={device} name={DEVICES[device]} words={words(device)} />
+        ))}
+        {unknown > 0 && <DeviceRow name="Not known" words={unknown} muted />}
+      </dl>
+      {unknown > 0 && (
+        <SettingDescription>
+          Dictated before YapStack noted the device, or on one that needs an update.
+        </SettingDescription>
+      )}
+    </div>
+  );
+}
+
+function DeviceRow({ name, words, muted }: { name: string; words: number; muted?: boolean }) {
+  return (
+    <div className="flex items-center justify-between py-1 text-muted-foreground">
+      <dt>{name}</dt>
+      <dd className={cn("tabular-nums", !muted && "font-semibold text-foreground")}>
+        {words.toLocaleString()}
+      </dd>
+    </div>
   );
 }
 
@@ -276,25 +339,11 @@ function Sessions({ stats, period }: { stats: PersonalStats; period: StatsPeriod
   const recordings = stats.recordings.filter((r) => r.date >= period.start);
   const shown = listFilter.allRecordings ? recordings : recordings.slice(0, LISTED);
   const calls = new Map(shares.stats?.calls.map((c) => [c.id, c]));
-  const hours = period.recordedSeconds / 3600;
   return (
     <SettingsSection title="Sessions">
       <Figures>
         <Figure label="Recorded" value={period.recordings.toLocaleString()} />
-        {hours >= 1 ? (
-          <Figure
-            label="Hours"
-            value={hours.toLocaleString(undefined, {
-              minimumFractionDigits: 1,
-              maximumFractionDigits: 1,
-            })}
-          />
-        ) : (
-          <Figure
-            label="Minutes"
-            value={Math.round(period.recordedSeconds / 60).toLocaleString()}
-          />
-        )}
+        <LengthFigure seconds={period.recordedSeconds} />
       </Figures>
       <UsualShare {...shares} />
       <ul className="-mx-4 divide-y">

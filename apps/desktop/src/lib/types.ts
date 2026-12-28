@@ -2130,6 +2130,12 @@ level: number;
  * The day as a half-open span of database timestamps.
  */
 startUtc: string; endUtc: string }
+export type StatsDevice = "mac" | "windows" | "iphone"
+export type StatsDeviceWords = {
+/**
+ * Null where the device isn't known.
+ */
+device: StatsDevice | null; words: number }
 export type StatsPace = {
 /**
  * Null until there is enough to go on.
@@ -2139,11 +2145,15 @@ wordsPerMinute: number | null;
  * How many dictations it covers.
  */
 dictations: number }
-export type StatsPeriod = { start: string;
+export type StatsPeriod = { start: string; dictations: number; words: number;
 /**
- * Days so far, today included.
+ * How long the dictations that have a length ran, and how many those are.
  */
-days: number; dictations: number; words: number; activeDays: number; recordings: number; recordedSeconds: number }
+dictatedSeconds: number; timedDictations: number;
+/**
+ * Only devices with words, the unknown last.
+ */
+devices: StatsDeviceWords[]; recordings: number; recordedSeconds: number }
 export type StatsRecording = { id: string; title: string; date: string; seconds: number }
 export type StopReason = "requested" | "device_lost" | "engine_failed"
 /**

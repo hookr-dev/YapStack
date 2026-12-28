@@ -89,7 +89,8 @@ function DayCell({
   );
 }
 
-/// A row per week from Monday, one mark per day. `days` starts on a Monday and
+/// A row per week from Monday, one mark per day, and each week's words at its end
+/// when there are several to compare. `days` starts on a Monday and
 /// ends today, so the rest of this week stays blank.
 export function DayGrid({
   days,
@@ -119,6 +120,14 @@ export function DayGrid({
                 {d.toLocaleDateString(undefined, { weekday: "short" })}
               </th>
             ))}
+            {!oneWeek && (
+              <th
+                scope="col"
+                className="px-1 pb-1 text-right text-2xs/4 font-normal text-muted-foreground"
+              >
+                Words
+              </th>
+            )}
           </tr>
         </thead>
         <tbody>
@@ -140,6 +149,11 @@ export function DayGrid({
                   </td>
                 );
               })}
+              {!oneWeek && (
+                <td className="p-1 text-right align-top text-2xs/4 tabular-nums">
+                  {week.reduce((n, day) => n + day.words, 0).toLocaleString()}
+                </td>
+              )}
             </tr>
           ))}
         </tbody>

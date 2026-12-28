@@ -738,7 +738,7 @@ The active display (see Overlay Panel Commands) as the ambient surface would dra
 
 | Command | Parameters | Returns | Description |
 |---------|-----------|---------|-------------|
-| `get_personal_stats` | (none) | `Result<PersonalStats, String>` | Read-only. Dictations, words, active days, pace and recordings for this week and the last four, by local day. See [ARCHITECTURE.md](ARCHITECTURE.md#personal-stats). |
+| `get_personal_stats` | (none) | `Result<PersonalStats, String>` | Read-only. Dictations, their words and length, words by kind of device, pace and recordings for this week and the last four, by local day. See [ARCHITECTURE.md](ARCHITECTURE.md#personal-stats). |
 | `get_session_stats` | `sessionId: String` | `Result<SessionStats, String>` | Read-only. The person's own part in a finished recording (`kind: "share"`: their share, and their usual range in their other calls, null below 10), or `kind: "without"` and the `reason`. |
 | `get_call_stats` | (none) | `Result<CallStats, String>` | Read-only. Their share of each recording of the last four weeks that has one (null until its copied lines are hidden), and their usual range, null below 10 calls. |
 

@@ -13,7 +13,7 @@ import {
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { makeSession } from "@/test/helpers";
 import { personalStats } from "@/test/personal-stats";
-import type { CallStats } from "@/lib/types";
+import type { CallStats, StatsPeriod } from "@/lib/types";
 import type { DbDictationHistory } from "@/lib/db";
 import { useAppStore } from "@/stores/appStore";
 import { StatsPage } from "./StatsPage";
@@ -63,6 +63,13 @@ const CALLS: CallStats = {
 const openSession = vi.fn();
 const filter = () => useAppStore.getState().listFilter;
 const figure = (label: string) => screen.getByText(label).nextElementSibling?.textContent;
+const dictation = () => {
+  const section = within(screen.getByRole("region", { name: "Dictation" }));
+  return {
+    ...section,
+    figure: (label: string) => section.queryByText(label)?.nextElementSibling?.textContent,
+  };
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -88,14 +95,14 @@ describe("StatsPage", () => {
     await screen.findByText("142 words per minute");
     expect(screen.getByText("From 45 recent dictations of 3 seconds or more")).toBeTruthy();
     expect(figure("Dictations")).toBe("45");
-    expect(figure("Words")).toBe("1,841");
-    expect(figure("Active days")).toBe("3 of 24");
+    expect(screen.getAllByText("Words")[0].nextElementSibling?.textContent).toBe("1,841");
+    expect(dictation().figure("Minutes")).toBe("23");
     expect(figure("Recorded")).toBe("6");
     expect(figure("Hours")).toBe("3.0");
 
     await userEvent.click(screen.getByRole("button", { name: "This week" }));
     expect(figure("Dictations")).toBe("5");
-    expect(figure("Active days")).toBe("2 of 3");
+    expect(dictation().figure("Minutes")).toBe("3");
     expect(figure("Recorded")).toBe("5");
     expect(figure("Hours")).toBe("2.5");
   });
@@ -112,6 +119,80 @@ describe("StatsPage", () => {
     ).toBeTruthy();
     expect(within(table).getByText("Wednesday, December 2: no dictations")).toBeTruthy();
     expect(within(table).getAllByRole("button")).toHaveLength(3);
+  });
+
+  it("ends each of the four weeks with its words, and not a week on its own", async () => {
+    render(<StatsPage />, { wrapper: TooltipProvider });
+    const table = await screen.findByRole("table", { name: "Words dictated each day" });
+    const totals = within(table)
+      .getAllByRole("row")
+      .map((row) => row.lastElementChild?.textContent);
+    expect(totals).toEqual(["Words", "1,200", "0", "0", "641"]);
+    await userEvent.click(screen.getByRole("button", { name: "This week" }));
+    expect(within(table).queryByRole("columnheader", { name: "Words" })).toBeNull();
+  });
+
+  it("says how many dictations the time comes from when some have no length", async () => {
+    const show = (timedDictations: number, dictatedSeconds: number) => {
+      cleanup();
+      useAppStore.setState({ personalStats: null });
+      getPersonalStats.mockResolvedValue({
+        ...FULL,
+        fourWeeks: { ...FULL.fourWeeks, timedDictations, dictatedSeconds },
+      });
+      render(<StatsPage />, { wrapper: TooltipProvider });
+      return screen.findByText("142 words per minute");
+    };
+    await show(40, 5400);
+    expect(dictation().figure("Hours")).toBe("1.5 from 40 of 45");
+    await show(45, 20);
+    expect(dictation().figure("Minutes")).toBe("<1");
+    await show(0, 0);
+    expect(dictation().queryByText("Minutes")).toBeNull();
+  });
+
+  it("splits the words by device once two kinds have dictated", async () => {
+    const devices = (fourWeeks: StatsPeriod["devices"], thisWeek: StatsPeriod["devices"]) => ({
+      ...FULL,
+      fourWeeks: { ...FULL.fourWeeks, devices: fourWeeks },
+      thisWeek: { ...FULL.thisWeek, devices: thisWeek },
+    });
+    const rows = () =>
+      [...screen.getByLabelText("Words by device").children].map((row) => row.textContent);
+    getPersonalStats.mockResolvedValue(
+      devices(
+        [
+          { device: "mac", words: 1200 },
+          { device: "iphone", words: 600 },
+          { device: null, words: 41 },
+        ],
+        [{ device: "iphone", words: 641 }],
+      ),
+    );
+    render(<StatsPage />, { wrapper: TooltipProvider });
+    await screen.findByText("Words by device");
+    expect(rows()).toEqual(["Mac1,200", "iPhone600", "Not known41"]);
+    screen.getByText(/before YapStack noted the device/);
+    // The devices stay when the period changes, so the page doesn't jump.
+    await userEvent.click(screen.getByRole("button", { name: "This week" }));
+    expect(rows()).toEqual(["Mac0", "iPhone641"]);
+    expect(screen.queryByText(/before YapStack noted the device/)).toBeNull();
+  });
+
+  it("leaves devices out while only one kind is known", async () => {
+    getPersonalStats.mockResolvedValue({
+      ...FULL,
+      fourWeeks: {
+        ...FULL.fourWeeks,
+        devices: [
+          { device: "mac", words: 1800 },
+          { device: null, words: 41 },
+        ],
+      },
+    });
+    render(<StatsPage />, { wrapper: TooltipProvider });
+    await screen.findByText("142 words per minute");
+    expect(screen.queryByText("Words by device")).toBeNull();
   });
 
   it("shows a day's count on keyboard focus", async () => {

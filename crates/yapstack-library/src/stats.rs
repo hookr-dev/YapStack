@@ -10,6 +10,7 @@
 use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone};
 use rusqlite::Connection;
 use unicode_segmentation::UnicodeSegmentation;
+use yapstack_schema::DeviceType;
 
 use crate::sql::Sql;
 use crate::time::{at, db_time, parse_db};
@@ -48,13 +49,24 @@ pub struct Stats {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Period {
     pub start: NaiveDate,
-    /// Days so far, today included.
-    pub days: u32,
     pub dictations: u32,
     pub words: u32,
-    pub active_days: u32,
+    /// How long the dictations that have a length ran, and how many those are.
+    /// Dictations from the first iPhone versions have none.
+    pub dictated_seconds: f64,
+    pub timed_dictations: u32,
+    /// Only devices with words, in `DeviceType::ALL`'s order, then the unknown.
+    pub devices: Vec<DeviceWords>,
     pub recordings: u32,
     pub recorded_seconds: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceWords {
+    /// `None` for a dictation that doesn't say, or names a kind of device that
+    /// this version doesn't know.
+    pub device: Option<DeviceType>,
+    pub words: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,7 +82,7 @@ pub struct Day {
 }
 
 /// Total words over total minutes, pauses included, for the newest dictations
-/// that have a duration. iPhone dictations from before v38 have none.
+/// that have a length.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pace {
     /// `None` until there is enough to go on.
@@ -122,7 +134,12 @@ pub fn stats<Tz: TimeZone>(conn: &Connection, now: &DateTime<Tz>) -> Result<Stat
         .collect();
 
     let since = midnight(first);
-    add_dictations(conn, &tz, &since, &mut days)?;
+    let dictations = dictations(conn, &tz, &since, today)?;
+    for d in &dictations {
+        let day = &mut days[(d.date - first).num_days() as usize];
+        day.dictations += 1;
+        day.words += d.words;
+    }
     shade(&mut days);
     let recordings = recordings(conn, &tz, &since, today)?;
 
@@ -133,8 +150,8 @@ pub fn stats<Tz: TimeZone>(conn: &Connection, now: &DateTime<Tz>) -> Result<Stat
              WHERE trim(input_text, char(9, 10, 13, 32)) <> '')",
         )?,
         has_recordings: exists(&format!("SELECT EXISTS ({FINISHED_RECORDINGS})"))?,
-        this_week: period(monday, &days, &recordings),
-        four_weeks: period(first, &days, &recordings),
+        this_week: period(monday, &dictations, &recordings),
+        four_weeks: period(first, &dictations, &recordings),
         pace: pace(conn)?,
         days,
         recordings,
@@ -145,30 +162,41 @@ fn local_date<Tz: TimeZone>(tz: &Tz, db: &str) -> Option<NaiveDate> {
     parse_db(db).map(|t| t.with_timezone(tz).date_naive())
 }
 
-/// Counts each dictation from `since`, when `days` begin, on its day.
-fn add_dictations<Tz: TimeZone>(
+struct Dictation {
+    date: NaiveDate,
+    words: u32,
+    seconds: Option<f64>,
+    device: Option<DeviceType>,
+}
+
+/// The dictations from `since` up to today in which something was said.
+fn dictations<Tz: TimeZone>(
     conn: &Connection,
     tz: &Tz,
     since: &str,
-    days: &mut [Day],
-) -> Result<()> {
-    let first = days[0].date;
-    for (created_at, text) in dictations_since(since).rows(conn, |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-    })? {
-        if text.trim().is_empty() {
-            continue;
-        }
-        // A clock ahead of this one can put a row after today; it shows then.
-        let day = local_date(tz, &created_at)
-            .and_then(|date| usize::try_from((date - first).num_days()).ok())
-            .and_then(|i| days.get_mut(i));
-        if let Some(day) = day {
-            day.dictations += 1;
-            day.words += word_count(&text);
-        }
-    }
-    Ok(())
+    today: NaiveDate,
+) -> Result<Vec<Dictation>> {
+    let rows = dictations_since(since).rows(conn, |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<f64>>(2)?,
+            r.get::<_, Option<String>>(3)?,
+        ))
+    })?;
+    Ok(rows
+        .into_iter()
+        .filter(|(_, text, ..)| !text.trim().is_empty())
+        .filter_map(|(created_at, text, seconds, device)| {
+            Some(Dictation {
+                // A clock ahead of this one can put a row after today; it shows then.
+                date: local_date(tz, &created_at).filter(|date| *date <= today)?,
+                words: word_count(&text),
+                seconds,
+                device: device.as_deref().and_then(DeviceType::from_stored),
+            })
+        })
+        .collect())
 }
 
 fn shade(days: &mut [Day]) {
@@ -207,22 +235,40 @@ fn recordings<Tz: TimeZone>(
         .collect())
 }
 
-fn period(start: NaiveDate, days: &[Day], recordings: &[Recording]) -> Period {
-    let days = days.iter().filter(|d| d.date >= start);
+fn period(start: NaiveDate, dictations: &[Dictation], recordings: &[Recording]) -> Period {
+    let dictations = dictations.iter().filter(|d| d.date >= start);
     let recordings = recordings.iter().filter(|r| r.date >= start);
+    let timed = dictations.clone().filter_map(|d| d.seconds);
+    let words_on = |device| {
+        let on = dictations.clone().filter(|d| d.device == device);
+        on.map(|d| d.words).sum()
+    };
     Period {
         start,
-        days: days.clone().count() as u32,
-        dictations: days.clone().map(|d| d.dictations).sum(),
-        words: days.clone().map(|d| d.words).sum(),
-        active_days: days.filter(|d| d.dictations > 0).count() as u32,
+        dictations: dictations.clone().count() as u32,
+        words: dictations.clone().map(|d| d.words).sum(),
+        dictated_seconds: timed.clone().sum(),
+        timed_dictations: timed.count() as u32,
+        devices: DeviceType::ALL
+            .map(Some)
+            .into_iter()
+            .chain([None])
+            .map(|device| DeviceWords {
+                device,
+                words: words_on(device),
+            })
+            .filter(|d| d.words > 0)
+            .collect(),
         recordings: recordings.clone().count() as u32,
         recorded_seconds: recordings.map(|r| r.seconds).sum(),
     }
 }
 
 fn dictations_since(since: &str) -> Sql {
-    let mut sql = Sql::new("SELECT created_at, input_text FROM dictation_history");
+    let mut sql = Sql::new(
+        "SELECT created_at, input_text, wav_duration_seconds, recording_device_type \
+         FROM dictation_history",
+    );
     sql.bind(" WHERE created_at >= ?", since.to_owned());
     sql
 }
@@ -408,7 +454,7 @@ mod tests {
         // Monday 30 November opens this week.
         fx.heard("sunday", "2026-11-29 22:59:59", "last week still", None);
         fx.heard("monday", "2026-11-29 23:00:00", "this week now then", None);
-        // Two devices on one day; the iPhone's has no duration.
+        // Two devices on one day; the iPhone's has no length.
         fx.heard(
             "mac",
             "2026-12-03 08:00:00",
@@ -416,12 +462,26 @@ mod tests {
             Some(4.0),
         );
         fx.heard("iphone", "2026-12-03 08:00:00", "six seven", None);
+        fx.exec(
+            "UPDATE dictation_history SET recording_device_type = CASE id \
+             WHEN 'mac' THEN 'mac' WHEN 'iphone' THEN 'iphone' WHEN 'first' THEN 'mac' \
+             WHEN 'monday' THEN 'a kind from later' END",
+        );
         // Nothing was said.
         fx.heard("empty", "2026-12-03 09:00:00", "", Some(5.0));
         fx.heard("blank", "2026-12-02 09:00:00", " \n\t ", Some(5.0));
         // Another device's clock runs a day ahead.
         fx.heard("ahead", "2026-12-04 09:00:00", "from tomorrow", None);
 
+        use DeviceType::{Iphone, Mac};
+        let on = |device, words| DeviceWords {
+            device: Some(device),
+            words,
+        };
+        let unknown = |words| DeviceWords {
+            device: None,
+            words,
+        };
         let s = stats(fx.conn(), &thursday()).unwrap();
         assert_eq!(s.days.len(), 25, "9 November to 3 December");
         assert_eq!(s.days[0].date, date("2026-11-09"));
@@ -430,10 +490,11 @@ mod tests {
             s.this_week,
             Period {
                 start: date("2026-11-30"),
-                days: 4,
                 dictations: 3,
                 words: 11,
-                active_days: 2,
+                dictated_seconds: 4.0,
+                timed_dictations: 1,
+                devices: vec![on(Mac, 5), on(Iphone, 2), unknown(4)],
                 recordings: 0,
                 recorded_seconds: 0.0,
             }
@@ -442,10 +503,11 @@ mod tests {
             s.four_weeks,
             Period {
                 start: date("2026-11-09"),
-                days: 25,
                 dictations: 5,
                 words: 17,
-                active_days: 4,
+                dictated_seconds: 13.0,
+                timed_dictations: 2,
+                devices: vec![on(Mac, 8), on(Iphone, 2), unknown(7)],
                 recordings: 0,
                 recorded_seconds: 0.0,
             }
@@ -467,10 +529,12 @@ mod tests {
         fx.heard("d", "2026-12-06 12:00:00", "on a sunday", None);
         let at = |t: &str| stats(fx.conn(), &parse_db(t).unwrap()).unwrap();
         let sunday = at("2026-12-06 23:59:59");
-        assert_eq!((sunday.this_week.days, sunday.this_week.words), (7, 3));
+        assert_eq!(sunday.this_week.start, date("2026-11-30"));
+        assert_eq!(sunday.this_week.words, 3);
         assert_eq!(sunday.days.len(), 28);
         let monday = at("2026-12-07 00:00:00");
-        assert_eq!((monday.this_week.days, monday.this_week.words), (1, 0));
+        assert_eq!(monday.this_week.start, date("2026-12-07"));
+        assert_eq!(monday.this_week.words, 0);
         assert_eq!((monday.days.len(), monday.four_weeks.words), (22, 3));
     }
 

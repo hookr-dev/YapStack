@@ -62,6 +62,24 @@ function recordings() {
 }
 
 const full = () => sampleStats(varied, recordings(), 158);
+/** As `full`, once an iPhone has joined and before every dictation names its device. */
+const devices = (): PersonalStats => {
+  const stats = full();
+  const split = (period: PersonalStats["fourWeeks"], unknown: number) => {
+    const known = period.words - unknown;
+    const iphone = Math.round(known * 0.3);
+    return {
+      ...period,
+      devices: [
+        { device: "mac" as const, words: known - iphone },
+        { device: "iphone" as const, words: iphone },
+        ...(unknown > 0 ? [{ device: null, words: unknown }] : []),
+      ],
+      timedDictations: unknown > 0 ? period.dictations - 12 : period.dictations,
+    };
+  };
+  return { ...stats, thisWeek: split(stats.thisWeek, 0), fourWeeks: split(stats.fourWeeks, 4_230) };
+};
 const early = () => sampleStats((ago) => (ago < 2 ? 2 - ago : 0), [], null);
 
 const CALLS: CallStats = {
@@ -163,6 +181,15 @@ export const STATS_STATES: GalleryState[] = [
     new Error("disk I/O error"),
   ),
   state("stats-this-week", "This week", full, { type: "stats", period: "thisWeek" }),
+  state("stats-devices", "Two kinds of device", devices),
+  state("stats-devices-this-week", "Two kinds of device this week", devices, {
+    type: "stats",
+    period: "thisWeek",
+  }),
+  state("stats-devices-narrow", "Two kinds of device in the narrowest window", devices, undefined, {
+    width: 800,
+    height: 600,
+  }),
   state("stats-early", "First few days", early, { type: "stats", period: "thisWeek" }),
   state("stats-nothing", "Nothing yet", () => sampleStats(() => 0, [], null), undefined, none),
   state("stats-loading", "Loading", () => new Promise(() => {}), undefined, none),
