@@ -79,8 +79,9 @@ Shared types used across all crates. No business logic.
 - `hallucination.rs` — Two-tier filler/outro pattern tables: `is_always_reject(text)` (canned outros, dropped at any confidence) and `is_marginal_reject(text)` (short fillers, dropped only at low confidence by the caller).
 
 ### yapstack-schema
-The local `yapstack.db` schema (ADR 0014). Pure Rust on `rusqlite`; no Tauri. Depended on by the desktop app, and later by the agent-access read layer and the iOS build.
-- `migrations.rs` — `migrations()`, the numbered migration list, with `Migration`, `MigrationKind` and `SchemaObject`. The desktop runner (`db_service::run_migrations`) applies them and records each in `_sqlx_migrations` (`SQLX_MIGRATIONS_DDL`).
+The local `yapstack.db` schema (ADR 0014). Pure Rust on `rusqlite`; no Tauri. Depended on by the desktop app, `yapstack-library` and the iPhone's `yapstack-mobile-ffi`.
+- `migrations.rs` — `migrations()`, the numbered migration list, with `Migration`, `MigrationKind` and `SchemaObject`.
+- `runner.rs` — `run_migrations`, the one runner, for the desktop's library and the iPhone's. It applies the versions a library hasn't recorded in `_sqlx_migrations` (`SQLX_MIGRATIONS_DDL`), each in a transaction with its record, and never reads the checksums older releases stored. The `sync` feature adds the cr-sqlite handling (SYNC_SPEC §4.3); the desktop's `sync` turns it on, the iPhone doesn't yet. The caller decides what a failure means: the desktop logs it and goes on (`db_service::run_migrations`), the iPhone refuses to open the library, and refuses one newer than itself.
 - `search_index.rs` — how `segments_fts` rows are numbered by session (ADR 0015), and `renumber_step`, the resumable step that moves the rows of a library from before v33. The desktop runs it on a background thread after launch (`DbService::renumber_search_in_background`).
 - `lib.rs` — the open policy: `apply_pragmas` (WAL, `foreign_keys`, `BUSY_TIMEOUT`), and `open_read_only` for processes other than the app, which refuses a database migrated past `newest_version()`.
 

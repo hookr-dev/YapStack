@@ -1,6 +1,6 @@
 /// A single schema migration. Repo-owned (replaces `tauri_plugin_sql::Migration`
-/// after the Option A′ backend swap); applied by the desktop app's runner
-/// (`db_service::run_migrations`), which records each one in the plugin's
+/// after the Option A′ backend swap); applied by
+/// [`crate::run_migrations`], which records each one in the plugin's
 /// `_sqlx_migrations` bookkeeping ([`crate::SQLX_MIGRATIONS_DDL`]).
 /// All migrations are `Up`; `kind` says how the runner may apply them on a CRR DB
 /// (ADR 0006 §1).
@@ -24,7 +24,7 @@ pub struct Migration {
 }
 
 /// A schema object a [`Migration`] creates, probed by name in `sqlite_master` (or
-/// `pragma_table_info` for a column) by `db_service::schema_effects_present`.
+/// `pragma_table_info` for a column) by [`crate::schema_is_in_place`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SchemaObject {
     /// An ordinary table. Declare its columns too.
@@ -36,7 +36,7 @@ pub enum SchemaObject {
     VirtualTable(&'static str),
 }
 
-/// How the desktop runner (`db_service::run_migrations`) treats a migration on a cr-sqlite
+/// How the runner ([`crate::run_migrations`]) treats a migration on a cr-sqlite
 /// (CRR-prepared) DB. On a non-CRR DB every kind is applied plainly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MigrationKind {
@@ -591,7 +591,7 @@ pub fn migrations() -> Vec<Migration> {
             description: "sessions.recording_device_id attribution column (LIVE_SESSION_STATE D2)",
             // The recorder's `device_fingerprint`; NULL = legacy/pre-attribution OR
             // sync-not-configured. ONE `ALTER TABLE sessions …` statement so
-            // `db_service::run_migrations` auto-wraps it through `crsql_alter`
+            // `run_migrations` auto-wraps it through `crsql_alter`
             // (crsql_begin_alter/commit_alter, backfilling col_version=1) on a
             // CRR-prepared DB, and applies it plainly on a fresh / no-sync DB. A
             // device that CRRified at the base schema version picks the column up via

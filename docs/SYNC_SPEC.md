@@ -104,7 +104,7 @@ self-contained:
 | Feature-absent behaviour | Every `sync_*` command is unregistered; the frontend detects `Command sync_status not found` by full string equality and shows a "Not in this build" placeholder, no polling |
 | Relay deploy | `deploy/docker-compose.yml`: `postgres:16`, `minio`, one-shot `minio-init`, one-shot `migrate` (owner DSN), `server` (serves as non-owner `yapstack_app`) |
 | Relay config | `yapstack-relay.toml` rendered by `entrypoint.sh` from `.env`; `[limits]` absent on self-host |
-| Client gate | `pnpm check`, `cargo clippy --workspace --all-targets --features yapstack-desktop/sync --tests -- -D warnings`, `cargo test -p yapstack-desktop --features sync` |
+| Client gate | `pnpm check`, `cargo clippy --workspace --all-targets --features yapstack-desktop/sync --tests -- -D warnings`, `cargo test -p yapstack-desktop -p yapstack-schema --features yapstack-desktop/sync` |
 | Server live tests | `DATABASE_URL=… cargo test -p yapstack-server -- --ignored` against a real Postgres (MinIO optional) |
 
 ---
@@ -191,7 +191,7 @@ changing fails, so sync never creates them while the app is in use.
 ### 4.3 Schema evolution on a CRR database
 
 Migrations (`yapstack-schema`) carry a `kind` (ADR 0006 §1). On a CRR database the runner
-(`db_service::apply_migration`) treats them as follows; on a non-CRR database every kind
+(`yapstack_schema::run_migrations`) treats them as follows; on a non-CRR database every kind
 is applied plainly.
 
 - **`Plain`**: a single `ALTER TABLE <sync_table>` is routed through `crsql_alter`;
