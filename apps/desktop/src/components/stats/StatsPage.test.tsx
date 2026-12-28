@@ -299,19 +299,6 @@ describe("StatsPage", () => {
     await screen.findByText(/Very short dictations don't count/);
   });
 
-  it("says whether other devices count", async () => {
-    const { syncConfig } = useAppStore.getState();
-    const sync = (syncEnabled: boolean) =>
-      act(() => useAppStore.setState({ syncConfig: { ...syncConfig, syncEnabled } }));
-    render(<StatsPage />, { wrapper: TooltipProvider });
-    await screen.findByText("142 words per minute");
-    sync(false);
-    expect(screen.getByText("Only counts what's on this device.")).toBeTruthy();
-    sync(true);
-    expect(screen.getByText("Includes what has synced from your other devices.")).toBeTruthy();
-    useAppStore.setState({ syncConfig });
-  });
-
   it("says when there is nothing yet", async () => {
     getPersonalStats.mockResolvedValue(personalStats());
     render(<StatsPage />, { wrapper: TooltipProvider });

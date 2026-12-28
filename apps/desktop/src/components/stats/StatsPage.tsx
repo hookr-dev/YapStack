@@ -140,7 +140,6 @@ function Loaded({ stats, periodKey }: { stats: PersonalStats; periodKey: StatsPe
   const columnRef = useRef<HTMLDivElement>(null);
   const listFilter = useAppStore((s) => s.listFilter);
   const setListFilter = useAppStore((s) => s.setListFilter);
-  const syncing = useAppStore((s) => s.syncConfig.syncEnabled);
 
   const { focus } = listFilter;
   useEffect(() => {
@@ -162,11 +161,6 @@ function Loaded({ stats, periodKey }: { stats: PersonalStats; periodKey: StatsPe
       <div ref={columnRef} className={COLUMN}>
         <Dictation stats={stats} period={period} />
         <Sessions stats={stats} period={period} />
-        <p className="-mt-4 px-1 text-xs text-muted-foreground">
-          {syncing
-            ? "Includes what has synced from your other devices."
-            : "Only counts what's on this device."}
-        </p>
       </div>
     </ScrollArea>
   );
