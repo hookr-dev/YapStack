@@ -170,6 +170,19 @@ describe("the recovery code's row", () => {
     }
   });
 
+  it("can be used again after the device was removed and approved with the dialog open", async () => {
+    show();
+    await screen.findByText(/signed up/);
+    await click("Replace recovery code");
+    await dialog("Replace recovery code");
+    act(() => useAppStore.setState({ syncStatus: syncStatus({ removed: true }) }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    act(() => useAppStore.setState({ syncStatus: syncStatus() }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Replace recovery code" })).toBeEnabled(),
+    );
+  });
+
   it("isn't there on a device that waits for approval", () => {
     show({
       roster: [
@@ -361,6 +374,16 @@ describe("what became of the code", () => {
     expect(said).toHaveTextContent("Tried again, but nothing changed.");
     await click("Try again");
     await waitFor(() => expect(screen.getByRole("alert")).not.toBe(said));
+  });
+
+  it("doesn't say nothing changed when the reason did", async () => {
+    app.outcomes = [UNCONFIRMED, { outcome: "unknown", why: { reason: "signedOut" } }];
+    show();
+    await switchCodes();
+    await dialog("Keep both codes for now");
+    await click("Try again");
+    await screen.findByText(/Sign in again, then come back here/);
+    expect(screen.queryByText("Tried again, but nothing changed.")).toBeNull();
   });
 
   it("keeps saying to keep both codes until a clear answer, even after leaving the page", async () => {

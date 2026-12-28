@@ -123,6 +123,10 @@ export function RecoveryCodeRow({ recovery }: { recovery: RecoveryCodeState }) {
   const button = useRef<HTMLButtonElement>(null);
   const retry = useAttempt(recovery.refresh);
 
+  // The row can go while the dialog is open, when this device is removed from the account.
+  const { hold } = recovery;
+  useEffect(() => () => hold(false), [hold]);
+
   const show = (mode: "replace" | "settle") => {
     recovery.hold(true);
     setOpen(mode);
@@ -227,6 +231,8 @@ type Step =
   | { at: "result"; result: Exclude<RecoveryCodeOutcome, { outcome: "active" }> }
   | { at: "active" };
 
+const reasonOf = (result: RecoveryCodeOutcome) => ("why" in result ? result.why.reason : null);
+
 function ReplaceDialog({
   settle,
   biometrics,
@@ -293,7 +299,10 @@ function ReplaceDialog({
     // The page says it instead when this screen is gone.
     if (!live.current) return;
     told();
-    const same = step.at === "result" && step.result.outcome === result.outcome;
+    const same =
+      step.at === "result" &&
+      step.result.outcome === result.outcome &&
+      reasonOf(step.result) === reasonOf(result);
     setRepeats((n) => (same ? n + 1 : 0));
     setBusy(false);
     setStep(result.outcome === "active" ? { at: "active" } : { at: "result", result });

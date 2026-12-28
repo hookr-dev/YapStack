@@ -153,7 +153,8 @@ export function useRecoveryCode(account: string | null, connection: string): Rec
     status,
     stop,
     refresh,
-    switchCodes: () => switchCodes(account ?? ""),
+    // Only the dialog calls it, which isn't there without an account.
+    switchCodes: () => switchCodes(account!),
     told: () => account && remember(account, { untold: null }),
     dismiss,
     hold,
