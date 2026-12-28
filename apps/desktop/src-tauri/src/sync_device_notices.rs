@@ -431,5 +431,7 @@ pub(super) async fn read_list() -> Result<(), String> {
         return Ok(());
     };
     let vault_key = session.vault_key()?;
-    reanchor_roster(&mut session, &vault_key).await.map(|_| ())
+    reanchor_roster(&mut session, &vault_key).await?;
+    recovery_code::remember_after_joining(&session).await;
+    Ok(())
 }

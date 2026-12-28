@@ -184,6 +184,13 @@ fn load_anchors(server_url: &str, email: &str) -> Result<Vec<AccountAnchor>, Str
     Ok(anchors)
 }
 
+/// Whether this device has a saved anchor, not a forgotten one, for the session's account.
+pub(super) fn knows_account(s: &Session) -> Result<bool, String> {
+    Ok(load_anchors(&s.server_url, &s.email)?
+        .iter()
+        .any(|a| !a.forgotten && a.tenant_id == s.tenant_id))
+}
+
 /// Mark every anchor of the account forgotten, in every spelling. Routine sign-out MUST NOT.
 pub(super) fn forget_account_anchor(server_url: &str, email: &str) -> Result<(), String> {
     let _guard = session_store_lock()
@@ -643,6 +650,8 @@ pub(super) fn store_signed_in(
                 }
         })
         .collect();
+    // Remembered before anything is stored: whether this device ever knew the account.
+    let knew_account = knows_account(session)?;
     let mut saved = SavedList::none();
     for a in &counting {
         saved.include(a.roster_counter, a.roster_fingerprint.as_deref());
@@ -671,6 +680,9 @@ pub(super) fn store_signed_in(
     }
     store_session_and_cache_locked(session)?;
     store_anchor(session, Some(roster))?;
+    if !knew_account {
+        super::recovery_code::note_joined(session);
+    }
     note_added(session, before.as_deref(), &members_of(roster))?;
     // A staged pairing doesn't survive a sign-in (CRYPTO_SPEC §15.4).
     drop_staged_for_sign_in();

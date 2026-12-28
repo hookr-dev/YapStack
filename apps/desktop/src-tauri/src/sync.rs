@@ -8105,6 +8105,10 @@ pub async fn sync_signup(req: SignupArgs) -> Result<SignupResultDto, String> {
     store_session(&session)?;
     // A new account: its anchor replaces any that this address and email had before.
     replace_account_anchor(&session, &roster)?;
+    if let Err(e) = recovery_code::forget_recovery_code_notices(&session.server_url, &session.email)
+    {
+        tracing::warn!("recovery code: couldn't clear an earlier account's records: {e}");
+    }
     // A staged pairing doesn't survive a new account (CRYPTO_SPEC §15.4).
     drop_staged_for_sign_in();
     // The account password was typed here: save the enrolled set (CRYPTO_SPEC PD1).

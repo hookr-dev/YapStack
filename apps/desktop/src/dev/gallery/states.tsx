@@ -11,6 +11,7 @@ import { seededLibrary, type Library } from "./library";
 import { EmitOnMount } from "./EmitOnMount";
 import { AGENT_STATES } from "./agent-states";
 import { COPIED_LINE_STATES } from "./copied-line-states";
+import { INSIGHT_STATES } from "./insight-states";
 import { STATS_STATES } from "./stats-states";
 import { SESSION_STATS_STATES } from "./session-stats-states";
 import { RECOVERY_CODE_STATES } from "./recovery-code-states";
@@ -162,6 +163,7 @@ export const GALLERY: GalleryGroup[] = [
     })),
   },
   { title: "Connected AI apps", states: AGENT_STATES },
+  { title: "Live insights", states: INSIGHT_STATES },
   {
     title: "Session list",
     states: ([
