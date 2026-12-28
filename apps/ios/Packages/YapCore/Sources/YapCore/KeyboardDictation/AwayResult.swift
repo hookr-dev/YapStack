@@ -5,16 +5,16 @@ import Foundation
 /// dictation can be gone when it ends.
 public enum AwayResult: Equatable, Sendable {
     /// Words the App Group couldn't take. The keyboard keeps them in memory and places them itself.
-    case words(String, origin: DictationOrigin)
+    case words(String, duration: TimeInterval, origin: DictationOrigin)
     case failure(KeyboardFailure)
 
     /// Nil when there is nothing to show: the words went through `handOff`, or there were none.
     /// `handOff` returns whether the App Group took the words.
-    public static func of(_ outcome: InKeyboardOutcome, from origin: DictationOrigin, handOff: (String) -> Bool) -> AwayResult? {
+    public static func of(_ outcome: InKeyboardOutcome, from origin: DictationOrigin, handOff: (String, TimeInterval) -> Bool) -> AwayResult? {
         let audioSaved = !origin.startedInPrivateField
         switch outcome {
-        case let .text(text):
-            return handOff(text) ? nil : .words(text, origin: origin)
+        case let .text(text, duration):
+            return handOff(text, duration) ? nil : .words(text, duration: duration, origin: origin)
         case let .failed(failure):
             return .failure(.inKeyboard(failure, audioSaved: audioSaved))
         case .noWords:
@@ -28,7 +28,7 @@ public enum AwayResult: Equatable, Sendable {
     /// this one ended can say they were lost. It holds no text. A dictation outside a private
     /// field keeps its audio sealed for the app until its words are placed.
     public func record(heldAt now: Date = Date()) -> HeldWordsRecord? {
-        guard case let .words(_, origin) = self else { return nil }
+        guard case let .words(_, _, origin) = self else { return nil }
         let result = UndeliveredResult(requestID: origin.requestID, audio: origin.startedInPrivateField ? .nothingToSave : .saved)
         return HeldWordsRecord(result: result, heldAt: now)
     }

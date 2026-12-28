@@ -105,6 +105,8 @@ public struct RewriteInput: Sendable {
     /// the same row and the same Recents entry.
     public let id: UUID
     public let createdAt: Date
+    /// How long the captured audio was, or nil when it isn't known.
+    public let duration: TimeInterval?
     public let raw: String
     /// The field was private when the dictation started. It stays private wherever it goes in.
     public let startedInPrivateField: Bool
@@ -114,9 +116,10 @@ public struct RewriteInput: Sendable {
 
     public init(
         id: UUID = UUID(), raw: String, polished: String, slot: DictationSlot, config: AIConfig,
-        startedInPrivateField: Bool, createdAt: Date = Date()
+        startedInPrivateField: Bool, duration: TimeInterval?, createdAt: Date = Date()
     ) {
         self.id = id
+        self.duration = duration
         self.createdAt = createdAt
         self.raw = raw
         self.startedInPrivateField = startedInPrivateField

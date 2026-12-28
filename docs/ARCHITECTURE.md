@@ -928,7 +928,7 @@ When 3 seconds pass with no sound and no words yet, the pill shows "No sound fro
 
 ### Dictation History
 
-Dictation entries are persisted to SQLite via the `dictation_history` table (DB migration v10). Each entry stores: slot metadata (name, AI config, output action), input/output text, optional WAV file path and duration, and optional session ID correlation.
+Dictation entries are persisted to SQLite via the `dictation_history` table (DB migration v10). Each entry stores: slot metadata (name, AI config, output action), input/output text, optional WAV file path and duration, optional session ID correlation, and the kind of device it was made on (ADR 0017).
 
 - **DB CRUD**: `insertDictationHistory`, `listDictationHistory`, `listDictationAudio`, `deleteDictations`, `updateDictationHistorySessionId` in `lib/db.ts`
 - **Store**: `dictationHistory` state with `loadDictationHistory`, `deleteDictationHistoryEntry`, `clearDictationHistory` actions. Both read the audio paths from the database, delete the audio, then the rows. A row whose audio couldn't be deleted stays
@@ -942,7 +942,7 @@ The Stats page (`ListFilter { type: "stats" }`) and Dictation History's "This we
 
 - **Days** are local days on this computer. A row belongs to the day its UTC timestamp falls in under the offset in force at that moment, so a day with a clock change is 23 or 25 hours long. Weeks start on Monday. "Last 4 weeks" is this week and the three before it.
 - **Words** are Unicode words of `input_text`, what was said rather than what AI made of it. An entry with no text doesn't count as a dictation.
-- **Pace** is total words over total minutes across the newest 100 dictations of 3 seconds and 5 words or more, shown from 10 dictations and 200 words. iPhone dictations carry no duration, so they count everywhere but here.
+- **Pace** is total words over total minutes across the newest 100 dictations of 3 seconds and 5 words or more, shown from 10 dictations and 200 words. iPhone dictations saved before v38 have no duration, so they count everywhere but here.
 - **Recordings** are completed `transcription` sessions. A session with no stored duration uses the sum of its audio parts.
 - **Refresh**: `usePersonalStats` reloads while mounted when the dictation list, the session list, `syncAppliedSeq`, the local date or the time zone changes. `loadPersonalStats` runs one load at a time, and once more for changes during it.
 - **UI**: `components/stats/`. `DayGrid` shades a day in thirds of the four weeks' busiest day.

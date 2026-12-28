@@ -185,7 +185,7 @@ struct DictationSessionTests {
         let microphone = FakeMicrophone(amplitude: 0.5)
         let speech = FakeSpeech(.success("Hi there."))
         let session = try await dictate(into: microphone, speech: speech)
-        #expect(try await stop(session, speech) == .transcribed("Hi there."))
+        #expect(try await stop(session, speech) == .transcribed("Hi there.", duration: 1))
         #expect(inbox.pending().isEmpty)
         #expect(!microphone.fileExists)
         session.end()
@@ -206,7 +206,7 @@ struct DictationSessionTests {
         session.stop()
         session.end()
         speech.open.yield()
-        #expect(try await result() == .transcribed("Hi there."))
+        #expect(try await result() == .transcribed("Hi there.", duration: 1))
     }
 
     @Test func aDictationAfterAnInterruptionRestartsTheMicrophone() async throws {
@@ -268,7 +268,7 @@ struct DictationSessionTests {
         #expect(exchange.mailbox.take(requestID: opened.id) == nil)
         session.stop()
         speech.open.yield()
-        #expect(try await result(of: opened) == .transcribed("Words after the call."))
+        #expect(try await result(of: opened) == .transcribed("Words after the call.", duration: 1))
         session.end()
     }
 

@@ -175,7 +175,7 @@ function Dictation({ stats, period }: { stats: PersonalStats; period: StatsPerio
           wordsPerMinute !== null
             ? `From ${dictations} recent dictations of 3 seconds or more`
             : `Shown after ${PACE_NEEDS.dictations} dictations and ${PACE_NEEDS.words} words${
-                untimed ? ". iPhone and very short dictations don't count." : ""
+                untimed ? ". Very short dictations and older iPhone ones don't count." : ""
               }`
         }
         control={

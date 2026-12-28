@@ -4,16 +4,16 @@ import Testing
 
 struct InKeyboardOutcomeTests {
     @Test func finalTextIsKeptAndItsAudioDropped() {
-        let outcome = InKeyboardOutcome.finished(text: "Hi there", peak: 0)
-        #expect(outcome == .text("Hi there"))
+        let outcome = InKeyboardOutcome.finished(text: "Hi there", peak: 0, duration: 2.5)
+        #expect(outcome == .text("Hi there", duration: 2.5))
         #expect(!outcome.keepsAudio)
     }
 
     @Test func silenceIsNoSpeechAndSoundWithoutTextKeepsItsAudio() {
-        let silent = InKeyboardOutcome.finished(text: "", peak: InKeyboardOutcome.voicedPeak / 2)
+        let silent = InKeyboardOutcome.finished(text: "", peak: InKeyboardOutcome.voicedPeak / 2, duration: 1)
         #expect(silent == .noSpeech)
         #expect(!silent.keepsAudio)
-        let unheard = InKeyboardOutcome.finished(text: "", peak: InKeyboardOutcome.voicedPeak)
+        let unheard = InKeyboardOutcome.finished(text: "", peak: InKeyboardOutcome.voicedPeak, duration: 1)
         #expect(unheard == .noWords)
         #expect(unheard.keepsAudio)
     }
@@ -35,7 +35,7 @@ struct InKeyboardOutcomeTests {
         #expect(!holdOff.isHeldOff(now: now))
         holdOff.record(.failed(.microphone), at: now.addingTimeInterval(60))
         #expect(holdOff.isHeldOff(now: now.addingTimeInterval(60)))
-        holdOff.record(.text("ok"), at: now.addingTimeInterval(120))
+        holdOff.record(.text("ok", duration: 1), at: now.addingTimeInterval(120))
         #expect(!holdOff.isHeldOff(now: now.addingTimeInterval(120)))
     }
 

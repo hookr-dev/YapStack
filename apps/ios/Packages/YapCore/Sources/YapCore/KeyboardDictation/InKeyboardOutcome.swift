@@ -12,7 +12,8 @@ public enum InKeyboardFailure: Equatable, Sendable {
 
 /// How one dictation recorded inside the keyboard ended.
 public enum InKeyboardOutcome: Equatable, Sendable {
-    case text(String)
+    /// The words, and how long the captured audio was.
+    case text(String, duration: TimeInterval)
     /// Silence: nothing worth keeping.
     case noSpeech
     /// Sound, but the recognizer heard no words. The audio stays sealed for the app, which may
@@ -25,8 +26,8 @@ public enum InKeyboardOutcome: Equatable, Sendable {
     public static let voicedPeak: Float = 0.02
 
     /// After the user's Stop. Silence is no speech; sound without text is no words, not a failure.
-    public static func finished(text: String, peak: Float) -> InKeyboardOutcome {
-        if !text.isEmpty { return .text(text) }
+    public static func finished(text: String, peak: Float, duration: TimeInterval) -> InKeyboardOutcome {
+        if !text.isEmpty { return .text(text, duration: duration) }
         return peak < voicedPeak ? .noSpeech : .noWords
     }
 

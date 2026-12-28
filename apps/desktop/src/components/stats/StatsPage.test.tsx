@@ -164,7 +164,7 @@ describe("StatsPage", () => {
   it("says why there is no pace when enough was dictated", async () => {
     getPersonalStats.mockResolvedValue(personalStats({ "2026-12-23": [30, 900, 3] }));
     render(<StatsPage />, { wrapper: TooltipProvider });
-    await screen.findByText(/iPhone and very short dictations don't count/);
+    await screen.findByText(/Very short dictations and older iPhone ones don't count/);
   });
 
   it("says when there is nothing yet", async () => {
