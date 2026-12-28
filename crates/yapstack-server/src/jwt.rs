@@ -13,6 +13,10 @@ use uuid::Uuid;
 
 pub const ACCESS_TTL_SECS: i64 = 15 * 60;
 pub const REFRESH_TTL_SECS: i64 = 30 * 24 * 60 * 60;
+/// How long after a renewal the spent token may be shown again for the same answer
+/// (SYNC_SPEC §5.8). The app gives a renewal 30 s and tries again 5 s later, so this leaves
+/// room for three attempts.
+pub const REFRESH_RETRY_SECS: i64 = 2 * 60;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AccessClaims {
@@ -76,7 +80,18 @@ impl JwtKeys {
         client_id: Option<Uuid>,
         sid: Uuid,
     ) -> Result<String, jsonwebtoken::errors::Error> {
-        let now = Utc::now().timestamp();
+        self.issue_access_at(Utc::now().timestamp(), user, tenant, client_id, sid)
+    }
+
+    /// [`Self::issue_access`] as of `now` (Unix seconds).
+    pub(crate) fn issue_access_at(
+        &self,
+        now: i64,
+        user: Uuid,
+        tenant: Uuid,
+        client_id: Option<Uuid>,
+        sid: Uuid,
+    ) -> Result<String, jsonwebtoken::errors::Error> {
         let claims = AccessClaims {
             sub: user,
             tenant,
@@ -103,6 +118,19 @@ impl JwtKeys {
         jti: Uuid,
     ) -> Result<String, jsonwebtoken::errors::Error> {
         let now = Utc::now().timestamp();
+        self.issue_refresh_at(now, user, tenant, client_id, family, jti)
+    }
+
+    /// [`Self::issue_refresh`] as of `now` (Unix seconds).
+    pub(crate) fn issue_refresh_at(
+        &self,
+        now: i64,
+        user: Uuid,
+        tenant: Uuid,
+        client_id: Option<Uuid>,
+        family: Uuid,
+        jti: Uuid,
+    ) -> Result<String, jsonwebtoken::errors::Error> {
         let claims = RefreshClaims {
             sub: user,
             tenant,
