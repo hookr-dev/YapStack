@@ -117,9 +117,11 @@ fn open_library(app: &AppHandle, root: &Path) -> Result<PathBuf, String> {
     app.manage(runtime.clone());
     start_drain_if_enabled(app, &db_path, &runtime, &db_service);
 
-    crate::db::ensure_runtime_schema(&db_path, current_device_fingerprint().as_deref());
-    let dirs = crate::db::list_audio_part_directories(&db_path, &audio_dir);
-    crate::db::reconcile_audio_parts(&db_path, &dirs);
+    crate::db::ensure_runtime_schema(
+        &db_path,
+        &audio_dir,
+        current_device_fingerprint().as_deref(),
+    );
     for dir in crate::db::list_audio_part_directories(&db_path, &audio_dir) {
         crate::register_trusted_audio_dir(app, &dir);
     }
@@ -214,8 +216,12 @@ fn play(app: &AppHandle, path: &Path) -> Result<Value, String> {
         .app_data_dir()
         .map_err(|e| e.to_string())?
         .join("audio");
-    let path = &crate::playable(&crate::trusted_audio_dirs(app), &audio, &path.to_string_lossy())
-        .map_err(|status| format!("{} is not playable here ({status})", path.display()))?;
+    let path = &crate::playable(
+        &crate::trusted_audio_dirs(app),
+        &audio,
+        &path.to_string_lossy(),
+    )
+    .map_err(|status| format!("{} is not playable here ({status})", path.display()))?;
     let len = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
     let bytes = crate::read_file_range(path, 0, len - 1).map_err(|e| e.to_string())?;
     Ok(Value::String(B64.encode(bytes)))
