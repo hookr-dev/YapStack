@@ -1,2 +1,2 @@
 ### Added
-- **New dictations remember what kind of device made them:** a Mac, a Windows PC or an iPhone. Ones already on your computer stay unknown.
+- **The Stats page splits your words by device** if you dictate on both a Mac and a Windows PC that sync. New dictations remember which kind made them. Ones you already have count as "Not known".

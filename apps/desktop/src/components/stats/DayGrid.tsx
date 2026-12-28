@@ -151,6 +151,7 @@ export function DayGrid({
               })}
               {!oneWeek && (
                 <td className="p-1 text-right align-top text-2xs/4 tabular-nums">
+                  <span className="sr-only">Week of {shortDate(week[0].date)}: </span>
                   {week.reduce((n, day) => n + day.words, 0).toLocaleString()}
                 </td>
               )}

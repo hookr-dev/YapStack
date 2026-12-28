@@ -10,7 +10,7 @@ import type { PersonalStats, StatsCall, StatsDevice, StatsPeriod } from "@/lib/t
 import { cn } from "@/lib/utils";
 import { useAppStore, type StatsPeriodKey } from "@/stores/appStore";
 import { DayGrid } from "./DayGrid";
-import { minutes, percent, shortDate, usualRange } from "./format";
+import { minutes, percent, plural, shortDate, usualRange } from "./format";
 
 const PERIODS: { value: StatsPeriodKey; label: string }[] = [
   { value: "thisWeek", label: "This week" },
@@ -231,7 +231,7 @@ function Dictation({ stats, period }: { stats: PersonalStats; period: StatsPerio
             seconds={period.dictatedSeconds}
             of={
               period.timedDictations < period.dictations
-                ? `from ${period.timedDictations.toLocaleString()} of ${period.dictations.toLocaleString()}`
+                ? `from ${plural(period.timedDictations, "dictation")}`
                 : undefined
             }
           />

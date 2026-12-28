@@ -127,7 +127,13 @@ describe("StatsPage", () => {
     const totals = within(table)
       .getAllByRole("row")
       .map((row) => row.lastElementChild?.textContent);
-    expect(totals).toEqual(["Words", "1,200", "0", "0", "641"]);
+    expect(totals).toEqual([
+      "Words",
+      "Week of Nov 30: 1,200",
+      "Week of Dec 7: 0",
+      "Week of Dec 14: 0",
+      "Week of Dec 21: 641",
+    ]);
     await userEvent.click(screen.getByRole("button", { name: "This week" }));
     expect(within(table).queryByRole("columnheader", { name: "Words" })).toBeNull();
   });
@@ -144,7 +150,7 @@ describe("StatsPage", () => {
       return screen.findByText("142 words per minute");
     };
     await show(40, 5400);
-    expect(dictation().figure("Hours")).toBe("1.5 from 40 of 45");
+    expect(dictation().figure("Hours")).toBe("1.5 from 40 dictations");
     await show(45, 20);
     expect(dictation().figure("Minutes")).toBe("<1");
     await show(0, 0);
@@ -177,6 +183,32 @@ describe("StatsPage", () => {
     await userEvent.click(screen.getByRole("button", { name: "This week" }));
     expect(rows()).toEqual(["Mac0", "iPhone641"]);
     expect(screen.queryByText(/before YapStack noted the device/)).toBeNull();
+  });
+
+  it("shows no time and no devices in a week that has just begun", async () => {
+    getPersonalStats.mockResolvedValue({
+      ...FULL,
+      fourWeeks: {
+        ...FULL.fourWeeks,
+        devices: [
+          { device: "mac", words: 1200 },
+          { device: "windows", words: 641 },
+        ],
+      },
+      thisWeek: {
+        ...FULL.thisWeek,
+        dictations: 0,
+        words: 0,
+        dictatedSeconds: 0,
+        timedDictations: 0,
+        devices: [],
+      },
+    });
+    render(<StatsPage />, { wrapper: TooltipProvider });
+    await screen.findByText("Words by device");
+    await userEvent.click(screen.getByRole("button", { name: "This week" }));
+    expect(dictation().figure("Minutes")).toBe("0");
+    expect(screen.queryByText("Words by device")).toBeNull();
   });
 
   it("leaves devices out while only one kind is known", async () => {
