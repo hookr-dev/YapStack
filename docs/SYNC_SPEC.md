@@ -275,10 +275,14 @@ sets an automatic repair against the user. A peer that lacks the last two quaran
 changes and shows the line until it updates; its own `hidden = 1` counts everywhere
 (`tests/auto_hidden.rs`).
 
-### 4.4 Attribution column
+### 4.4 Attribution columns
 
 `sessions.recording_device_id` (synced, nullable) = the recorder's device fingerprint.
 It drives the remote-live view (§8) and the ownership-gated boot sweep in `db.rs`.
+
+`recording_device_type` on `sessions` and `dictation_history` (synced, nullable) = the kind
+of device that made the row (ADR 0017). It is written once and grants nothing. A peer that
+lacks it quarantines its changes and keeps the rows (`tests/recording_device_type.rs`).
 
 ### 4.5 Settings
 

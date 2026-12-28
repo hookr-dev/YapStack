@@ -907,5 +907,28 @@ pub fn migrations() -> Vec<Migration> {
             kind: MigrationKind::SyncTrigger,
             schema_effects: &[],
         },
+        Migration {
+            version: 38,
+            description: "add dictation_history.recording_device_type (the kind of device it was made on)",
+            // ADR 0017. A [`crate::DeviceType`]; NULL is unknown, as on every row from before.
+            // One ALTER per migration, like v35.
+            sql: r#"
+            ALTER TABLE dictation_history ADD COLUMN recording_device_type TEXT;
+        "#,
+            kind: MigrationKind::Plain,
+            schema_effects: &[SchemaObject::Column(
+                "dictation_history",
+                "recording_device_type",
+            )],
+        },
+        Migration {
+            version: 39,
+            description: "add sessions.recording_device_type (the kind of device it was started on)",
+            sql: r#"
+            ALTER TABLE sessions ADD COLUMN recording_device_type TEXT;
+        "#,
+            kind: MigrationKind::Plain,
+            schema_effects: &[SchemaObject::Column("sessions", "recording_device_type")],
+        },
     ]
 }

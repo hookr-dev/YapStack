@@ -949,6 +949,7 @@ Managed by the repo-owned command backend (`src-tauri/src/db_service.rs`, `src/l
 | `wav_duration_seconds` | REAL | Nullable. Legacy fallback when no `session_audio_parts` rows exist. |
 | `sort_order` | INTEGER | Default 0 |
 | `recording_device_id` | TEXT | Nullable (v16). Fingerprint of the device that recorded the session; synced. Drives the read-only "Live on <device>" view and the ownership-gated boot sweep (SYNC_SPEC §4.4, §8). |
+| `recording_device_type` | TEXT | Nullable (v39). The kind of device the recording was started on: 'mac', 'windows' or 'iphone' (`yapstack_schema::DeviceType`). `NULL` or anything else is unknown; typed notes are `NULL`. Written once ([ADR 0017](adr/0017-rows-say-what-kind-of-device-made-them.md)) |
 
 **segments**
 | Column | Type | Notes |
@@ -1041,9 +1042,10 @@ Indexes: `idx_session_folders_session(session_id)`, `idx_session_folders_folder(
 | `ai_prompt` | TEXT | AI prompt used (if ai_enabled) |
 | `output_action` | TEXT | 'paste', 'clipboard', or 'new-note' |
 | `wav_file_path` | TEXT | Nullable, absolute path to the captured audio file (WAV or MP3 — column name is legacy). |
-| `wav_duration_seconds` | REAL | Nullable, captured audio duration in seconds. |
+| `wav_duration_seconds` | REAL | Nullable. Seconds of audio captured, silence included. Set without `wav_file_path` on iPhone dictations, so it doesn't mean there is audio to play. |
 | `session_id` | TEXT | Nullable, correlated session ID (for new-note output) |
 | `created_at` | TEXT | `datetime('now')` |
+| `recording_device_type` | TEXT | Nullable (v38). The kind of device it was made on, as on `sessions` (ADR 0017) |
 
 Indexes: `idx_dictation_history_created(created_at)`, `idx_dictation_history_slot(slot_id)`.
 
@@ -1075,6 +1077,8 @@ Indexes: `idx_dictation_history_created(created_at)`, `idx_dictation_history_slo
 | 35 | `segments.auto_hidden_by TEXT` ([ADR 0016](adr/0016-the-users-hides-and-the-apps-are-separate-columns.md)). |
 | 36 | `segments.keep_visible INTEGER` (ADR 0016). |
 | 37 | `segments_fts` leaves out lines the app hid (ADR 0016). `SyncTrigger`. |
+| 38 | `dictation_history.recording_device_type TEXT` ([ADR 0017](adr/0017-rows-say-what-kind-of-device-made-them.md)). |
+| 39 | `sessions.recording_device_type TEXT` (ADR 0017). |
 
 **Runtime schema patches** (in `db::ensure_runtime_schema()`, applied at startup before the command backend serves queries):
 
