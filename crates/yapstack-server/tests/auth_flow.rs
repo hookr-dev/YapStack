@@ -2675,21 +2675,26 @@ fn jti(token: &str) -> uuid::Uuid {
         .jti
 }
 
-/// Make the renewal that spent `token` look `secs` seconds old.
-async fn renewed_ago(p: &Pair, token: &str, secs: i32) {
+/// Make the renewal that spent `token` look as if it was `hours` ago.
+async fn renewed_hours_ago(p: &Pair, token: &str, hours: i32) {
     let mut tx = yapstack_server::db::begin_tenant_tx(&p.pool, p.ws)
         .await
         .unwrap();
-    let done = sqlx::query(
-        "UPDATE refresh_tokens SET rotated_at = now() - make_interval(secs => $2) \
+    for sql in [
+        "UPDATE refresh_tokens SET issued_at = issued_at - make_interval(hours => $2), \
+             expires_at = expires_at - make_interval(hours => $2) \
+         WHERE id = (SELECT replaced_by FROM refresh_tokens WHERE id = $1)",
+        "UPDATE refresh_tokens SET rotated_at = rotated_at - make_interval(hours => $2) \
          WHERE id = $1 AND rotated_at IS NOT NULL",
-    )
-    .bind(jti(token))
-    .bind(f64::from(secs))
-    .execute(&mut *tx)
-    .await
-    .unwrap();
-    assert_eq!(done.rows_affected(), 1);
+    ] {
+        let done = sqlx::query(sql)
+            .bind(jti(token))
+            .bind(hours)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(done.rows_affected(), 1);
+    }
     tx.commit().await.unwrap();
 }
 
@@ -2715,17 +2720,50 @@ async fn a_renewal_whose_reply_was_lost_can_be_asked_for_again() {
     assert_eq!(renew(&p, refresh_of(&next)).await.unwrap(), lost);
 }
 
+/// The device slept through the reply. It gets the token it was given then, which has run out,
+/// and never a fresh one: renewing once more is what gets it going.
 #[tokio::test]
 #[ignore = "requires a live Postgres via DATABASE_URL"]
-async fn a_retry_counts_for_two_minutes_from_the_renewal() {
+async fn a_retry_hours_later_gets_the_old_access_token_and_renews_once_more() {
     let p = two_active_devices().await;
-    let lost = renew(&p, &p.second_refresh).await.unwrap();
-    renewed_ago(&p, &p.second_refresh, 100).await;
-    assert!(renew(&p, &p.second_refresh).await.is_some());
-    // A retry doesn't start the time again.
-    renewed_ago(&p, &p.second_refresh, 121).await;
-    assert!(renew(&p, &p.second_refresh).await.is_none());
-    assert!(renew(&p, refresh_of(&lost)).await.is_none(), "all of it");
+    renew(&p, &p.second_refresh).await.unwrap();
+    renewed_hours_ago(&p, &p.second_refresh, 9).await;
+    let again = renew(&p, &p.second_refresh).await.expect("a retry");
+    assert_eq!(renew(&p, &p.second_refresh).await.unwrap(), again);
+    let access = again["access_token"].as_str().unwrap();
+    let resp = get_auth(&p.app, "/sync/pull?since=0", access).await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "it has run out");
+
+    let next = renew(&p, refresh_of(&again)).await.unwrap();
+    let access = next["access_token"].as_str().unwrap();
+    let resp = get_auth(&p.app, "/sync/pull?since=0", access).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(second_tokens(&p).await, (3, 1));
+}
+
+/// Two spent tokens shown at once: both are refused, and neither waits for the other.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn two_spent_tokens_shown_at_once_are_both_refused() {
+    for _ in 0..5 {
+        let p = two_active_devices().await;
+        let second = renew(&p, &p.second_refresh).await.unwrap();
+        let third = renew(&p, refresh_of(&second)).await.unwrap();
+        renew(&p, refresh_of(&third)).await.unwrap();
+        let (held, pid) = hold_refresh_rows(&p, p.second).await;
+        let release = async {
+            wait_until_queued_behind(&p.pool, pid, 2).await;
+            held.commit().await.unwrap();
+        };
+        // `renew` panics on the 500 that a deadlock would be.
+        let (a, b, ()) = tokio::join!(
+            renew(&p, &p.second_refresh),
+            renew(&p, refresh_of(&second)),
+            release
+        );
+        assert!(a.is_none() && b.is_none());
+        assert_eq!(second_tokens(&p).await, (4, 0));
+    }
 }
 
 #[tokio::test]

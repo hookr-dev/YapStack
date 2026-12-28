@@ -13,10 +13,6 @@ use uuid::Uuid;
 
 pub const ACCESS_TTL_SECS: i64 = 15 * 60;
 pub const REFRESH_TTL_SECS: i64 = 30 * 24 * 60 * 60;
-/// How long after a renewal the spent token may be shown again for the same answer
-/// (SYNC_SPEC §5.8). The app gives a renewal 30 s and tries again 5 s later, so this leaves
-/// room for three attempts.
-pub const REFRESH_RETRY_SECS: i64 = 2 * 60;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AccessClaims {

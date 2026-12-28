@@ -20,6 +20,7 @@ pub const ALL: &[(&str, Scenario)] = &[
     ("storage-down", storage_down),
     ("removed-device", removed_device),
     ("expired-approval", expired_approval),
+    ("lost-renewal", lost_renewal),
     ("password-change", password_change),
     ("recovery-code", recovery_code),
     ("relay-restored", relay_restored),
@@ -635,6 +636,22 @@ fn get(url: &str, bearer: &str) -> Result<u16, String> {
     })
 }
 
+/// The status and body of a POST, sent as if by another program.
+fn post(url: &str, body: &serde_json::Value) -> Result<(u16, serde_json::Value), String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let sent = runtime.block_on(async {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()?;
+        let reply = client.post(url).json(body).send().await?;
+        Ok((reply.status().as_u16(), reply.json().await?))
+    });
+    sent.map_err(|e: reqwest::Error| e.to_string())
+}
+
 /// The relay's clock moves past the 15 minutes a sign-in token lasts, so the tokens really
 /// have expired.
 fn expire_tokens(w: &mut World, offset: &str, devs: &[Dev]) -> Result<(), String> {
@@ -691,6 +708,52 @@ fn expired_approval(w: &mut World, r: &mut Report) -> Result<(), String> {
             has(w, c, &note, "for whoever joins"),
             "approved with sync off, it gets everything",
         );
+        Ok(())
+    })();
+    w.own()?.set_clock("+0")?;
+    result
+}
+
+/// The relay renews a device's sign-in, but the reply never arrives and the device sleeps for
+/// hours. The app keeps running throughout.
+fn lost_renewal(w: &mut World, r: &mut Report) -> Result<(), String> {
+    let url = w.own()?.url.clone();
+    let mut account = w.account(&url);
+    let result = (|| {
+        let a = w.first_device("first", &mut account)?;
+        let b = w.device("slept")?;
+        w.join(b, a, &account)?;
+        w.settle(&url, &account, &[a, b], SOON)?;
+
+        // Renewed behind the app's back, so that it still holds the spent token.
+        let spent = w.on(b).credential("session-v1", "refresh_token")?;
+        let body = json!({ "refresh_token": spent });
+        let (code, lost) = post(&format!("{url}/auth/refresh"), &body)?;
+        ensure(code == 200, || format!("the renewal got {code}"))?;
+        expire_tokens(w, "+9h", &[b])?;
+
+        let meanwhile = w.write_note(b, "written after a lost renewal")?;
+        w.settle(&url, &account, &[a, b], SOON)?;
+        r.check(
+            has(w, a, &meanwhile, "written after a lost renewal"),
+            "it renews by itself and syncs on",
+        );
+        let now = w.on(b).credential("session-v1", "refresh_token")?;
+        r.check(
+            ensure(now != spent && json!(now) != lost["refresh_token"], || {
+                "it still holds the token whose reply was lost".into()
+            }),
+            "it renewed again at once",
+        );
+        let (code, _) = post(&format!("{url}/auth/refresh"), &body)?;
+        r.check(
+            ensure(code == 401, || format!("got {code}")),
+            "after that the spent token is refused",
+        );
+        w.wait("the sign-in has ended", SOON, |w| {
+            w.own()?.set_clock("+10h")?;
+            Ok(w.on(b).status()?["phase"] == json!("auth_expired"))
+        })?;
         Ok(())
     })();
     w.own()?.set_clock("+0")?;

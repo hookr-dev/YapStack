@@ -534,44 +534,46 @@ than "off". Signing in again as the same account keeps sync on if the device is 
 the signed roster, and the wizard starts the drain before it says sync resumed. The audio
 lane never refreshes; it reloads the persisted bearer.
 
-**A lost reply (CRYPTO_SPEC A12, proposed).** The relay commits a renewal before the app can
-save it, so an app that loses the reply still has the spent token. Showing it again returns
-the same two tokens, byte for byte, when all of these hold:
+**A lost reply (CRYPTO_SPEC A12).** The relay commits a renewal before the app can
+save it, so an app that loses the reply, or sleeps before it arrives, still has the spent
+token. Showing it again returns the same two tokens, byte for byte, when all of these hold:
 
-- the renewal was less than 2 minutes ago (`REFRESH_RETRY_SECS`), counted from the renewal and
-  not from the last retry;
 - its successor hasn't been renewed and nothing has been revoked;
 - the spent token was not itself handed out by a retry (`refresh_tokens.reissued`).
 
-Every other second use revokes the family. A retry makes no token row and neither token lasts
-longer for it. Asking at the same moment gives both requests the same answer, so there is
-always one chain.
+There is no time limit other than the spent token's own expiry, because a phone or laptop can
+sleep for hours at that moment. Every other second use revokes the family. A retry makes no
+token row. Asking at the same moment gives both requests the same answer, so there is always
+one chain.
+
+The access token is the original one, also when it has run out by then, and never a fresh one.
+The app sees that from the token's `exp` and the relay's `Date` header, not its own clock, and
+renews once more at once, with the successor. It does so once per attempt, so a wrong clock
+can't make it loop.
 
 "Used" means renewed. The access token issued beside the successor doesn't count: the relay
 checks its signature and keeps no record of it, and recording it would mean a database write
 on ordinary requests.
 
-The third condition makes a shared sign-in show. After a retry two holders may have the same
-token. Whoever renews it second ends the sign-in, however soon that is. Without the condition,
-someone who always renewed within 2 minutes of the owner would never be noticed.
+The second condition makes a shared sign-in show. After a retry two holders may have the same
+token, and whoever renews it second ends the sign-in. Without the condition, someone who
+always asked between two renewals of the owner would never be noticed.
 
-What someone with a copy of a refresh token gains:
+What this costs:
 
-| They show it | Before | Now |
-|---|---|---|
-| before the owner renews | a working sign-in until the owner's next renewal | the same; if the owner renews within 2 minutes, until the next renewal after that one |
-| within 2 minutes after the owner's renewal, before the next | refused, and the sign-in ends | the owner's current tokens: that device's access, content still encrypted, until the access token runs out (at most 15 minutes) or, if they renew too, until the second of the two renews |
-| later | refused, and the sign-in ends | the same |
+- A copy of a spent token stays usable while the device is idle, as a copy of the current one
+  already is. Before, showing it ended the sign-in. The device's next renewal ends that: from
+  then on, showing the copy, or renewing with what it returned, ends the sign-in.
+- One use that is never followed by a renewal isn't noticed. It gives that device's access to
+  the relay for at most 15 minutes from the renewal, and the content is still encrypted.
+- If the copy was of the current token and was renewed first, the device's next renewal is
+  answered like a retry, so the sign-in ends one renewal later than before.
+- Only one lost reply in a row is forgiven. After a second one the device signs in again.
 
-So one use inside the 2 minutes that is never followed by a renewal is not noticed. That is
-the cost of the exception.
-
-2 minutes, because the app gives a renewal 30 s and tries again 5 s later, which leaves room
-for three attempts. An app suspended for longer than that between the renewal and saving it
-has to sign in again, and so does one that loses the reply to two renewals in a row.
-
-The app needs no change: it already keeps its token and tries again when no reply came. A
-relay from before this refuses the retry, as it always did.
+Apps up to alpha.15 don't renew the second time by themselves. If the original access token
+has run out, one that was running takes it for the end of the sign-in and asks the user to
+sign in again, as with an older relay. One that was restarted before asking again carries on.
+A newer app on an older relay is refused the retry, as before.
 
 ### 5.9 Sign-out, change server, forget
 
@@ -920,7 +922,7 @@ device. A permanently dead device leaves an interrupted row, reclaimable via the
 | `POST /auth/signup` | none; per-IP 5/min; optional `X-YapStack-Invite` | create user + workspace + first device + roster |
 | `POST /auth/login/begin` | none; per-IP 120/min | `salt_enc` or a peppered decoy, plus a single-use 5-minute proof-of-possession nonce (A10) |
 | `POST /auth/login/finish` | none; per-IP 10/min | verifier check; device identity honoured only with a valid nonce + device-key proof verified against the stored key (A10); enrol unknown device pending; tokens + wraps + roster |
-| `POST /auth/refresh` | refresh JWT | rotation + reuse detection; the same answer again within 2 min if the reply was lost (§5.8); a declined device gets 401 `device_declined`, a removed one 401 `device_removed` |
+| `POST /auth/refresh` | refresh JWT | rotation + reuse detection; the same answer again if the reply was lost (§5.8); a declined device gets 401 `device_declined`, a removed one 401 `device_removed` |
 | `POST /pair/session` | access JWT of an **active** device whose sign-in (`sid`) hasn't ended; per-(tenant, IP) 120/min | opens the pairing session in `X-YapStack-Pair-Session` (32 hex digits) and its enrolment permission, owned by that sign-in, and ends the device's previous open ones; the user row is locked first, as at sign-in; an id in use, also by this device or by another account, is 409 `already_written`; 429 over the account's or the address's limit, 503 when the relay is full, and then a device's previous session ends too |
 | `PUT /pair/message?slot=1…6` | the session id; slots 2, 4 and 5 also the access JWT of the device that opened it; per-IP 60/min, counted only for open sessions | the body is the message, 1 byte to 4 KiB (413); the same bytes again succeed and change nothing, others get 409 `already_written`; 404 for no such session |
 | `GET /pair/message?slot=1…6` | the session id; same limit | the message, after up to 25 s; 204 when none came, 404 once the session is over |
@@ -997,7 +999,9 @@ every 5 minutes for every account by `yapstack_sweep_pair_permissions()`, a secu
 function the serving role may call, so none stays more than 15 minutes. Sign-out, reuse
 detection and a password change revoke tokens before they delete permissions. Before that,
 sign-out takes the user row `FOR SHARE` and the caller's device row; a password change takes
-the user row `FOR UPDATE`; reuse detection takes only the token row it was given, and a retry (§5.8) then that of its successor. The pairing upload takes every device row of its list before
+the user row `FOR UPDATE`; a renewal takes both `FOR SHARE`. Renewals
+and sign-outs of one sign-in then go one at a time (`auth::lock_sign_in`), because each locks
+the token it was shown and may then change the others. The pairing upload takes every device row of its list before
 the permission; after that it only reads the caller's token row, without locking it. A paired sign-in holds the permission and then only inserts its new tokens, which waits
 for no existing token row. So no two of them wait for each other.
 
@@ -1009,6 +1013,7 @@ pairing; a pairing that commits first makes the device active, and the decline i
 `already_approved`, also between the upload and N's sign-in.
 
 Routes that start or end sign-ins lock the rows they need in one order: user, device, refresh
+tokens. A renewal and a sign-out take the lock of their sign-in between the device and the
 tokens. A password change checks its caller once it has the user row, and keeps that device
 row locked, so a removal either waits for the change or is seen by it.
 
@@ -1284,7 +1289,7 @@ onboarding completes.
 | I2 | Cross-tenant reads are denied at the API | `sync_flow::cross_tenant_reads_are_denied_at_the_api`, `rls_nonowner_flow::*` |
 | I3 | `changeset_seq` is dense, monotonic, commit-ordered, gap-free under concurrency | `sync_flow::push_assigns_dense_seqs_and_is_idempotent`, `concurrent_pushes_are_gap_free_and_monotonic` |
 | I4 | Reused `client_seq` with different content is rejected, identical retry deduplicated | `sync_flow::push_rejects_seq_regression_but_allows_identical_retry` |
-| I5 | Refresh-token reuse revokes the family, except a retry within 2 minutes whose successor wasn't renewed; that returns the same tokens and never starts a second chain, and two holders are noticed at the next renewal (§5.8) | `auth_flow::signup_login_refresh_and_reuse_detection`, `a_renewal_whose_reply_was_lost_can_be_asked_for_again`, `a_retry_*`, `two_holders_of_a_sign_in_are_noticed_at_the_next_renewal`, `concurrent_renewals_with_one_token_make_one_chain`; `sign_out_flow::a_lost_renewal_cannot_be_asked_for_again_after_signing_out`; `decline_flow::a_declined_device_loses_its_sign_in_and_is_told_why` |
+| I5 | Refresh-token reuse revokes the family, except a retry whose successor wasn't renewed; that returns the same tokens and never starts a second chain, and two holders are noticed at the next renewal (§5.8) | `sync_e2e` `lost-renewal`; `auth_flow::signup_login_refresh_and_reuse_detection`, `a_renewal_whose_reply_was_lost_can_be_asked_for_again`, `a_retry_*`, `two_holders_of_a_sign_in_are_noticed_at_the_next_renewal`, `concurrent_renewals_with_one_token_make_one_chain`; `sign_out_flow::a_lost_renewal_cannot_be_asked_for_again_after_signing_out`; `decline_flow::a_declined_device_loses_its_sign_in_and_is_told_why` |
 | I6 | Roster counter strictly increases; concurrent uploads are compare-and-set safe | `auth_flow::roster_counter_anti_rollback_rejects_stale_or_equal`, `concurrent_roster_uploads_are_compare_and_set_safe` |
 | I7 | Only an active caller may write the roster; a pending device enrols pending and is promoted by a roster | `auth_flow::pending_caller_put_roster_forbidden_active_accepted`, `unknown_device_enrolls_pending_then_roster_promotes` |
 | I8 | Auth throttles cannot be rotated by a spoofed `X-Forwarded-For` | `client_ip_spoof::*` |
@@ -1492,7 +1497,6 @@ bump. The AAD binding is not relaxed.
 | Push wire budget (several entries) / relay max batch | 1.5 MB / 1 000 changes, 5 MiB raw | `outbox.rs`, `yapstack-common` |
 | Pull page | 500 (relay default 500, max 2 000), and at most 8 MiB raw unless a single change is larger | `outbox.rs`, `pull.rs`, `yapstack-common` |
 | Access / refresh token TTL | 15 min / 30 days | `jwt.rs` |
-| Asking again for a lost renewal | 2 min from the renewal | `jwt.rs` |
 | Presigned URL TTL | 15 min | `config.rs` |
 | GC interval / grace | 24 h / 7 days | `config.rs` |
 | Rate limits per minute | push 120 per (tenant, IP); login 10; signup 5; pairing messages 60 per IP | `config.rs` |

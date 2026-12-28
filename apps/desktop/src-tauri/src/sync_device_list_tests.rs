@@ -37,6 +37,13 @@ struct Relay {
     signed_out: Vec<String>,
     /// `POST /auth/refresh` is refused with this code.
     refresh_refused: Option<&'static str>,
+    /// Answers to `POST /auth/refresh`, oldest first: access and refresh token, or `None` for a
+    /// reply that never arrives. Nothing left means `a2` and `r2`.
+    renewals: Vec<Option<(String, &'static str)>>,
+    /// Refresh tokens `POST /auth/refresh` was sent.
+    renewed_with: Vec<String>,
+    /// The `date` header of every answer, if any.
+    date: Option<String>,
     /// `GET /devices` is refused with a 401, as for an access token that ran out.
     devices_expired: bool,
 }
@@ -171,7 +178,17 @@ impl Relay {
                 .push(sent["refresh_token"].as_str().unwrap().to_string());
             ok(serde_json::json!({}))
         } else if request.starts_with("POST /auth/refresh") {
+            let sent: serde_json::Value = serde_json::from_str(body).unwrap();
+            self.renewed_with
+                .push(sent["refresh_token"].as_str().unwrap().to_string());
+            let next = (!self.renewals.is_empty()).then(|| self.renewals.remove(0));
             match self.refresh_refused {
+                None if next.is_some() => next.unwrap().and_then(|(access, refresh)| {
+                    ok(serde_json::json!({
+                        "access_token": access, "refresh_token": refresh,
+                        "tenant_id": Uuid::from_u128(77),
+                    }))
+                }),
                 Some(code) => Some(("401 Unauthorized", serde_json::json!({ "code": code }))),
                 None => ok(serde_json::json!({ "access_token": "a2", "refresh_token": "r2" })),
             }
@@ -241,13 +258,17 @@ fn serve(relay: Relay) -> (String, Arc<Mutex<Relay>>) {
             let mut body = vec![0; length];
             sock.read_exact(&mut body).unwrap();
             let body = String::from_utf8(body).unwrap();
-            let Some((status, json)) = shared.lock().unwrap().answer(&request, &body) else {
+            let mut relay = shared.lock().unwrap();
+            let Some((status, json)) = relay.answer(&request, &body) else {
                 continue;
             };
+            let date = relay.date.as_ref().map(|d| format!("date: {d}\r\n"));
+            let date = date.unwrap_or_default();
+            drop(relay);
             let json = json.to_string();
             let _ = write!(
                 sock.get_mut(),
-                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n\
+                "HTTP/1.1 {status}\r\n{date}content-type: application/json\r\n\
                  content-length: {}\r\nconnection: close\r\n\r\n{json}",
                 json.len()
             );
@@ -1328,6 +1349,73 @@ async fn an_ordinary_expiry_still_says_sign_in_again() {
     assert_eq!(status.phase, "auth_expired");
     assert!(!device_notices::was_removed(&s).unwrap());
     reset_published_lane_state(None);
+    clear_session().unwrap();
+}
+
+/// An access token that runs out `minutes` after `now`.
+fn access_token(now: chrono::DateTime<chrono::Utc>, minutes: i64) -> String {
+    let exp = now.timestamp() + minutes * 60;
+    let claims = serde_json::json!({ "exp": exp }).to_string();
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    format!("h.{}.s", b64.encode(claims))
+}
+
+/// The reply to a renewal is lost, and the device sleeps. When it asks again it gets the same
+/// answer, whose access token has run out by then, and renews once more.
+#[tokio::test]
+async fn a_lost_renewal_is_asked_for_again_and_renewed_at_once() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let now = chrono::Utc::now();
+    let (slept, fresh) = (access_token(now, -9 * 60), access_token(now, 15));
+    let (url, relay) = serve(Relay {
+        renewals: vec![None, Some((slept, "r2")), Some((fresh.clone(), "r3"))],
+        date: Some(now.to_rfc2822()),
+        ..Default::default()
+    });
+    start_clean(&url);
+    let mut s = signed_in_as_one(&url, &list(5, &[1]));
+    s.refresh_token = Some("r1".into());
+    store_session(&s).unwrap();
+
+    let lost = refresh_access_token().await;
+    assert!(matches!(
+        lost,
+        Err(RefreshFailure::Network(_) | RefreshFailure::Transient(_))
+    ));
+    assert_eq!(refresh_access_token().await.unwrap(), fresh);
+    assert_eq!(relay.lock().unwrap().renewed_with, ["r1", "r1", "r2"]);
+    let saved = load_session().unwrap().unwrap();
+    assert_eq!(saved.bearer, fresh);
+    assert_eq!(saved.refresh_token.as_deref(), Some("r3"));
+    clear_session().unwrap();
+}
+
+/// This computer's clock doesn't decide whether a token has run out, in either direction, and
+/// a relay whose tokens always look expired is asked twice, not for ever.
+#[tokio::test]
+async fn a_wrong_clock_never_makes_renewals_loop() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let now = chrono::Utc::now();
+    let day = chrono::Duration::days(1);
+    for (relay_time, minutes, asked) in [
+        (now - day, 15, 1),
+        (now + day, 15, 1),
+        (now + day, -60, 2),
+        (now, -60, 2),
+    ] {
+        let answer = || Some((access_token(relay_time, minutes), "r2"));
+        let (url, relay) = serve(Relay {
+            renewals: vec![answer(), answer(), answer()],
+            date: Some(relay_time.to_rfc2822()),
+            ..Default::default()
+        });
+        start_clean(&url);
+        let mut s = signed_in_as_one(&url, &list(5, &[1]));
+        s.refresh_token = Some("r1".into());
+        store_session(&s).unwrap();
+        refresh_access_token().await.unwrap();
+        assert_eq!(relay.lock().unwrap().renewed_with.len(), asked);
+    }
     clear_session().unwrap();
 }
 
