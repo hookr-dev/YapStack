@@ -21,8 +21,7 @@ import type {
 } from "openai/resources/responses/responses";
 import { Marked } from "marked";
 import DOMPurify from "dompurify";
-import type { DbSegment } from "./db";
-import type { DbDictationHistory } from "./db";
+import { parseDbTimestampMs, type DbDictationHistory, type DbSegment } from "./db";
 import type { ToolCallResult } from "./ai-tools";
 import type { FolderTreeNode } from "./folder-tree";
 import {
@@ -670,7 +669,7 @@ export function assembleSessionCandidates(
 ): string {
   if (candidates.length === 0) return "";
   const lines = candidates.map((c) => {
-    const date = c.date ? new Date(c.date).toLocaleDateString() : "";
+    const date = c.date ? new Date(parseDbTimestampMs(c.date)).toLocaleDateString() : "";
     const folder = c.folderPath ? ` folder="${c.folderPath}"` : "";
     return `- session_id=${c.id} title="${c.title || "Untitled"}" date=${date}${folder}`;
   });
@@ -682,7 +681,7 @@ export function assembleSessionCandidates(
 export function assembleDictationContext(entries: DbDictationHistory[]): string {
   return entries
     .map((e) => {
-      const date = new Date(e.created_at);
+      const date = new Date(parseDbTimestampMs(e.created_at));
       const dateStr = date.toLocaleDateString(undefined, {
         month: "short",
         day: "numeric",
