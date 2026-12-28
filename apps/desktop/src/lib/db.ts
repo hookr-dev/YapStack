@@ -302,10 +302,9 @@ export async function createSession(
   const db = await getReadyDb();
   // `recording_device_id` stamps the recorder's fingerprint (LIVE_SESSION_STATE D2);
   // NULL when sync is not configured, degrading to today's single-device semantics.
-  // `recording_device_type` is where the session started and never changes (ADR 0017).
   await db.execute(
-    "INSERT INTO sessions (id, source, recording_device_id, recording_device_type) VALUES ($1, $2, $3, $4)",
-    [id, source, recordingDeviceId, thisDeviceType],
+    "INSERT INTO sessions (id, source, recording_device_id) VALUES ($1, $2, $3)",
+    [id, source, recordingDeviceId],
   );
 }
 

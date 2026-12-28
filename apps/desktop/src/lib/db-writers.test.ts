@@ -41,13 +41,13 @@ describe("createSession attribution (LIVE_SESSION_STATE D2)", () => {
     await createSession("s1", "MicOnly", "AAAABBBBCCCCDDDD");
     const [query, values] = lastCall();
     expect(query).toContain("recording_device_id");
-    expect(values).toEqual(["s1", "MicOnly", "AAAABBBBCCCCDDDD", "windows"]);
+    expect(values).toEqual(["s1", "MicOnly", "AAAABBBBCCCCDDDD"]);
   });
 
-  it("without sync has no fingerprint, and still says what kind of device it was", async () => {
+  it("writes NULL when sync is not configured (single-device semantics)", async () => {
     await createSession("s2", "MicOnly");
     const [, values] = lastCall();
-    expect(values).toEqual(["s2", "MicOnly", null, "windows"]);
+    expect(values).toEqual(["s2", "MicOnly", null]);
   });
 });
 

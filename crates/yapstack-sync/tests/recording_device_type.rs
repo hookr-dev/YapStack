@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! ADR 0017 between devices: what kind of device made a dictation or recording reaches every
+//! ADR 0017 between devices: what kind of device made a dictation reaches every
 //! device that knows the column, and a device that doesn't loses no row and changes none.
 
 use rusqlite::Connection;
@@ -21,7 +21,7 @@ struct Pair {
 }
 
 impl Pair {
-    /// `a` is up to date and holds a dictation and a session. `b` runs the build up to
+    /// `a` is up to date and holds an iPhone dictation. `b` runs the build up to
     /// `b_newest`. Neither has synced.
     fn new(b_newest: i64) -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -34,9 +34,7 @@ impl Pair {
         dictate(pair.a.conn(), "from-a");
         run(
             pair.a.conn(),
-            "UPDATE dictation_history SET recording_device_type = 'iphone';
-             INSERT INTO sessions (id, title, source, recording_device_type)
-             VALUES ('s', 'Standup', 'MicOnly', 'windows');",
+            "UPDATE dictation_history SET recording_device_type = 'iphone'",
         );
         pair
     }
@@ -78,33 +76,19 @@ fn dictation(id: &str, words: &str, last: Option<&str>) -> (String, String, f64,
     (id.into(), words.into(), 4.5, last.map(Into::into))
 }
 
-fn session(conn: &Connection) -> (String, Option<String>) {
-    conn.query_row(
-        "SELECT title, recording_device_type FROM sessions WHERE id = 's'",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )
-    .unwrap()
-}
-
 #[tokio::test]
 async fn the_type_reaches_the_other_device_and_outlives_edits_there() {
     let p = Pair::new(NEW);
     p.meet().await;
     run(
         p.b.conn(),
-        "UPDATE dictation_history SET output_text = 'Hello.';
-         UPDATE sessions SET title = 'Renamed';",
+        "UPDATE dictation_history SET output_text = 'Hello.'",
     );
     p.meet().await;
     for db in [&p.a, &p.b] {
         assert_eq!(
             dictations(db.conn(), "recording_device_type"),
             [dictation("from-a", "Hello.", Some("iphone"))]
-        );
-        assert_eq!(
-            session(db.conn()),
-            ("Renamed".into(), Some("windows".into()))
         );
     }
 }
@@ -127,8 +111,7 @@ async fn a_device_on_the_previous_version_keeps_syncing() {
 
     run(
         p.b.conn(),
-        "UPDATE dictation_history SET output_text = 'Hello.' WHERE id = 'from-a';
-         UPDATE sessions SET title = 'Renamed';",
+        "UPDATE dictation_history SET output_text = 'Hello.' WHERE id = 'from-a'",
     );
     p.meet().await;
     let expected = [
@@ -144,12 +127,6 @@ async fn a_device_on_the_previous_version_keeps_syncing() {
     migrate(p.b.conn(), OLD + 1..=NEW);
     p.meet().await;
     assert_eq!(dictations(p.b.conn(), "recording_device_type"), expected);
-    for db in [&p.a, &p.b] {
-        assert_eq!(
-            session(db.conn()),
-            ("Renamed".into(), Some("windows".into()))
-        );
-    }
     let waiting = quarantine::replay_status(p.b.conn()).unwrap();
     assert_eq!((waiting.waiting, waiting.failed), (0, 0));
 }

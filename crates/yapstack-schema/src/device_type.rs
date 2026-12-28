@@ -1,6 +1,6 @@
-//! The kinds of device that make dictations and recordings.
+//! The kinds of device that make dictations.
 
-/// What `recording_device_type` holds on `dictation_history` and `sessions` (ADR 0017).
+/// What `recording_device_type` holds on `dictation_history` (ADR 0017).
 /// `vectors/device_types.json` lists the stored values; the desktop's TypeScript, which
 /// writes its own rows, is tested against the same file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

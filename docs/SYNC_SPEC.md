@@ -280,8 +280,8 @@ changes and shows the line until it updates; its own `hidden = 1` counts everywh
 `sessions.recording_device_id` (synced, nullable) = the recorder's device fingerprint.
 It drives the remote-live view (§8) and the ownership-gated boot sweep in `db.rs`.
 
-`recording_device_type` on `sessions` and `dictation_history` (synced, nullable) = the kind
-of device that made the row (ADR 0017). It is written once and grants nothing. A peer that
+`dictation_history.recording_device_type` (synced, nullable) = the kind of device that made
+the dictation (ADR 0017). It is written once and grants nothing. A peer that
 lacks it quarantines its changes and keeps the rows (`tests/recording_device_type.rs`).
 
 ### 4.5 Settings
@@ -1206,8 +1206,9 @@ onboarding completes.
 ## 11. Versioning and evolution
 
 - **Additive-only schema changes between releases** (decision report §6.2). A new
-  synced column must be added in `yapstack-schema` migrations (wrapped through `crsql_alter` on a
-  CRR DB by `run_migrations`) **and** registered in `OUT_OF_BAND_ALTERS`. A new synced
+  synced column is one `ALTER TABLE` migration in `yapstack-schema`, which `run_migrations` wraps
+  through `crsql_alter` on a CRR DB. `OUT_OF_BAND_ALTERS` is only for the columns the front end
+  used to add at runtime (§4.3); nothing new goes in it. A new synced
   table is a `CreateSyncTable` migration (§4.3) and ships gated (§4.1, §9.3); it never
   bumps `SYNC_SCHEMA_VERSION`.
 - `SYNC_SCHEMA_VERSION` (1) and `CRSQLITE_ENGINE_VERSION` (16003) are bound into every
