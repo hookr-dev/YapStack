@@ -163,8 +163,8 @@ function Loaded({ stats, periodKey }: { stats: PersonalStats; periodKey: StatsPe
         <Sessions stats={stats} period={period} />
         <p className="-mt-4 px-1 text-xs text-muted-foreground">
           {syncing
-            ? "Includes what has synced from your other devices. iPhone recordings don't count toward your pace or usual share."
-            : "Only counts what's on this device."}
+            ? "Includes what has synced from your other computers."
+            : "Only counts what's on this computer."}
         </p>
       </div>
     </ScrollArea>
@@ -229,7 +229,7 @@ function Dictation({ stats, period }: { stats: PersonalStats; period: StatsPerio
           wordsPerMinute !== null
             ? `From ${dictations} recent dictations of 3 seconds or more`
             : `Shown after ${PACE_NEEDS.dictations} dictations and ${PACE_NEEDS.words} words${
-                untimed ? ". iPhone and very short dictations don't count." : ""
+                untimed ? ". Very short dictations don't count." : ""
               }`
         }
         control={

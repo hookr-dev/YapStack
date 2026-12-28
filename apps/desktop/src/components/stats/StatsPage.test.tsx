@@ -183,19 +183,19 @@ describe("StatsPage", () => {
   it("says why there is no pace when enough was dictated", async () => {
     getPersonalStats.mockResolvedValue(personalStats({ "2026-12-23": [30, 900, 3] }));
     render(<StatsPage />, { wrapper: TooltipProvider });
-    await screen.findByText(/iPhone and very short dictations don't count/);
+    await screen.findByText(/Very short dictations don't count/);
   });
 
-  it("says whether other devices count", async () => {
+  it("says whether other computers count", async () => {
     const { syncConfig } = useAppStore.getState();
     const sync = (syncEnabled: boolean) =>
       act(() => useAppStore.setState({ syncConfig: { ...syncConfig, syncEnabled } }));
     render(<StatsPage />, { wrapper: TooltipProvider });
     await screen.findByText("142 words per minute");
     sync(false);
-    expect(screen.getByText("Only counts what's on this device.")).toBeTruthy();
+    expect(screen.getByText("Only counts what's on this computer.")).toBeTruthy();
     sync(true);
-    expect(screen.getByText(/^Includes what has synced from your other devices\. /)).toBeTruthy();
+    expect(screen.getByText("Includes what has synced from your other computers.")).toBeTruthy();
     useAppStore.setState({ syncConfig });
   });
 
