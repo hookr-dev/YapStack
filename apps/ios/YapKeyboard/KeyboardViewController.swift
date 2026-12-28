@@ -877,9 +877,9 @@ final class KeyboardViewController: UIInputViewController {
             return
         }
         switch outcome {
-        case let .text(text):
+        case let .text(text, duration):
             dictation.discardCapture()
-            deliver(text, startedPrivate: origin.startedInPrivateField)
+            deliver(text, duration: duration, startedPrivate: origin.startedInPrivateField)
         case .noSpeech:
             state.phase = .failed(.dictation(.transcription(.noSpeech, audio: .nothingToSave)))
         case .noWords:
@@ -904,8 +904,8 @@ final class KeyboardViewController: UIInputViewController {
 
     private func handOff(_ outcome: InKeyboardOutcome, of dictation: InKeyboardDictation, from origin: DictationOrigin) {
         var handedOff = false
-        let away = AwayResult.of(outcome, from: origin) { text in
-            handedOff = (try? exchange?.handOff(.transcribed(text), from: origin)) != nil
+        let away = AwayResult.of(outcome, from: origin) { text, duration in
+            handedOff = (try? exchange?.handOff(.transcribed(text, duration: duration), from: origin)) != nil
             return handedOff
         }
         if handedOff { dictation.discardCapture() }
@@ -1080,8 +1080,8 @@ final class KeyboardViewController: UIInputViewController {
         if let away = Self.resultWhileAway {
             Self.resultWhileAway = nil
             switch away {
-            case let .words(text, origin):
-                placeHeld(text, origin: origin)
+            case let .words(text, duration, origin):
+                placeHeld(text, duration: duration, origin: origin)
             case let .failure(failure):
                 state.phase = .failed(failure)
             }
@@ -1101,8 +1101,8 @@ final class KeyboardViewController: UIInputViewController {
         let inPlace = DictationOrigin.insertsInPlace(pending, stored: origin, document: fingerprint)
         stopLevel()
         switch result.outcome {
-        case let .transcribed(text):
-            place(text, startedPrivate: startedPrivate, inPlace: inPlace)
+        case let .transcribed(text, duration):
+            place(text, duration: duration, startedPrivate: startedPrivate, inPlace: inPlace)
         case let .failed(failure):
             state.phase = .failed(.dictation(failure))
         }
@@ -1110,12 +1110,12 @@ final class KeyboardViewController: UIInputViewController {
 
     /// Words the App Group couldn't take from this keyboard's own dictation, placed like a result
     /// from the mailbox. Their audio goes once they are.
-    private func placeHeld(_ text: String, origin: DictationOrigin) {
+    private func placeHeld(_ text: String, duration: TimeInterval, origin: DictationOrigin) {
         Self.saveHeldWords(nil)
         // A hand-off that failed partway can leave its request pending with no result.
         if exchange?.pendingRequest.read() == origin.requestID { exchange?.pendingRequest.clear() }
         place(
-            text, startedPrivate: origin.startedInPrivateField,
+            text, duration: duration, startedPrivate: origin.startedInPrivateField,
             inPlace: DictationOrigin.insertsInPlace(origin.requestID, stored: origin, document: fingerprint)
         )
         Self.discardHeldCapture?()
@@ -1123,7 +1123,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     /// Text goes in where the dictation started if the field is as it was; otherwise it waits in the strip.
-    private func place(_ text: String, startedPrivate: Bool, inPlace: Bool) {
+    private func place(_ text: String, duration: TimeInterval?, startedPrivate: Bool, inPlace: Bool) {
         if !inPlace {
             // Polish is instant and local. The slot's rewrite runs when the user taps Insert,
             // into whatever field is open then.
@@ -1133,7 +1133,8 @@ final class KeyboardViewController: UIInputViewController {
                 if let polished = pipeline.polish(text, slot: slot, words: settings.words) {
                     state.rescued = RescuedDictation(text: polished)
                     let input = RewriteInput(
-                        raw: text, polished: polished, slot: slot, config: settings.config, startedInPrivateField: startedPrivate
+                        raw: text, polished: polished, slot: slot, config: settings.config, startedInPrivateField: startedPrivate,
+                        duration: duration
                     )
                     rescuedRewrite = input
                     remember(input, ai: .skipped)
@@ -1142,7 +1143,7 @@ final class KeyboardViewController: UIInputViewController {
                 state.rescued = RescuedDictation(text: text)
             }
         } else {
-            deliver(text, startedPrivate: startedPrivate)
+            deliver(text, duration: duration, startedPrivate: startedPrivate)
         }
         loadRecent()
     }
@@ -1162,7 +1163,7 @@ final class KeyboardViewController: UIInputViewController {
     /// Applies the chosen slot to a dictation's text: its style and personal words, then its AI
     /// rewrite if it has one. A rewrite that fails or can't run leaves the polished text, inserted
     /// with the reason; nothing else is tried.
-    private func deliver(_ raw: String, startedPrivate: Bool) {
+    private func deliver(_ raw: String, duration: TimeInterval?, startedPrivate: Bool) {
         let settings = SlotSettings.load()
         state.slots = settings.options
         state.slotID = settings.current?.id
@@ -1174,7 +1175,10 @@ final class KeyboardViewController: UIInputViewController {
             state.phase = .failed(.dictation(.transcription(.noSpeech, audio: .nothingToSave)))
             return
         }
-        let input = RewriteInput(raw: raw, polished: polished, slot: slot, config: settings.config, startedInPrivateField: startedPrivate)
+        let input = RewriteInput(
+            raw: raw, polished: polished, slot: slot, config: settings.config, startedInPrivateField: startedPrivate,
+            duration: duration
+        )
         guard input.mayRewrite(fieldNowPrivate: suggestionPolicy.isPrivateField) else {
             insert(polished)
             remember(input, ai: .off)

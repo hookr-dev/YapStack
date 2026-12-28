@@ -3253,7 +3253,7 @@ mod tests {
         a.execute("UPDATE segments SET hidden = 1 WHERE id = 'g2'", [])
             .unwrap();
         let before = version(a);
-        assert_eq!(run_migrations(a).unwrap(), vec![33, 34, 35, 36, 37]);
+        assert_eq!(run_migrations(a).unwrap(), vec![33, 34, 35, 36, 37, 38]);
         renumber(a);
         assert_eq!(version(a), before, "nothing to sync");
         assert_crr_triggers_fresh(a);
@@ -3349,6 +3349,50 @@ mod tests {
         .unwrap()
         .map(|r| r.unwrap())
         .collect()
+    }
+
+    fn check_rows_from_before_v38(conn: &Connection) {
+        let known: Option<String> = conn
+            .query_row(
+                "SELECT recording_device_type FROM dictation_history WHERE id = 'd1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(known, None, "a computer doesn't label the rows it has");
+        assert_eq!(found(conn, "dictations_fts", "budget"), ["d1"]);
+        conn.execute_batch("UPDATE dictation_history SET output_text = 'Penguin.' WHERE id = 'd1'")
+            .unwrap();
+        assert_eq!(found(conn, "dictations_fts", "penguin"), ["d1"]);
+    }
+
+    #[test]
+    fn v38_leaves_existing_rows_unknown() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations_list(&conn, &migrations_below(38)).unwrap();
+        fill_for_v34(&conn);
+        assert_eq!(run_migrations(&conn).unwrap(), vec![38]);
+        check_rows_from_before_v38(&conn);
+    }
+
+    /// On a synced library it goes through cr-sqlite and gives other devices nothing to download.
+    #[cfg(feature = "sync")]
+    #[test]
+    fn v38_on_a_crr_db_captures_nothing() {
+        let (_dir, path) = temp_db();
+        let db = yapstack_sync::CrsqlDb::open(&path).unwrap();
+        let conn = db.conn();
+        cut_over(conn, &migrations_below(38));
+        fill_for_v34(conn);
+        let version = || -> i64 {
+            conn.query_row("SELECT crsql_db_version()", [], |r| r.get(0))
+                .unwrap()
+        };
+        let before = version();
+        assert_eq!(run_migrations(conn).unwrap(), vec![38]);
+        assert_eq!(version(), before);
+        assert_crr_triggers_fresh(conn);
+        check_rows_from_before_v38(conn);
     }
 
     /// v34 changes no row, captures nothing for sync and leaves cr-sqlite's triggers current,

@@ -8,6 +8,8 @@ public final class StreamingAudioConverter {
     private let converter: AVAudioConverter
     public private(set) var framesIn = 0
     public private(set) var framesOut = 0
+    /// How long the audio converted so far is.
+    public var secondsOut: TimeInterval { Double(framesOut) / target.sampleRate }
     private var flushed = false
 
     public init?(from source: AVAudioFormat, to target: AVAudioFormat) {

@@ -226,7 +226,7 @@ final class DictationSession {
                 let text = try await transcription.transcribe(audioAt: url, lane: .urgent)
                 // The audio goes only once the keyboard can have the text. If the result can't be
                 // written, the recording goes to the library instead, so the dictation isn't lost.
-                if post(DictationResult(requestID: id, outcome: .transcribed(text))) {
+                if post(DictationResult(requestID: id, outcome: .transcribed(text, duration: take.duration))) {
                     try? FileManager.default.removeItem(at: url)
                 } else {
                     recordUndelivered(id, audio: isPrivate ? drop(url) : save(take, at: url))

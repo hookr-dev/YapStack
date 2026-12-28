@@ -70,7 +70,7 @@ pub struct Day {
 }
 
 /// Total words over total minutes, pauses included, for the newest dictations
-/// that have a duration. iPhone dictations have none.
+/// that have a duration. iPhone dictations from before v38 have none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pace {
     /// `None` until there is enough to go on.
@@ -596,7 +596,7 @@ mod tests {
         for i in 0..100 {
             fx.heard(&format!("n{i}"), "2026-11-30 12:00:00", &say(5), Some(3.0));
         }
-        fx.heard("newest-iphone", "2026-12-02 12:00:00", &say(50), None);
+        fx.heard("newest-no-length", "2026-12-02 12:00:00", &say(50), None);
         assert_eq!(
             pace(),
             Pace {

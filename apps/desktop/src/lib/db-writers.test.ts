@@ -17,8 +17,11 @@ vi.mock("@/lib/db-backend", () => ({
   },
 }));
 
+vi.mock("@/lib/device-type", () => ({ thisDeviceType: "windows" }));
+
 import {
   createSession,
+  insertDictationHistory,
   markSessionRecording,
   markSessionCompleted,
   listSessions,
@@ -45,6 +48,36 @@ describe("createSession attribution (LIVE_SESSION_STATE D2)", () => {
     await createSession("s2", "MicOnly");
     const [, values] = lastCall();
     expect(values).toEqual(["s2", "MicOnly", null]);
+  });
+});
+
+describe("insertDictationHistory", () => {
+  it("saves the length and the kind of device it was made on", async () => {
+    await insertDictationHistory({
+      id: "d1",
+      slot_id: "1",
+      slot_name: "Dictate",
+      input_text: "um hi",
+      output_text: "Hi.",
+      ai_enabled: 0,
+      ai_prompt: null,
+      output_action: "paste",
+      wav_file_path: null,
+      wav_duration_seconds: 4.5,
+      session_id: null,
+    });
+    const [query, values] = lastCall();
+    const db = new DatabaseSync(":memory:");
+    db.exec(`CREATE TABLE dictation_history (id, slot_id, slot_name, input_text, output_text,
+      ai_enabled, ai_prompt, output_action, wav_file_path, wav_duration_seconds, session_id,
+      recording_device_type)`);
+    db.prepare(query).run(Object.fromEntries(values.map((v: unknown, i: number) => [`$${i + 1}`, v])));
+    expect(db.prepare("SELECT * FROM dictation_history").all()[0]).toMatchObject({
+      id: "d1",
+      wav_duration_seconds: 4.5,
+      session_id: null,
+      recording_device_type: "windows",
+    });
   });
 });
 

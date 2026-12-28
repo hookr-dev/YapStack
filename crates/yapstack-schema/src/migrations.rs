@@ -907,5 +907,20 @@ pub fn migrations() -> Vec<Migration> {
             kind: MigrationKind::SyncTrigger,
             schema_effects: &[],
         },
+        Migration {
+            version: 38,
+            description: "add dictation_history.recording_device_type (the kind of device it was made on)",
+            // ADR 0017. A [`crate::DeviceType`]; NULL is unknown. Computers leave the rows
+            // they already have unknown, since synced ones came from any device; the iPhone
+            // labels its own (yapstack-mobile-ffi `migrate`).
+            sql: r#"
+            ALTER TABLE dictation_history ADD COLUMN recording_device_type TEXT;
+        "#,
+            kind: MigrationKind::Plain,
+            schema_effects: &[SchemaObject::Column(
+                "dictation_history",
+                "recording_device_type",
+            )],
+        },
     ]
 }

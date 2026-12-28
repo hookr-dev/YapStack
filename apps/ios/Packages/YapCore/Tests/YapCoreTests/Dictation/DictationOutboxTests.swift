@@ -93,15 +93,27 @@ struct DictationOutboxTests {
         #expect(report.updated.map(\.output) == ["Hello."])
     }
 
+    /// The keyboard can leave a file just before the app updates.
+    @Test func aRecordWrittenBeforeLengthsWereKeptStillDrains() throws {
+        let old = record("text", at: 10)
+        try outbox.post(old)
+        let file = directory.appending(path: "\(old.id.uuidString).json")
+        #expect(!String(decoding: try Data(contentsOf: file), as: UTF8.self).contains("duration"))
+
+        let added = outbox.drain { _ in true }.added
+
+        #expect(added == [old] && added.first?.duration == nil)
+    }
+
     @Test func aHeldDictationFromAPrivateFieldLeavesNoRecordInANormalField() {
         let slot = Self.slot(model: .inherit)
-        let fromPrivate = RewriteInput(raw: "um hi", polished: "Hi.", slot: slot, config: AIConfig(), startedInPrivateField: true)
-        let fromNormal = RewriteInput(raw: "um hi", polished: "Hi.", slot: slot, config: AIConfig(), startedInPrivateField: false)
+        let fromPrivate = RewriteInput(raw: "um hi", polished: "Hi.", slot: slot, config: AIConfig(), startedInPrivateField: true, duration: 2.5)
+        let fromNormal = RewriteInput(raw: "um hi", polished: "Hi.", slot: slot, config: AIConfig(), startedInPrivateField: false, duration: 2.5)
 
         #expect(DictationRecord(fromPrivate, ai: .skipped, fieldNowPrivate: false) == nil)
         #expect(DictationRecord(fromNormal, ai: .skipped, fieldNowPrivate: true) == nil)
         let record = DictationRecord(fromNormal, ai: .skipped, fieldNowPrivate: false)
-        #expect(record?.id == fromNormal.id && record?.createdAt == fromNormal.createdAt)
+        #expect(record?.id == fromNormal.id && record?.createdAt == fromNormal.createdAt && record?.duration == 2.5)
     }
 
     static let provider = AIProvider(id: "a", kind: .custom, label: "A", baseURL: "http://x")
