@@ -130,7 +130,7 @@ async function makeCode() {
     expect(screen.getByRole("button", { name: "Replace recovery code" })).toBeEnabled(),
   );
   await click("Replace recovery code");
-  await click("Use your fingerprint");
+  await click("Use Touch ID");
   await dialog("Save your new code");
 }
 async function switchCodes() {
@@ -204,7 +204,7 @@ describe("the owner check", () => {
     show();
     await screen.findByText(/signed up/);
     await click("Replace recovery code");
-    await click("Use your fingerprint");
+    await click("Use Touch ID");
     await userEvent.type(await screen.findByLabelText("Your account password"), "x{Enter}");
     await screen.findByText("That isn't your account password. Try again.");
     expect(screen.getByLabelText("Your account password")).toBeInTheDocument();
@@ -219,7 +219,7 @@ describe("the owner check", () => {
     show();
     await screen.findByText(/signed up/);
     await click("Replace recovery code");
-    await click("Use your fingerprint");
+    await click("Use Touch ID");
     expect(await screen.findByText(text)).toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).toBeNull();

@@ -45,7 +45,7 @@ export function OwnerCheck({
           ) : (
             <Fingerprint aria-hidden />
           )}
-          Use your fingerprint
+          Use Touch ID
         </Button>
       ) : (
         <>
@@ -74,7 +74,7 @@ export function OwnerCheck({
           disabled={busy}
           onClick={() => setUsePassword((v) => !v)}
         >
-          {usePassword ? "Use your fingerprint instead" : "Use your account password instead"}
+          {usePassword ? "Use Touch ID instead" : "Use your account password instead"}
         </button>
       )}
     </form>

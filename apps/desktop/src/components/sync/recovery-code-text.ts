@@ -17,7 +17,7 @@ export function stopText(why: RecoveryCodeStop): string {
     case "keyMismatch":
       return "This device can't make a code that works for your account. Use another of your devices.";
     case "passwordNeeded":
-      return "Your fingerprint can't be used right now. Enter your account password.";
+      return "Touch ID can't be used right now. Enter your account password.";
     case "checkNotPassed":
       return "The check didn't pass. Try again, or use your account password.";
     case "wrongPassword":

@@ -64,7 +64,7 @@ const showRow = async () => {
 const open = () => click("Replace recovery code");
 const toSave = async () => {
   await open();
-  await click("Use your fingerprint");
+  await click("Use Touch ID");
   await heading("Save your new code");
 };
 const toSwitch = async () => {
@@ -114,7 +114,7 @@ const FIXTURES: Fixture[] = [
   { id: "notice-elsewhere-unknown", label: "Notice, replaced on an unlisted device", now: notice({ kind: "changedElsewhere", device: null, version: 2 }) },
   { id: "notice-active", label: "Notice, last code is active", now: notice({ kind: "lastCodeActive", version: 2 }) },
   { id: "notice-not-active", label: "Notice, last code isn't active", now: notice({ kind: "lastCodeNotActive", version: 2 }) },
-  { id: "check", label: "1. Check, fingerprint", drive: async () => { await open(); await button("Use your fingerprint"); } },
+  { id: "check", label: "1. Check, fingerprint", drive: async () => { await open(); await button("Use Touch ID"); } },
   { id: "check-password", label: "1. Check, password (Windows)", now: { biometrics: false }, drive: async () => { await open(); await heading("Replace recovery code"); } },
   {
     id: "check-wrong-password",
@@ -140,7 +140,7 @@ const FIXTURES: Fixture[] = [
     commands: { sync_make_recovery_code: rejects(why) },
     drive: async () => {
       await open();
-      await click("Use your fingerprint");
+      await click("Use Touch ID");
       await until(() => document.querySelector("[role=dialog] [role=alert]"));
     },
   })),
