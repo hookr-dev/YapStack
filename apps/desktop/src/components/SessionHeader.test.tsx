@@ -1,4 +1,5 @@
-import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import type { ReactElement } from "react";
+import { render as renderBare, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
@@ -44,6 +45,8 @@ vi.mock("@/lib/db", async () => {
     getSession: getSessionMock,
   };
 });
+
+const render = (ui: ReactElement) => renderBare(ui, { wrapper: TooltipProvider });
 
 function makeSession(overrides?: Partial<DbSession>): DbSession {
   return {
@@ -184,39 +187,21 @@ describe("SessionHeader — copied lines", () => {
 });
 
 describe("SessionHeader — session stats", () => {
-  const onToggle = vi.fn();
-  const header = (open = false) =>
-    render(
-      <SessionHeader
-        session={makeSession()}
-        segments={[seg("a", "Mic"), seg("b", "System")]}
-        stats={{ panelId: "panel", open, onToggle }}
-      />,
-      { wrapper: TooltipProvider },
-    );
-
-  it("opens them from the length and segment count", async () => {
-    header();
-    const button = screen.getByRole("button", { name: /^Session stats: ?2m 0s · 2 segments$/ });
-    expect(button.getAttribute("aria-expanded")).toBe("false");
-    await userEvent.click(button);
-    expect(onToggle).toHaveBeenCalledOnce();
-    cleanup();
-    header(true);
-    const open = screen.getByRole("button", { name: /^Session stats/ });
-    expect(open.getAttribute("aria-expanded")).toBe("true");
-    expect(open.getAttribute("aria-controls")).toBe("panel");
-  });
+  const header = (over?: Partial<DbSession>) =>
+    render(<SessionHeader session={makeSession(over)} segments={[seg("a", "Mic")]} />);
 
   it("opens them from the menu", async () => {
     header();
     await userEvent.click(screen.getByRole("button", { name: "Session actions" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Session stats" }));
-    expect(onToggle).toHaveBeenCalledOnce();
+    await screen.findByRole("dialog", { name: "Session stats" });
+    // Still there once the menu has gone and given up the focus.
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(screen.getByRole("dialog", { name: "Session stats" })).toBeInTheDocument();
   });
 
-  it("only shows the length and count when there is no panel", () => {
-    render(<SessionHeader session={makeSession()} segments={[seg("a", "Mic")]} />);
+  it("only shows the length and count of an unfinished recording", () => {
+    header({ status: "recording" });
     screen.getByText("2m 0s · 1 segment");
     expect(screen.queryByRole("button", { name: /Session stats/ })).toBeNull();
   });

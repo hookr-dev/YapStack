@@ -1,7 +1,9 @@
 import { NoteDetailView } from "@/components/NoteDetailView";
 import { SearchCommand } from "@/components/SearchCommand";
+import { openSessionStats } from "@/components/stats/openSessionStats";
 import type { DbSegment } from "@/lib/db";
 import type { SessionStats, WithoutStats } from "@/lib/types";
+import { EmitOnMount } from "./EmitOnMount";
 import { seededLibrary, type Library } from "./library";
 import type { GalleryState } from "./states";
 import { appWindow } from "./stats-states";
@@ -23,6 +25,9 @@ const SHARE: SessionStats = {
   share: 0.081,
   usual: { low: 0.18, high: 0.34 },
 };
+
+/// The notes take the focus when they load, which would close the stats again.
+const openOnceSettled = () => window.addEventListener("focusin", openSessionStats, { once: true });
 
 function library(now: number, only?: DbSegment["source"]): Library {
   const seeded = seededLibrary(now);
@@ -73,12 +78,11 @@ function state(
         currentView: "note-detail",
         sessions,
         selectedSessionId: SESSION,
-        sessionStatsFor: open ? SESSION : null,
         viewSession: sessions.find((s) => s.id === SESSION) ?? null,
         viewSessionSegments: segments,
       };
     },
-    render: appWindow(undefined, <NoteDetailView />),
+    render: appWindow(open && <EmitOnMount run={openOnceSettled} />, <NoteDetailView />),
     ...over,
   };
 }

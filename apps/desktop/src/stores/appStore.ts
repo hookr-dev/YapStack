@@ -499,6 +499,8 @@ export interface ListFilter {
   day?: StatsDay;
   /** Where Back goes from dictation history. All Sessions when absent. */
   backTo?: ListFilter;
+  /** The session that Back opens from the Stats page, over the list in `backTo`. */
+  backToSession?: string;
   /** What the Stats page shows, kept here so Back returns to it as it was. */
   period?: StatsPeriodKey;
   allRecordings?: boolean;
@@ -952,9 +954,6 @@ interface AppState {
   callStats: CallStats | null;
   callStatsError: string | null;
   loadCallStats: () => Promise<void>;
-  /** The session whose stats panel is open. */
-  sessionStatsFor: string | null;
-  setSessionStatsFor: (sessionId: string | null) => void;
   deleteDictationHistoryEntry: (id: string) => Promise<void>;
   clearDictationHistory: () => Promise<void>;
 
@@ -1387,8 +1386,6 @@ function createAppStore() {
       personalStatsError: null,
       callStats: null,
       callStatsError: null,
-      sessionStatsFor: null,
-      setSessionStatsFor: (sessionStatsFor) => set({ sessionStatsFor }),
       liveInsightResult: null,
       liveInsightStatus: "idle",
       liveInsightError: null,

@@ -145,7 +145,7 @@ const none = { library: () => EMPTY_LIBRARY, store: () => ({ listFilter: { type:
 
 export const STATS_STATES: GalleryState[] = [
   state("stats-four-weeks", "Last 4 weeks", full),
-  state("stats-share", "Usual share", full, { type: "stats", focus: "usualShare" }),
+  state("stats-share", "Usual share, from a session", full, { type: "stats", focus: "usualShare", backToSession: "ses-stats-1" }),
   state(
     "stats-share-early",
     "Fewer than ten calls",

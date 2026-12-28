@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { ChartNoAxesColumn } from "lucide-react";
+import { ArrowLeft, ChartNoAxesColumn } from "lucide-react";
 import { SettingRow, SettingsSection } from "@/components/settings/SettingRow";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -26,6 +26,8 @@ export function StatsPage() {
   const { stats, error, reload } = usePersonalStats();
   const listFilter = useAppStore((s) => s.listFilter);
   const setListFilter = useAppStore((s) => s.setListFilter);
+  const openSession = useAppStore((s) => s.openSession);
+  const { backTo, backToSession } = listFilter;
   const periodKey = listFilter.period ?? "fourWeeks";
   const nothingYet = stats && !stats.hasDictations && !stats.hasRecordings;
 
@@ -63,10 +65,28 @@ export function StatsPage() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="flex shrink-0 items-center justify-between border-b px-4 py-2 text-xs">
-        <h2 className="flex h-6 items-center gap-1 font-medium text-foreground">
-          <ChartNoAxesColumn className="h-3 w-3" />
-          Stats
-        </h2>
+        <div className="flex items-center gap-2">
+          {backToSession && (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Back"
+              onClick={async () => {
+                await openSession(backToSession);
+                // Only once it has opened: while this page shows, it would change.
+                if (useAppStore.getState().currentView === "note-detail") {
+                  setListFilter(backTo ?? { type: "all" });
+                }
+              }}
+            >
+              <ArrowLeft />
+            </Button>
+          )}
+          <h2 className="flex h-6 items-center gap-1 font-medium text-foreground">
+            <ChartNoAxesColumn className="h-3 w-3" />
+            Stats
+          </h2>
+        </div>
         {stats && !error && !nothingYet && (
           <SegmentedControl
             aria-label="Period"
@@ -219,11 +239,8 @@ function Sessions({ stats, period }: { stats: PersonalStats; period: StatsPeriod
   const openSession = useAppStore((s) => s.openSession);
   const listFilter = useAppStore((s) => s.listFilter);
   const setListFilter = useAppStore((s) => s.setListFilter);
-  const setSessionStatsFor = useAppStore((s) => s.setSessionStatsFor);
   const shares = useCallStats();
   const open = async (id: string) => {
-    // A session without a share opens as it does anywhere else.
-    if (shares.stats?.calls.some((c) => c.id === id)) setSessionStatsFor(id);
     await openSession(id);
     // Only once it has opened: while this page shows, the focus would move now.
     const now = useAppStore.getState();

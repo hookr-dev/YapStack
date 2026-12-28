@@ -206,7 +206,6 @@ describe("SearchCommand's Session stats entry", () => {
       currentView: "note-detail",
       selectedSessionId: "s1",
       activeSessionId: null,
-      sessionStatsFor: null,
       viewSession: {
         id: "s1",
         session_type: "transcription",
@@ -215,13 +214,15 @@ describe("SearchCommand's Session stats entry", () => {
       } as DbSession,
     });
 
-  it("is the first action in an open recording, and opens its panel", async () => {
+  it("is the first action in an open recording, and opens them", async () => {
     viewing({});
     render(<SearchCommand open onOpenChange={onOpenChange} />);
     const names = screen.getAllByRole("option").map((o) => o.textContent);
     expect(names.indexOf("Session stats")).toBe(names.indexOf("Record") - 1);
+    const opened = vi.fn();
+    window.addEventListener("yapstack:open-session-stats", opened, { once: true });
     await userEvent.click(entry()!);
-    expect(useAppStore.getState().sessionStatsFor).toBe("s1");
+    expect(opened).toHaveBeenCalledOnce();
   });
 
   it.each(["stats", "session st"])("is found by typing %s", async (query) => {

@@ -1161,107 +1161,32 @@ describe("lines the app hid, where nothing above the transcript mentions them", 
   });
 });
 
-describe("the session stats panel", () => {
-  const open = (over: Partial<DbSession> = {}) => {
-    openRemote({ status: "completed", duration_seconds: 900, ...over }, [makeSegment("a", "hello")]);
-    useAppStore.setState({ sessionStatsFor: null, callStats: null });
+describe("Esc in a session with its stats open", () => {
+  const Shortcuts = () => (useKeyboardShortcuts(), null);
+  const popover = () => screen.queryByRole("dialog", { name: "Session stats" });
+  const view = () => useAppStore.getState().currentView;
+
+  it("closes them and returns to their button, then goes back", async () => {
+    openRemote({ status: "completed", duration_seconds: 900 }, [makeSegment("a", "hello")]);
+    useAppStore.setState({ currentView: "note-detail" });
     render(
       <TooltipProvider>
         <NoteDetailView />
+        <Shortcuts />
       </TooltipProvider>,
     );
-  };
-  const panel = () => screen.queryByRole("complementary", { name: "Session stats" });
-  const button = () => screen.getByRole("button", { name: /^Session stats/ });
-
-  it("opens and closes from the header, which keeps the keyboard", async () => {
-    open();
     // The notes take the focus when a session opens.
     await waitFor(() => expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"));
-    expect(panel()).toBeNull();
+    const button = screen.getByRole("button", { name: /^Session stats/ });
     // By keyboard: without layout, a click anywhere also lands on the divider.
-    act(() => button().focus());
+    act(() => button.focus());
     await userEvent.keyboard("{Enter}");
-    expect(panel()).toBeTruthy();
-    expect(document.activeElement).toBe(button());
-    expect(button().getAttribute("aria-controls")).toBe(panel()!.id);
-    act(() => screen.getByRole("button", { name: "Close session stats" }).focus());
-    await userEvent.keyboard("{Enter}");
-    expect(panel()).toBeNull();
-    expect(document.activeElement).toBe(button());
-  });
-
-  it("keeps the chat bar where the panel takes the notes' place", () => {
-    open();
-    act(() => useAppStore.setState({ sessionStatsFor: "s-remote" }));
-    const hidden = (el: Element) => el.closest(".hidden");
-    expect(hidden(document.querySelector(".ProseMirror")!)).toBeTruthy();
-    expect(hidden(screen.getByRole("button", { name: "Set up AI" }))).toBeNull();
-  });
-
-  describe("Esc", () => {
-    const Shortcuts = () => (useKeyboardShortcuts(), null);
-    const view = () => useAppStore.getState().currentView;
-    const setUp = async () => {
-      open();
-      render(<Shortcuts />);
-      await waitFor(() => expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"));
-      act(() => useAppStore.setState({ currentView: "note-detail", sessionStatsFor: "s-remote" }));
-    };
-
-    it("closes the panel and returns to its button, then goes back", async () => {
-      await setUp();
-      act(() => screen.getByRole("button", { name: "Close session stats" }).focus());
-      await userEvent.keyboard("{Escape}");
-      expect(panel()).toBeNull();
-      expect(view()).toBe("note-detail");
-      expect(document.activeElement).toBe(button());
-      await userEvent.keyboard("{Escape}");
-      expect(view()).toBe("note-list");
-    });
-
-    it("closes an open menu before the panel", async () => {
-      await setUp();
-      act(() => screen.getByRole("button", { name: "Session actions" }).focus());
-      await userEvent.keyboard("{Enter}");
-      await screen.findByRole("menu");
-      await userEvent.keyboard("{Escape}");
-      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-      expect(panel()).toBeTruthy();
-      await userEvent.keyboard("{Escape}");
-      expect(panel()).toBeNull();
-      expect(view()).toBe("note-detail");
-    });
-
-    it("closes an open dialog before the panel", async () => {
-      await setUp();
-      act(() => button().focus());
-      act(() => void window.dispatchEvent(new CustomEvent("yapstack:confirm-delete-session")));
-      await screen.findByRole("alertdialog");
-      await userEvent.keyboard("{Escape}");
-      await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
-      expect(panel()).toBeTruthy();
-    });
-
-    it("is left to the text field that has the keyboard", async () => {
-      await setUp();
-      const field = document.createElement("input");
-      document.body.append(field);
-      field.focus();
-      await userEvent.keyboard("{Escape}");
-      field.remove();
-      expect(panel()).toBeTruthy();
-      expect(view()).toBe("note-detail");
-    });
-  });
-
-  it("is open when the session was opened from the Stats page, and not for the next one", () => {
-    open();
-    act(() => useAppStore.setState({ sessionStatsFor: "s-remote" }));
-    expect(panel()).toBeTruthy();
-    act(() =>
-      useAppStore.setState({ selectedSessionId: "b", viewSession: makeSession({ id: "b", status: "completed" }) }),
-    );
-    expect(panel()).toBeNull();
+    expect(popover()).toBeTruthy();
+    await userEvent.keyboard("{Escape}");
+    expect(popover()).toBeNull();
+    expect(view()).toBe("note-detail");
+    await waitFor(() => expect(document.activeElement).toBe(button));
+    await userEvent.keyboard("{Escape}");
+    expect(view()).toBe("note-list");
   });
 });

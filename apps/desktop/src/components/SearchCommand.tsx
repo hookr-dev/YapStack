@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/command";
 import { hasSessionStats, searchLibrary, searchFolders } from "@/lib/db";
 import type { LibraryHit, LibraryResults, SearchKind, SnippetPart } from "@/lib/types";
+import { openSessionStats } from "@/components/stats/openSessionStats";
 import { trackSearchUsed } from "@/lib/analytics";
 import { formatShortcutDisplay } from "@/lib/utils";
 import { getBinding } from "@/lib/shortcuts";
@@ -115,7 +116,6 @@ export function SearchCommand({
   const openSession = useAppStore((s) => s.openSession);
   const navigateTo = useAppStore((s) => s.navigateTo);
   const setListFilter = useAppStore((s) => s.setListFilter);
-  const setSessionStatsFor = useAppStore((s) => s.setSessionStatsFor);
   const folders = useAppStore((s) => s.folders);
   const sessions = useAppStore((s) => s.sessions);
   const createManualNote = useAppStore((s) => s.createManualNote);
@@ -272,19 +272,15 @@ export function SearchCommand({
   const askedForStats =
     typed.length >= 4 && ("stats".startsWith(typed) || "statistics".startsWith(typed));
 
-  const statsSession = useAppStore((s) =>
-    s.currentView === "note-detail" &&
-    s.viewSession?.id === s.selectedSessionId &&
-    s.viewSession &&
-    hasSessionStats(s.viewSession, s.activeSessionId)
-      ? s.viewSession.id
-      : null,
+  const canOpenSessionStats = useAppStore(
+    (s) =>
+      s.currentView === "note-detail" &&
+      s.viewSession?.id === s.selectedSessionId &&
+      !!s.viewSession &&
+      hasSessionStats(s.viewSession, s.activeSessionId),
   );
-  const sessionStatsItem = statsSession && (
-    <CommandItem
-      value="action-session-stats"
-      onSelect={() => handleAction(() => setSessionStatsFor(statsSession))}
-    >
+  const sessionStatsItem = canOpenSessionStats && (
+    <CommandItem value="action-session-stats" onSelect={() => handleAction(openSessionStats)}>
       <ChartNoAxesColumn className="shrink-0 text-muted-foreground" />
       <span className="text-sm">Session stats</span>
     </CommandItem>

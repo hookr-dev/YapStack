@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Play, X, RefreshCw, AlertTriangle, MoreHorizontal, CheckCircle2 } from "lucide-react";
 import { useAppStore } from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
@@ -35,7 +35,6 @@ import { SessionHeader } from "@/components/SessionHeader";
 import { SystemAudioOffNotice } from "@/components/SystemAudioOffNotice";
 import { ChatView } from "@/components/ChatView";
 import { CompletedTranscript } from "@/components/transcript/CompletedTranscript";
-import { SessionStatsPanel } from "@/components/stats/SessionStatsPanel";
 import { useCopiedLines } from "@/components/transcript/useCopiedLines";
 import { NoteEditor } from "@/components/NoteEditor";
 import { FloatingChatBar } from "@/components/FloatingChatBar";
@@ -64,7 +63,6 @@ import {
 import { getActionsForSession } from "@/lib/ai-actions";
 import { getToolEffects } from "@/lib/ai-tools";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { cn } from "@/lib/utils";
 import { useAutoTag } from "@/hooks/useAutoTag";
 import { AutoTagSuggestions } from "@/components/AutoTagSuggestions";
 
@@ -538,9 +536,6 @@ export function NoteDetailView() {
 
   const finished = session && hasSessionStats(session, activeSessionId) ? session.id : null;
   const copied = useCopiedLines(finished, segments);
-  const statsPanelId = useId();
-  const statsOpen = useAppStore((s) => s.sessionStatsFor) === finished && finished !== null;
-  const setSessionStatsFor = useAppStore((s) => s.setSessionStatsFor);
 
   // AI Context setup
   const sources = useMemo(
@@ -850,24 +845,6 @@ export function NoteDetailView() {
     if (audioMissing) fetchBarShownRef.current = true;
   }, [audioMissing]);
 
-  // The × leaves with the panel, so the keyboard goes to the button that opens it.
-  const closeStats = useCallback(() => {
-    const opener = document.querySelector<HTMLElement>(`[aria-controls="${statsPanelId}"]`);
-    setSessionStatsFor(null);
-    opener?.focus();
-  }, [statsPanelId, setSessionStatsFor]);
-
-  // Going back by keyboard closes the panel first.
-  useEffect(() => {
-    if (!statsOpen) return;
-    const handler = (e: Event) => {
-      e.preventDefault();
-      closeStats();
-    };
-    window.addEventListener("yapstack:go-back", handler);
-    return () => window.removeEventListener("yapstack:go-back", handler);
-  }, [statsOpen, closeStats]);
-
   if (!session) {
     return (
       <div className="flex flex-1 items-center justify-center">
@@ -960,11 +937,6 @@ export function NoteDetailView() {
           onReviewCopiedLines={
             copied.copies.length > 0 && !copied.review ? copied.startReview : undefined
           }
-          stats={{
-            panelId: statsPanelId,
-            open: statsOpen,
-            onToggle: () => setSessionStatsFor(statsOpen ? null : session.id),
-          }}
         />
         {hasAudio && presenceUnresolved ? (
           // The presence probe for this track has not answered. Reserve the row rather
@@ -1017,37 +989,9 @@ export function NoteDetailView() {
           </ResizablePanel>
           <ResizableHandle />
           <ResizablePanel defaultSize="60%" minSize="25%">
-            {/* The stats sit beside the notes where both fit, and take their place
-                where they don't. The notes stay mounted, so nothing typed is lost. */}
-            <div className="@container relative flex h-full min-h-0">
-              <div
-                className={cn(
-                  "relative min-h-0 min-w-0 flex-1 flex-col pb-24",
-                  statsOpen ? "hidden @min-[34rem]:flex" : "flex",
-                )}
-              >
-                <NoteEditor sessionId={session.id} refreshKey={noteRefreshCounter} onSeekTime={audioPlayable ? handleSeek : undefined} />
-              </div>
-              {/* Under the notes, or under the stats while they have the notes' place. */}
-              <div
-                className={cn(
-                  "absolute inset-x-0 bottom-0 z-10",
-                  statsOpen && "@min-[34rem]:right-66",
-                )}
-              >
-                {chatBar}
-              </div>
-              {statsOpen && (
-                <SessionStatsPanel
-                  key={session.id}
-                  id={statsPanelId}
-                  sessionId={session.id}
-                  segments={segments}
-                  onReview={copied.copies.length > 0 ? copied.startReview : undefined}
-                  onClose={closeStats}
-                  className="flex-1 pb-24 @min-[34rem]:w-66 @min-[34rem]:flex-none @min-[34rem]:border-l @min-[34rem]:pb-0"
-                />
-              )}
+            <div className="relative flex flex-col h-full min-h-0 pb-24">
+              <NoteEditor sessionId={session.id} refreshKey={noteRefreshCounter} onSeekTime={audioPlayable ? handleSeek : undefined} />
+              {chatBar}
             </div>
           </ResizablePanel>
         </ResizablePanelGroup>

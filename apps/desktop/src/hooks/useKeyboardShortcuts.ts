@@ -82,11 +82,6 @@ export function useKeyboardShortcuts() {
           break;
 
         case "go-back":
-          // A panel open in the page closes first, and says so by cancelling this.
-          if (!window.dispatchEvent(new CustomEvent("yapstack:go-back", { cancelable: true }))) {
-            consume();
-            break;
-          }
           // Only go back from detail or settings
           if (s.currentView === "note-detail" || s.currentView === "settings") {
             consume();

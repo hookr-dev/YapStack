@@ -853,7 +853,7 @@ export async function getPersonalStats(): Promise<PersonalStats> {
   return await db.personalStats();
 }
 
-/** Whether a session has a stats panel: a finished recording, as opposed to a note
+/** Whether a session has stats to open: a finished recording, as opposed to a note
  *  or one that is still going. */
 export function hasSessionStats(
   session: Pick<DbSession, "id" | "session_type" | "status">,

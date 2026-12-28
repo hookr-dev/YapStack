@@ -73,7 +73,6 @@ beforeEach(() => {
     personalStatsError: null,
     callStats: null,
     callStatsError: null,
-    sessionStatsFor: null,
   });
   getPersonalStats.mockResolvedValue(FULL);
   getCallStats.mockResolvedValue(CALLS);
@@ -295,7 +294,6 @@ describe("shares on the Stats page", () => {
     section.getByText("How much of the talking was you, across 14 recent calls");
     await userEvent.click(section.getByRole("button", { name: /Recording 1.*30 min ?You 10%/ }));
     expect(openSession).toHaveBeenCalledWith("r1");
-    expect(useAppStore.getState().sessionStatsFor).toBe("r1");
   });
 
   it("names copied lines, which can be hidden, and leaves other sessions blank", async () => {
@@ -304,7 +302,6 @@ describe("shares on the Stats page", () => {
     const blank = section.getByRole("button", { name: /Recording 3.*30 min$/ });
     await userEvent.click(blank);
     expect(openSession).toHaveBeenCalledWith("r3");
-    expect(useAppStore.getState().sessionStatsFor).toBeNull();
   });
 
   it("holds the usual share back until there are ten calls", async () => {
@@ -375,6 +372,26 @@ describe("where the keyboard lands on the Stats page", () => {
       expect(document.activeElement).toBe(screen.getByRole("button", { name: /Recording 6/ })),
     );
     expect(filter()).toEqual({ type: "stats", allRecordings: true });
+  });
+
+  it("goes back to the session it was opened from, and the list under it", async () => {
+    const backTo = { type: "pinned" } as const;
+    useAppStore.setState({
+      currentView: "note-list",
+      listFilter: { type: "stats", focus: "usualShare", backTo, backToSession: "s" },
+    });
+    render(<StatsPage />, { wrapper: TooltipProvider });
+    await screen.findByText("18–34%");
+    // A failed open says so itself, and leaves this page as it is.
+    openSession.mockResolvedValueOnce(undefined);
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(filter().type).toBe("stats");
+    openSession.mockImplementation(async (id: string) => {
+      useAppStore.setState({ currentView: "note-detail", selectedSessionId: id });
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(openSession).toHaveBeenLastCalledWith("s");
+    expect(filter()).toEqual(backTo);
   });
 
   it("stays put when the session didn't open", async () => {

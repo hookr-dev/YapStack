@@ -23,11 +23,13 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { ArrowLeft, ChartNoAxesColumn, Check, Copy, Download, EyeOff, FolderMinus, FolderOpen, FolderPlus, Loader2, Mic, MoreHorizontal, Square, Trash2 } from "lucide-react";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { openSessionStats } from "@/components/stats/openSessionStats";
+import { SessionStatsButton } from "@/components/stats/SessionStatsButton";
 import { toast } from "sonner";
 import type { DbSession, DbSegment } from "@/lib/db";
 import {
   canResumeSession,
+  hasSessionStats,
   updateSessionTitle,
   getSession,
 } from "@/lib/db";
@@ -151,14 +153,11 @@ export function SessionHeader({
   session,
   segments = [],
   onReviewCopiedLines,
-  stats,
 }: {
   session: DbSession;
   segments?: DbSegment[];
   /// Given when the session has copied lines to review.
   onReviewCopiedLines?: () => void;
-  /// Given when the session has a stats panel, which this opens and closes.
-  stats?: { panelId: string; open: boolean; onToggle: () => void };
 }) {
   const deleteSession = useAppStore((s) => s.deleteSession);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
@@ -208,8 +207,10 @@ export function SessionHeader({
     );
   const hasAudioFile = !isRecording && viewSessionParts.length > 0;
   const hasTranscript = exportable.length > 0;
+  const hasStats = hasSessionStats(session, activeSessionId);
+  const openStatsOnClose = useRef(false);
   const hasManageActions = canResume || folderTree.length > 0;
-  const hasContentActions = hasAudioFile || hasTranscript || !!onReviewCopiedLines || !!stats;
+  const hasContentActions = hasAudioFile || hasTranscript || !!onReviewCopiedLines || hasStats;
 
   const copyTranscript = async (
     text: string,
@@ -400,24 +401,14 @@ export function SessionHeader({
       <div className="flex items-center gap-2 shrink-0 px-2">
         {isRecording ? (
           <RecordingBadge />
-        ) : stats && summary ? (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="ghost"
-                size="xs"
-                aria-expanded={stats.open}
-                aria-controls={stats.open ? stats.panelId : undefined}
-                onClick={stats.onToggle}
-                className="gap-1.5 font-normal text-muted-foreground aria-expanded:bg-accent aria-expanded:text-accent-foreground"
-              >
-                <span className="sr-only">Session stats: </span>
-                {summary}
-                <ChartNoAxesColumn />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent aria-hidden="true">Session stats</TooltipContent>
-          </Tooltip>
+        ) : hasStats ? (
+          <SessionStatsButton
+            key={session.id}
+            sessionId={session.id}
+            segments={segments}
+            summary={summary}
+            onReview={onReviewCopiedLines}
+          />
         ) : (
           <span className="text-xs text-muted-foreground">{summary}</span>
         )}
@@ -430,7 +421,16 @@ export function SessionHeader({
             <MoreHorizontal className="h-4 w-4" />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
+        <DropdownMenuContent
+          align="end"
+          onCloseAutoFocus={(e) => {
+            // The stats take the focus. Given back to this button, it would close them.
+            if (!openStatsOnClose.current) return;
+            openStatsOnClose.current = false;
+            e.preventDefault();
+            openSessionStats();
+          }}
+        >
           {canResume && (
             <DropdownMenuItem onClick={() => resumeSession(session.id)}>
               <Mic />
@@ -470,8 +470,12 @@ export function SessionHeader({
 
           {hasManageActions && hasContentActions && <DropdownMenuSeparator />}
 
-          {stats && (
-            <DropdownMenuItem onClick={stats.onToggle}>
+          {hasStats && (
+            <DropdownMenuItem
+              onClick={() => {
+                openStatsOnClose.current = true;
+              }}
+            >
               <ChartNoAxesColumn />
               Session stats
             </DropdownMenuItem>
