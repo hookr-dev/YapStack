@@ -111,6 +111,14 @@ describe("DictationPill", () => {
     expect(screen.getByText(hint)).toBeInTheDocument();
   });
 
+  it("says when a failed dictation's audio was kept", async () => {
+    await renderPill();
+    act(() => emitDictation({ state: "error", audioKept: true, shortcut: SHORTCUT }));
+    expect(screen.getByRole("status")).toHaveTextContent(
+      /^Dictation failed, audio kept · hold ⌃⇧D to try again$/,
+    );
+  });
+
   it("says press for a toggle shortcut and drops the hint without one", async () => {
     await renderPill();
     act(() => emitDictation({ state: "error", shortcut: { keys: "⌃⇧D", hold: false } }));

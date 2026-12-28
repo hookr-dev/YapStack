@@ -935,8 +935,8 @@ When 3 seconds pass with no sound and no words yet, the pill shows "No sound fro
 
 Dictation entries are persisted to SQLite via the `dictation_history` table (DB migration v10). Each entry stores: slot metadata (name, AI config, output action), input/output text, optional WAV file path and duration, and optional session ID correlation.
 
-- **DB CRUD**: `insertDictationHistory`, `listDictationHistory`, `getDictationHistory`, `deleteDictationHistory`, `clearDictationHistory`, `updateDictationHistorySessionId` in `lib/db.ts`
-- **Store**: `dictationHistory` state with `loadDictationHistory`, `deleteDictationHistoryEntry`, `clearDictationHistoryEntries` actions
+- **DB CRUD**: `insertDictationHistory`, `listDictationHistory`, `listDictationAudio`, `deleteDictations`, `updateDictationHistorySessionId` in `lib/db.ts`
+- **Store**: `dictationHistory` state with `loadDictationHistory`, `deleteDictationHistoryEntry`, `clearDictationHistory` actions. Both read the audio paths from the database, delete the audio, then the rows. A row whose audio couldn't be deleted stays
 - **WAV correlation**: On the `session-part-ready` event, matches by UUID to update the history entry's `wav_file_path`/`wav_duration_seconds` (and `session_id` when the dictation slot's output action is `new-note`).
 - **UI**: `DictationHistoryList` (grouped by day, clear all button) + `DictationFeedEntry` (full-width entries in the history list — badges for slot/AI/action, audio playback, context menu with delete/move-to-note). The compact `DictationTrayItem` variant appears in the tray/popover surface; both share state via the `useDictationEntry` hook.
 - **Navigation**: "Dictation" button in `AppSidebar` sets `ListFilter { type: "dictation" }`. `NoteCardList` routes to `DictationHistoryList` when filter is dictation. With a `day`, the list starts at that day and reads its own entries (`listDictationHistoryFromDay`), because the store holds only the newest 200.
@@ -980,6 +980,8 @@ idle → recording → transcribing → processing → done → idle
 
 1. **recording**: Key pressed → validate (dictation enabled, engine ready, not in active recording) → start a live transcription against a synthetic per-dictation session id (reuses the live VAD / chunk / streaming-WAV pipeline) → show bubble, start timing
 2. **transcribing**: Key released → `stopLiveTranscription()` finalizes the part → wait up to 1.5 s for the loop's `session-part-ready` event → collect the live segments accumulated during recording into the dictation transcript
+   - **No words**: the `Stopped` status's `speech_outcome` decides. `no_speech`: show "Didn't catch that" and delete the audio. `heard`, which includes sounds too faint to transcribe: show "Didn't catch that" and keep the audio, since the engine can return no text for real words. `incomplete`, or no status within 5 s: show "Dictation failed" and keep the audio, adding "audio kept" once the file is saved.
+   - **Quick tap**: the backend refuses a stop until the start is through, so `handleStop` waits for the start before it stops, for up to 5 s.
 3. **processing**: If `slot.aiEnabled && slot.prompt` → call AI API with transcription + system prompt
 4. **done**: Route output based on `slot.outputAction`:
    - `"paste"`: `clipboard_paste(text, true)` — copies to clipboard + auto-pastes via osascript
@@ -989,12 +991,13 @@ idle → recording → transcribing → processing → done → idle
 
 ### Cancellation
 
-Pressing **Escape** while a Dictation is in any non-idle phase (`recording`, `transcribing`, `processing`, or post-failure `done`) fully aborts the Dictation. Implemented entirely in the frontend — no backend changes.
+Pressing **Escape** while a Dictation is in any non-idle phase (`recording`, `transcribing`, `processing`, or post-failure `done`) fully aborts the Dictation. Once the output action begins (`delivering`), Escape only hides the pill: the words go out, and the history entry and its audio are saved. Implemented entirely in the frontend — no backend changes.
 
 - **Hotkey scope**: `useDictation` registers Escape as a Global hotkey via `@tauri-apps/plugin-global-shortcut` only while a Dictation is non-idle, and unregisters it in `setIdle`. While idle, Escape behaves as the OS / focused app would normally handle it. This is what makes cancel work while the user is focused in another app (the realistic dictation case for `paste` and `clipboard` Output actions).
-- **Cancel reducer** (`handleCancel`): takes ownership by setting `phase = "cancelling"` synchronously, then runs a single linear teardown: abort the AI `AbortController`, resolve the stop-deferred so any waiting `handleStop` unblocks, emit the `cancelled` Bubble state, call `commands.stopLiveTranscription()`, wait up to 1.5 s for the part to finalize (`session-part-ready`), delete it via `commands.deleteAudioFiles`, hold the Bubble for 450 ms, hide, idle.
-- **Cooperative bail-points**: every `await` in `handleStop` and the ghost-transcription guard in `handleStart` are followed by `if (phase() === "cancelling") return;`, so a cancel that arrives mid-stop bails cleanly without double-running teardown.
+- **Cancel reducer** (`handleCancel`): takes ownership by setting `phase = "cancelling"` synchronously, then runs a single linear teardown: abort the AI `AbortController`, resolve the stop-deferred so any waiting `handleStop` unblocks, emit the `cancelled` Bubble state, call `commands.stopLiveTranscription()`, wait up to 1.5 s for the part to finalize (`session-part-ready`), delete it via `commands.deleteAudioFiles` (tried once more after 2 s if the file is left behind, then logged), hold the Bubble for 450 ms, hide, idle.
+- **Cooperative bail-points**: every `await` in `handleStop` and the ghost-transcription guard in `handleStart` are followed by `if (isCancelled(run)) return;`, so a cancel that arrives mid-stop bails cleanly without double-running teardown.
 - **What is suppressed**: the Output action (`paste` / `clipboard` / `new-note`) does not fire, no `dictation_history` row is written, the finalized session part is deleted, and toggle-mode state is cleared via the existing `dictation-idle` event.
+- **Late audio**: a part finished after the reducer stopped waiting for it is deleted when `session-part-ready` arrives.
 - **What still happens**: the Sidecar's currently-in-flight Chunk transcribe is allowed to finish; its result is discarded by the cancel reducer (no per-request abort IPC). Capture itself is app-wide and stays running, so the next Dictation can start immediately.
 - **Scope**: a regular Session and a Dictation cannot run concurrently (`LiveTranscriptionState` is single-occupancy on the Rust side), so cancel cannot affect a Session's stream. Pressing Escape during a Session does nothing dictation-related — the hotkey isn't registered.
 

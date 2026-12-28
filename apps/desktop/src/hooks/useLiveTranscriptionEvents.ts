@@ -85,6 +85,8 @@ export function useLiveTranscriptionEvents() {
         useAppStore.getState().autoSetup();
       }),
       listenEvent(EVENTS.LIVE_TRANSCRIPTION_WARNING, (payload) => {
+        // useDictation tells its own failures, once and where it shows.
+        if (payload.source_kind === "dictation") return;
         toast.warning(payload.message, { id: "transcription-warning" });
       }),
       listenEvent(EVENTS.BACKFILL_COMPLETE, () => {

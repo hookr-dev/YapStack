@@ -4,6 +4,7 @@ import { EVENTS, listenEvent, type BubbleState, type DictationStateEvent } from 
 import { useOverlayStyles } from "@/hooks/useOverlayStyles";
 import { LevelBars } from "@/components/LevelBars";
 import { CaptureDot, Elapsed, Spinner } from "@/components/ambient/parts";
+import { FAILED_AUDIO_KEPT } from "@/components/ambient/toast";
 import { HUD_DROP_SHADOW, HUD_OUTER_EDGE } from "@/lib/hud";
 import { TAB_FILLET, tabSegments } from "@/lib/tab-path";
 
@@ -95,7 +96,7 @@ export function DictationPill() {
   const { glyph, text: stateText, note, retry } = STATES[event.state];
   // A known reason says more than the state's own words; the red X already
   // says it failed.
-  const text = event.reason ?? stateText;
+  const text = event.reason ?? (event.audioKept ? FAILED_AUDIO_KEPT : stateText);
   const detail = retry ? retryNote(event.shortcut) : note;
   // One key per glyph, so a new glyph fades in while a timer or label
   // update within the same glyph doesn't restart the fade.

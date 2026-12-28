@@ -12,6 +12,8 @@ import { useAppStore } from "@/stores/appStore";
 /// How far from a copy its original can start or end, in seconds.
 const ORIGINAL_NEARBY_SECONDS = 1;
 
+const REVIEW_CAUTION = "Check these aren't your own words.";
+
 const lines = (n: number) => (n === 1 ? "1 line" : `${n} lines`);
 
 /// One quiet line above the transcript.
@@ -59,7 +61,7 @@ function ReviewBar({
       className="shrink-0 space-y-1 border-b px-4 py-1.5 text-xs text-muted-foreground"
     >
       <p>
-        Hide your copy of these lines?
+        Hide your copy of these lines? <span aria-hidden>{REVIEW_CAUTION}</span>
         {partlyCopied > 0 && ` ${lines(partlyCopied)} only partly copied will stay.`}
       </p>
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
@@ -88,7 +90,7 @@ function ReviewBar({
             <ChevronRight />
           </Button>
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
           <Button size="xs" variant="quiet" disabled={busy} onClick={onCancel}>
             Cancel
           </Button>
@@ -208,6 +210,10 @@ export function CompletedTranscript({
   return (
     <>
       <div ref={barRef} tabIndex={-1} className="shrink-0 outline-none">
+        {/* Always here, so its text is announced when a review opens. */}
+        <p role="status" className="sr-only">
+          {reviewing && REVIEW_CAUTION}
+        </p>
         {copied.failed && (
           <Bar text="Couldn't check for copied lines.">
             <Button size="xs" variant="quiet" onClick={copied.retry}>

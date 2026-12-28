@@ -25,14 +25,14 @@ export interface DbConnection {
   select<T>(query: string, bindValues?: unknown[]): Promise<T>;
   /** Keyword search, with the same retries. */
   search(search: LibrarySearch): Promise<LibraryResults>;
-  /** The person's own stats, with the same retries. */
-  personalStats(): Promise<PersonalStats>;
-  sessionStats(sessionId: string): Promise<SessionStats>;
-  callStats(): Promise<CallStats>;
   /** Lines the microphone picked up from the speakers, with the same retries. */
   findDuplicateLines(sessionId: string): Promise<DuplicateLines>;
   hideDuplicateLines(sessionId: string, ids: string[]): Promise<number>;
   showDuplicateLines(sessionId: string, runs: string[]): Promise<void>;
+  /** The person's own stats, with the same retries. */
+  personalStats(): Promise<PersonalStats>;
+  sessionStats(sessionId: string): Promise<SessionStats>;
+  callStats(): Promise<CallStats>;
 }
 
 /**
@@ -148,15 +148,6 @@ const connection: DbConnection = {
   async search(search: LibrarySearch): Promise<LibraryResults> {
     return await invokeWithSwapRetry<LibraryResults>("search_library", { search });
   },
-  async personalStats(): Promise<PersonalStats> {
-    return await invokeWithSwapRetry<PersonalStats>("get_personal_stats", {});
-  },
-  async sessionStats(sessionId: string): Promise<SessionStats> {
-    return await invokeWithSwapRetry<SessionStats>("get_session_stats", { sessionId });
-  },
-  async callStats(): Promise<CallStats> {
-    return await invokeWithSwapRetry<CallStats>("get_call_stats", {});
-  },
   async findDuplicateLines(sessionId: string): Promise<DuplicateLines> {
     return await invokeWithSwapRetry<DuplicateLines>("find_duplicate_lines", { sessionId });
   },
@@ -165,6 +156,15 @@ const connection: DbConnection = {
   },
   async showDuplicateLines(sessionId: string, runs: string[]): Promise<void> {
     await invokeWithSwapRetry<null>("show_duplicate_lines", { sessionId, runs });
+  },
+  async personalStats(): Promise<PersonalStats> {
+    return await invokeWithSwapRetry<PersonalStats>("get_personal_stats", {});
+  },
+  async sessionStats(sessionId: string): Promise<SessionStats> {
+    return await invokeWithSwapRetry<SessionStats>("get_session_stats", { sessionId });
+  },
+  async callStats(): Promise<CallStats> {
+    return await invokeWithSwapRetry<CallStats>("get_call_stats", {});
   },
 };
 

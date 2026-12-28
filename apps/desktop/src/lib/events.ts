@@ -6,6 +6,7 @@ import type {
   CaptureStatusDto,
   BufferStatusDto,
   EngineKindDto,
+  LiveSourceKind,
   LiveTranscriptionStatus,
   PresenceActionKind,
   ShellPresence,
@@ -40,6 +41,8 @@ export type SessionWavWarningEvent = {
 
 export type LiveTranscriptionWarningEvent = {
   message: string;
+  source_kind: LiveSourceKind;
+  session_id: string | null;
 };
 
 export type StreamHealthEvent = {
@@ -146,6 +149,8 @@ export type DictationStateEvent = {
   /** Why the AI rewrite failed, when it did and the pill stays up anyway
    *  (a failed paste), so the reason isn't lost. */
   reason?: string;
+  /** The dictation failed as a whole, and its audio was saved and kept. */
+  audioKept?: boolean;
 };
 
 /** Where a dictation shown in the notch is; `idle` ends it. Its outcome
@@ -359,6 +364,8 @@ export interface DictationIssueFlash {
   retry: { keys: string; hold: boolean } | null;
   /** Why the AI rewrite failed, when the paste then failed too. */
   reason?: string;
+  /** The dictation failed as a whole, and its audio was saved and kept. */
+  audioKept?: boolean;
 }
 
 export interface OverlayPanelVisibility {

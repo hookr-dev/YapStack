@@ -124,10 +124,11 @@ async deleteSessionWav(sessionId: string, audioSaveLocation: string | null) : Pr
  * after its owner.
  *
  * A path that leads to no recording here is skipped: the note was recorded
- * elsewhere. Returns `Err(CommandError)` listing every recording that is
- * still here, or may be on a disk that isn't connected, so the caller can say so.
+ * elsewhere. Returns the path of every recording that is still here, or may be
+ * on a disk that isn't connected, so the caller can say so and keep what it
+ * needs to try again.
  */
-async deleteAudioFiles(files: RecordingFile[]) : Promise<Result<null, CommandError>> {
+async deleteAudioFiles(files: RecordingFile[]) : Promise<Result<string[], CommandError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("delete_audio_files", { files }) };
 } catch (e) {
@@ -617,40 +618,6 @@ async searchLibrary(search: LibrarySearch) : Promise<Result<LibraryResults, stri
 }
 },
 /**
- * How much the person dictated and recorded in the last four weeks. Read-only.
- */
-async getPersonalStats() : Promise<Result<PersonalStats, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("get_personal_stats") };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-/**
- * How much of a finished recording was the person's own speech. Read-only.
- */
-async getSessionStats(sessionId: string) : Promise<Result<SessionStats, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("get_session_stats", { sessionId }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-/**
- * The person's share of their recent calls, and what it usually is. Read-only.
- * Apart from `get_personal_stats` because it reads transcripts and takes longer.
- */
-async getCallStats() : Promise<Result<CallStats, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("get_call_stats") };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-/**
  * The session's microphone lines that came in through the speakers.
  */
 async findDuplicateLines(sessionId: string) : Promise<Result<DuplicateLines, string>> {
@@ -679,6 +646,40 @@ async hideDuplicateLines(sessionId: string, ids: string[]) : Promise<Result<numb
 async showDuplicateLines(sessionId: string, runs: string[]) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("show_duplicate_lines", { sessionId, runs }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * How much the person dictated and recorded in the last four weeks. Read-only.
+ */
+async getPersonalStats() : Promise<Result<PersonalStats, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_personal_stats") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * How much of a finished recording was the person's own speech. Read-only.
+ */
+async getSessionStats(sessionId: string) : Promise<Result<SessionStats, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_session_stats", { sessionId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * The person's share of their recent calls, and what it usually is. Read-only.
+ * Apart from `get_personal_stats` because it reads transcripts and takes longer.
+ */
+async getCallStats() : Promise<Result<CallStats, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_call_stats") };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1795,7 +1796,11 @@ live_drain_backlog_seconds: number;
  * in the frontend filter by this so a dictation runtime's `Stopped`
  * or `Error` does not flow into the session UI's phase machine.
  */
-source_kind: LiveSourceKind }
+source_kind: LiveSourceKind;
+/**
+ * Set on `Stopped` only. `None` means not known.
+ */
+speech_outcome: SpeechOutcome | null }
 /**
  * One log line visible to the frontend. `ts_ms` is unix-epoch milliseconds.
  */
@@ -2083,6 +2088,26 @@ export type SnippetPart = { text: string;
 matched: boolean }
 export type SortformerModelInfoDto = { variant: SortformerVariantDto; downloaded: boolean; display_name: string; approximate_size_bytes: number }
 export type SortformerVariantDto = "V2_1"
+/**
+ * What became of the speech in a recording. It says nothing about the text:
+ * the engine can return none for real words.
+ */
+export type SpeechOutcome =
+/**
+ * The speech detector checked all of the audio and heard nothing that
+ * could be speech, and nothing was sent to the engine.
+ */
+"no_speech" |
+/**
+ * The detector heard something that could be speech, or a chunk was sent,
+ * and nothing failed.
+ */
+"heard" |
+/**
+ * Some audio couldn't be checked, or a chunk failed, timed out or was
+ * cancelled.
+ */
+"incomplete"
 /**
  * The question in step 14, for the screen.
  */
