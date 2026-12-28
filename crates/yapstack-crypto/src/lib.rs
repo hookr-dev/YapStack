@@ -15,6 +15,7 @@ pub mod audio_stream;
 pub mod hkdf;
 pub mod kdf;
 pub mod pairing;
+pub mod recovery;
 pub mod roster;
 pub mod sign;
 

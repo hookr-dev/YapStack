@@ -248,6 +248,9 @@ const ROUTES: &[(&str, &str, Access)] = &[
     // The new device's one sign-in, with its own proof.
     ("POST", "/auth/pair/finish", NoDevice),
     ("PUT", "/auth/password", ActiveOnly),
+    ("POST", "/auth/password/check", ActiveOnly),
+    ("GET", "/auth/recovery-code", ActiveOnly),
+    ("PUT", "/auth/recovery-code", ActiveOnly),
     ("GET", "/devices", AnySignIn),
     ("GET", "/devices/roster", AnySignIn),
     ("PUT", "/devices/roster", ActiveOnly),
@@ -366,6 +369,18 @@ async fn every_route_is_classified_and_content_needs_an_active_device() {
                 Some(json!({
                     "current_auth_key": auth_key, "auth_key": auth_key,
                     "wrapped_vault_key_password": B64.encode([0x01u8; 105])
+                })),
+            ),
+            (_, "/auth/password/check") => {
+                ((*route).to_string(), Some(json!({ "auth_key": auth_key })))
+            }
+            ("PUT", "/auth/recovery-code") => (
+                (*route).to_string(),
+                Some(json!({
+                    "version": 1, "vault_key_epoch": 0,
+                    "wrapped_vault_key_recovery": B64.encode([0x01u8; 105]),
+                    "recovery_auth_key": B64.encode([0x02u8; 32]),
+                    "proof": B64.encode([0x03u8; 64])
                 })),
             ),
             ("PUT", "/devices/roster") => (

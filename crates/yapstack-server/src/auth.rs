@@ -36,7 +36,7 @@ use crate::state::AppState;
 
 // --------------------------------------------------------------------- helpers
 
-fn b64_decode(field: &str, s: &str) -> Result<Vec<u8>, AppError> {
+pub(crate) fn b64_decode(field: &str, s: &str) -> Result<Vec<u8>, AppError> {
     B64.decode(s)
         .map_err(|_| AppError::BadRequest(format!("{field}: invalid base64")))
 }
@@ -54,7 +54,7 @@ pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-fn gen_salt() -> [u8; 16] {
+pub(crate) fn gen_salt() -> [u8; 16] {
     let mut s = [0u8; 16];
     rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut s);
     s
@@ -558,7 +558,6 @@ struct RecoverRow {
     recovery_salt: Option<Vec<u8>>,
     recovery_verifier: Option<Vec<u8>>,
     salt_enc: Vec<u8>,
-    wrapped_vault_key_recovery: Vec<u8>,
 }
 
 /// `POST /auth/recover` — authenticate with the recovery code (§6.2) and serve
@@ -587,8 +586,7 @@ pub async fn recover(
     // the FORCE-RLS `workspace_members` before a tenant context exists (row set; v1
     // single workspace per user), then the non-RLS `users` columns are read.
     let row: Option<RecoverRow> = sqlx::query_as(
-        "SELECT u.id, l.workspace_id, u.recovery_salt, u.recovery_verifier, u.salt_enc, \
-         u.wrapped_vault_key_recovery \
+        "SELECT u.id, l.workspace_id, u.recovery_salt, u.recovery_verifier, u.salt_enc \
          FROM yapstack_lookup_login($1) l JOIN users u ON u.id = l.user_id",
     )
     .bind(&req.email)
@@ -630,10 +628,21 @@ pub async fn recover(
     // and an enrolment or a paired sign-in that holds this row FOR SHARE must finish first or
     // see them gone (CRYPTO_SPEC §15.8). Adding the sign-in below needs this row as well, and by
     // then the device row is locked, which a password change on this device may be waiting for.
-    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
+    //
+    // The verifier is checked again under the lock, as at sign-in, and the wrap is read with it:
+    // the code may have been replaced since the first read, and then the old one no longer counts
+    // (CRYPTO_SPEC §16.7).
+    let (current_verifier, wrapped_vault_key_recovery): (Option<Vec<u8>>, Vec<u8>) =
+        sqlx::query_as(
+            "SELECT recovery_verifier, wrapped_vault_key_recovery FROM users \
+             WHERE id = $1 FOR UPDATE",
+        )
         .bind(row.id)
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await?;
+    if current_verifier.as_ref() != Some(&rec_verifier) {
+        return Err(AppError::Unauthorized);
+    }
 
     // Authenticated. Serve the recovery-wrapped vault key + roster for the client to
     // unwrap locally and re-establish. The relay never unwraps it (no vault key).
@@ -700,7 +709,7 @@ pub async fn recover(
         refresh_token: tokens.refresh_token,
         tenant_id: row.workspace_id,
         salt_enc: B64.encode(&row.salt_enc),
-        wrapped_vault_key_recovery: B64.encode(&row.wrapped_vault_key_recovery),
+        wrapped_vault_key_recovery: B64.encode(&wrapped_vault_key_recovery),
         device_list,
         signature,
     }))

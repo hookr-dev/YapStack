@@ -26,6 +26,7 @@ pub mod jwt;
 pub mod mailbox;
 pub mod pair;
 pub mod ratelimit;
+pub mod recovery;
 pub mod routes;
 pub mod snapshot;
 pub mod sse;
@@ -68,6 +69,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/auth/sign-out", post(auth::sign_out))
         .route("/auth/recover", post(auth::recover))
         .route("/auth/password", put(auth::change_password))
+        .route("/auth/password/check", post(recovery::check_password))
+        .route(
+            "/auth/recovery-code",
+            get(recovery::info).put(recovery::replace),
+        )
         // --- device pairing (§15.8): the mailbox ---
         .route("/pair/session", post(pair::open).delete(pair::cancel))
         .route("/pair/password", post(pair::password))

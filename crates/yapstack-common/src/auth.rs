@@ -228,6 +228,52 @@ pub struct ChangePasswordRequest {
     pub wrapped_vault_key_password: String,
 }
 
+// ------------------------------------------------------------- recovery code
+
+/// `POST /auth/password/check` (CRYPTO_SPEC §16.6): the account password typed on a device that
+/// is already signed in. Has no `Debug`: `auth_key` is secret.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PasswordCheckRequest {
+    /// base64 of the `auth_key` of the password the person typed.
+    pub auth_key: String,
+}
+
+/// The answer to a correct `auth_key`. The caller checks that the wrap opens to the vault key
+/// it already holds.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PasswordCheckResponse {
+    pub wrapped_vault_key_password: String,
+}
+
+/// `GET /auth/recovery-code`, and the answer to `PUT /auth/recovery-code`: which recovery code
+/// counts now. It says nothing about the code itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryCodeInfo {
+    /// 0 for the code from sign-up, one more for each replacement.
+    pub version: u64,
+    /// False only while a code made by a vault-key rotation hasn't been confirmed.
+    pub saved: bool,
+    /// RFC 3339. `None` for the code from sign-up.
+    pub changed_at: Option<String>,
+    /// The device that made the current code. `None` for the code from sign-up.
+    pub changed_by: Option<Uuid>,
+}
+
+/// `PUT /auth/recovery-code` (CRYPTO_SPEC §16.7). The code itself never leaves the device. Has
+/// no `Debug`: `recovery_auth_key` is secret.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ReplaceRecoveryCodeRequest {
+    /// The current version + 1.
+    pub version: u64,
+    pub vault_key_epoch: u32,
+    /// base64 of the vault key wrapped under the new code (committing envelope, §4.2).
+    pub wrapped_vault_key_recovery: String,
+    /// base64 of the new code's 32-byte `recovery_auth_key` (§6.2). Second-hashed and discarded.
+    pub recovery_auth_key: String,
+    /// base64 of the device key's signature over `yapstack.recovery.replace.v1`.
+    pub proof: String,
+}
+
 // --------------------------------------------------------------------- devices
 
 /// One device as seen by the relay's advisory device index (§7.5). `status` is a UI
