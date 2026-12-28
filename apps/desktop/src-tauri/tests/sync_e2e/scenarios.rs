@@ -723,6 +723,7 @@ fn lost_renewal(w: &mut World, r: &mut Report) -> Result<(), String> {
         let a = w.first_device("first", &mut account)?;
         let b = w.device("slept")?;
         w.join(b, a, &account)?;
+        w.write_note(a, "before the renewal")?;
         w.settle(&url, &account, &[a, b], SOON)?;
 
         // Renewed behind the app's back, so that it still holds the spent token.
