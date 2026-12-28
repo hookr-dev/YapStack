@@ -22,7 +22,6 @@ import {
   FolderPlus,
   Inbox,
   PenLine,
-  ChevronDown,
   ChevronRight,
   Loader2,
 } from "lucide-react";
@@ -189,16 +188,15 @@ export function AppSidebar() {
       {/* Dictation tray */}
       {dictationEnabled && recentDictations.length > 0 && (
         <>
-          <Separator className="my-1.5" />
+          <Separator className="mt-1.5" />
           <Collapsible open={dictationOpen} onOpenChange={setDictationOpen}>
-            <div className="flex items-center justify-between pl-4 pr-2 pb-1">
-              <CollapsibleTrigger className="-ml-0.5 flex items-center gap-0.5 text-2xs font-medium uppercase text-muted-foreground hover:text-foreground transition-colors">
-                {dictationOpen ? (
-                  <ChevronDown className="h-2.5 w-2.5" />
-                ) : (
-                  <ChevronRight className="h-2.5 w-2.5" />
-                )}
+            <div className="flex items-center justify-between pl-4 pr-2 py-1.5">
+              <CollapsibleTrigger className="group flex items-center gap-1 text-2xs font-medium uppercase text-muted-foreground transition-colors hover:text-foreground">
                 Dictation
+                <ChevronRight
+                  className="size-3 transition-transform duration-(--duration-state) ease-(--ease-state) group-data-[state=open]:rotate-90"
+                  aria-hidden
+                />
               </CollapsibleTrigger>
               <Button
                 variant="inline"
