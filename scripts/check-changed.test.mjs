@@ -31,6 +31,15 @@ test("a desktop frontend change selects the frontend but not Rust", () => {
   assert.equal(scopes("apps/desktop/src/App.tsx"), "rust=false\nfrontend=true\n");
 });
 
+test("data shared by the Rust and interface tests selects both", () => {
+  for (const file of [
+    "crates/yapstack-library/vectors/speaker_labels.json",
+    "crates/yapstack-schema/vectors/device_types.json",
+  ]) {
+    assert.equal(scopes(file), "rust=true\nfrontend=true\n");
+  }
+});
+
 test("Cargo.lock selects Rust for the whole workspace", () => {
   assert.equal(scopes("Cargo.lock"), "rust=true\nfrontend=false\n");
   assert.match(run("--dry-run", "--files", "Cargo.lock"), /whole workspace/);

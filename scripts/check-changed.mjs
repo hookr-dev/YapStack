@@ -30,6 +30,9 @@ const SCOPES = {
   ],
   frontend: [
     "apps/desktop/",
+    // Data the interface tests read too.
+    "crates/yapstack-library/vectors/",
+    "crates/yapstack-schema/vectors/",
     "package.json",
     "pnpm-lock.yaml",
     "pnpm-workspace.yaml",

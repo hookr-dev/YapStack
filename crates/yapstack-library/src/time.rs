@@ -70,7 +70,7 @@ impl Window {
                 Some(text),
             )
         };
-        let monday = today - Duration::days(today.weekday().num_days_from_monday() as i64);
+        let monday = monday_of(today);
         match words.as_slice() {
             ["this", "week"] => return Ok(span(monday, 7)),
             ["last", "week"] => return Ok(span(monday - Duration::days(7), 7)),
@@ -204,6 +204,11 @@ fn weekday(word: &str) -> Option<Weekday> {
         "sunday" | "sun" => Some(Weekday::Sun),
         _ => None,
     }
+}
+
+/// The Monday that opens `date`'s week.
+pub(crate) fn monday_of(date: NaiveDate) -> NaiveDate {
+    date - Duration::days(date.weekday().num_days_from_monday().into())
 }
 
 /// `hour` o'clock local time on `date`, or the first valid instant after it

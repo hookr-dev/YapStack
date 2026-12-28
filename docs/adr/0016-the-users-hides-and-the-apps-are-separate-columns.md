@@ -1,6 +1,6 @@
 # 0016. The user's hides and the app's are separate columns
 
-- **Status**: Proposed
+- **Status**: Accepted
 - **Date**: 2026-12-27
 - **Companion**: ADR 0006 (synced schema evolution), ADR 0014 (Rust owns the schema), ADR 0015 (only visible segments are indexed).
 
