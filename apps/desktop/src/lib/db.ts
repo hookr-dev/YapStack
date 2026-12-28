@@ -2,6 +2,7 @@ import Database, { type DbConnection } from "./db-backend";
 import { log } from "./logger";
 import { commands } from "./tauri";
 import type { RecordingFile } from "./types";
+import { thisDeviceType } from "./device-type";
 import { enqueueAudioForDictation } from "./sync";
 import type { ModelRef } from "./ai";
 import type { DuplicateLines, LibraryResults, LibrarySearch, PersonalStats, StatsDay } from "./types";
@@ -301,9 +302,10 @@ export async function createSession(
   const db = await getReadyDb();
   // `recording_device_id` stamps the recorder's fingerprint (LIVE_SESSION_STATE D2);
   // NULL when sync is not configured, degrading to today's single-device semantics.
+  // `recording_device_type` is where the session started and never changes (ADR 0017).
   await db.execute(
-    "INSERT INTO sessions (id, source, recording_device_id) VALUES ($1, $2, $3)",
-    [id, source, recordingDeviceId],
+    "INSERT INTO sessions (id, source, recording_device_id, recording_device_type) VALUES ($1, $2, $3, $4)",
+    [id, source, recordingDeviceId, thisDeviceType],
   );
 }
 
@@ -1239,8 +1241,8 @@ export async function insertDictationHistory(
 ): Promise<void> {
   const db = await getReadyDb();
   await db.execute(
-    `INSERT INTO dictation_history (id, slot_id, slot_name, input_text, output_text, ai_enabled, ai_prompt, output_action, wav_file_path, wav_duration_seconds, session_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+    `INSERT INTO dictation_history (id, slot_id, slot_name, input_text, output_text, ai_enabled, ai_prompt, output_action, wav_file_path, wav_duration_seconds, session_id, recording_device_type)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
     [
       entry.id,
       entry.slot_id,
@@ -1253,6 +1255,7 @@ export async function insertDictationHistory(
       entry.wav_file_path,
       entry.wav_duration_seconds,
       entry.session_id,
+      thisDeviceType,
     ],
   );
   // S3 dictation fold-in: back the dictation's WAV up to the sync relay so it can round-trip
