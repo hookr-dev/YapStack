@@ -30,4 +30,5 @@ iPhone dictations also start saving `wav_duration_seconds`, a column that exists
 ## Consequences
 
 - No sync version change. A device on an older version sets the new column's changes aside, one per new row, shows and edits those rows as before, and applies the type once it updates (SYNC_SPEC §4.3). Dictations it makes meanwhile are unknown everywhere.
+- Two devices of the same kind can't be told apart: two Macs are both `mac`.
 - The relay learns nothing: the type travels inside the encrypted changes.
