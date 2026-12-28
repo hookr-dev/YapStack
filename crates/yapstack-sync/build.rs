@@ -7,9 +7,10 @@
 //!
 //!   1. Build the vendored Rust bundle (`crsql_bundle_static`) STANDALONE with the
 //!      pinned nightly (its own `rust-toolchain.toml`) into `OUT_DIR`, producing
-//!      `libcrsql_bundle_static.a` on unix (macOS/linux) or `crsql_bundle_static.lib`
-//!      on windows-msvc. It is excluded from this workspace's stable
-//!      graph (root `Cargo.toml` `exclude`), so it never contaminates the build.
+//!      `libcrsql_bundle_static.a` on unix (macOS/linux/iOS) or `crsql_bundle_static.lib`
+//!      on windows-msvc, for the target this crate is built for. It is excluded from
+//!      this workspace's stable graph (root `Cargo.toml` `exclude`), so it never
+//!      contaminates the build.
 //!   2. Compile the three vendored C shims (`crsqlite.c`, `changes-vtab.c`,
 //!      `ext-data.c`) with `-DSQLITE_CORE` so they bind DIRECTLY to the SQLite
 //!      symbols that `rusqlite`'s bundled `libsqlite3-sys` exports (NOT the
@@ -79,6 +80,7 @@ fn main() {
     }
 
     // --- 1. Build the vendored Rust static bundle with the pinned nightly. ---
+    let target = std::env::var("TARGET").unwrap();
     let cr_target = out_dir.join("crbuild");
     let status = Command::new("cargo")
         // The bundle's own rust-toolchain.toml selects nightly-2023-10-05. Clear
@@ -92,6 +94,15 @@ fn main() {
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
         .env_remove("CARGO_BUILD_RUSTFLAGS")
         .env_remove("CARGO_TARGET_DIR")
+        // Set by Xcode to the iOS SDK, which the nested build's own build scripts,
+        // host programs, can't link against. rustc finds the right SDK for each target.
+        .env_remove("SDKROOT")
+        // The bindgen it uses passes this Rust target to clang as `arm64-apple-ios-sim`,
+        // which clang rejects. bindgen reads the variable for this target only.
+        .env(
+            "BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim",
+            "--target=arm64-apple-ios-simulator",
+        )
         .env("CRSQLITE_COMMIT_SHA", CRSQLITE_COMMIT_SHA)
         .current_dir(&bundle_static)
         .args([
@@ -99,6 +110,8 @@ fn main() {
             "--release",
             "--features",
             "static,omit_load_extension",
+            "--target",
+            &target,
             "--target-dir",
         ])
         .arg(&cr_target)
@@ -115,19 +128,14 @@ fn main() {
          static-links cr-sqlite v0.16.3, whose Rust half needs the pinned \
          nightly-2023-10-05 toolchain (declared in \
          vendor/cr-sqlite/core/rs/bundle_static/rust-toolchain.toml). Install it: \
-         `rustup toolchain install nightly-2023-10-05`."
+         `rustup toolchain install nightly-2023-10-05 --target {target}`."
     );
 
-    let rust_lib_dir = cr_target.join("release");
-    // The nested `cargo build` (no `--target`) emits the staticlib for the HOST
-    // toolchain's default target, which — in this repo's non-cross-compiling CI —
-    // matches the target `yapstack-sync` itself is being built for. Predict the
-    // produced filename from THIS crate's target so the existence check is
-    // platform-correct: MSVC has no `lib` prefix and uses the `.lib` extension
-    // (`crsql_bundle_static.lib`), while unix (macOS/linux) uses the GNU archive
-    // form (`libcrsql_bundle_static.a`). The `cargo:rustc-link-lib=static=` LINK
-    // directive below stays the same logical name on both platforms — cargo/rustc
-    // reattach the platform prefix/extension for linking.
+    let rust_lib_dir = cr_target.join(&target).join("release");
+    // MSVC has no `lib` prefix and uses the `.lib` extension (`crsql_bundle_static.lib`),
+    // while unix uses the GNU archive form (`libcrsql_bundle_static.a`). The
+    // `cargo:rustc-link-lib=static=` LINK directive below stays the same logical name on
+    // both: cargo/rustc reattach the platform prefix/extension for linking.
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     let static_lib_file = if target_os == "windows" && target_env == "msvc" {
