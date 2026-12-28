@@ -30,19 +30,13 @@ vi.mock("@/lib/db", async (original) => ({
   getSessionStats,
 }));
 
-const TALK: SessionStats = {
-  kind: "talk",
+const SHARE: SessionStats = {
+  kind: "share",
   share: 0.081,
-  timesSpoken: 11,
-  parts: [false, true, false, true, true, false, false, true, false],
-  lastPart: 0.64,
-  longest: { start: 1104.2, seconds: 48.4 },
   usual: { low: 0.178, high: 0.341 },
 };
 const without = (reason: WithoutStats): SessionStats => ({ kind: "without", reason });
 
-const onPlay = vi.fn();
-const onPause = vi.fn();
 const onClose = vi.fn();
 const onReview = vi.fn();
 
@@ -52,8 +46,6 @@ function open(over: Partial<Parameters<typeof SessionStatsPanel>[0]> = {}) {
       id="stats"
       sessionId="s"
       segments={[]}
-      onPlay={onPlay}
-      onPause={onPause}
       onClose={onClose}
       {...over}
     />,
@@ -62,30 +54,25 @@ function open(over: Partial<Parameters<typeof SessionStatsPanel>[0]> = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  useAppStore.setState({ isPlaying: false, playbackTime: 0 });
-  getSessionStats.mockResolvedValue(TALK);
+  getSessionStats.mockResolvedValue(SHARE);
 });
 afterEach(cleanup);
 
 describe("SessionStatsPanel", () => {
-  it("shows the user's share, where they spoke, how often and their longest stretch", async () => {
+  it("shows the user's share, and what counts as theirs", async () => {
     open();
     await screen.findByText("You 8%");
     const panel = screen.getByRole("complementary", { name: "Session stats" });
     expect(panel.textContent).toContain("Everyone else");
-    expect(panel.textContent).toContain("You spoke in 4 of 9 five-minute parts");
-    expect(screen.getByText("Times you spoke").nextElementSibling?.textContent).toBe("11");
-    expect(screen.getByText("Longest stretch").nextElementSibling?.textContent).toContain(
-      "48 s at 18:24",
-    );
+    expect(panel.textContent).toContain("Your side includes anyone near your microphone.");
   });
 
   it("never rounds a share to nothing or everything", async () => {
-    getSessionStats.mockResolvedValue({ ...TALK, share: 0.002 });
+    getSessionStats.mockResolvedValue({ ...SHARE, share: 0.002 });
     open();
     await screen.findByText("You <1%");
     cleanup();
-    getSessionStats.mockResolvedValue({ ...TALK, share: 0.998 });
+    getSessionStats.mockResolvedValue({ ...SHARE, share: 0.998 });
     open();
     await screen.findByText("You >99%");
   });
@@ -100,28 +87,10 @@ describe("SessionStatsPanel", () => {
   });
 
   it("leaves the usual share out until there is one", async () => {
-    getSessionStats.mockResolvedValue({ ...TALK, usual: null });
+    getSessionStats.mockResolvedValue({ ...SHARE, usual: null });
     open();
     await screen.findByText("You 8%");
     expect(screen.queryByText(/Your usual/)).toBeNull();
-  });
-
-  it("plays the longest stretch, and pauses while it plays", async () => {
-    open();
-    await userEvent.click(await screen.findByRole("button", { name: "Play longest stretch" }));
-    expect(onPlay).toHaveBeenCalledWith(1104.2);
-    useAppStore.setState({ isPlaying: true, playbackTime: 1120 });
-    await userEvent.click(await screen.findByRole("button", { name: "Pause longest stretch" }));
-    expect(onPause).toHaveBeenCalledOnce();
-    // Playing something else.
-    useAppStore.setState({ playbackTime: 5 });
-    await screen.findByRole("button", { name: "Play longest stretch" });
-  });
-
-  it("offers nothing to play when the audio isn't here", async () => {
-    open({ onPlay: undefined });
-    await screen.findByText("at 18:24");
-    expect(screen.queryByRole("button", { name: /longest stretch/ })).toBeNull();
   });
 
   it.each<[WithoutStats, string]>([

@@ -55,7 +55,7 @@ import {
   type DbSegment,
   type DbAudioPart,
 } from "@/lib/db";
-import type { AudioPart, SessionAudioElement } from "@/components/AudioPlayer";
+import type { AudioPart } from "@/components/AudioPlayer";
 import {
   createSessionSources,
   createSessionTools,
@@ -67,10 +67,6 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { cn } from "@/lib/utils";
 import { useAutoTag } from "@/hooks/useAutoTag";
 import { AutoTagSuggestions } from "@/components/AutoTagSuggestions";
-
-function sessionAudio(): SessionAudioElement | null {
-  return document.querySelector<SessionAudioElement>("audio[data-session-audio]");
-}
 
 /** Build a URL for the custom audio-stream:// protocol registered in Rust. */
 function audioStreamUrl(filePath: string): string {
@@ -612,7 +608,11 @@ export function NoteDetailView() {
   const handleSeek = useCallback(
     (time: number) => {
       setPlaybackTime(time);
-      const audioEl = sessionAudio();
+      const audioEl = document.querySelector<
+        HTMLAudioElement & {
+          seekTo?: (t: number, options?: { autoPlay?: boolean }) => void;
+        }
+      >("audio[data-session-audio]");
       if (!audioEl) return;
       // `time` is global across parts; use the player's seekTo so a click
       // that targets a different part swaps src and applies the seek on
@@ -1044,8 +1044,6 @@ export function NoteDetailView() {
                   sessionId={session.id}
                   segments={segments}
                   onReview={copied.copies.length > 0 ? copied.startReview : undefined}
-                  onPlay={audioPlayable ? handleSeek : undefined}
-                  onPause={() => sessionAudio()?.pausePlayback?.()}
                   onClose={closeStats}
                   className="flex-1 pb-24 @min-[34rem]:w-66 @min-[34rem]:flex-none @min-[34rem]:border-l @min-[34rem]:pb-0"
                 />

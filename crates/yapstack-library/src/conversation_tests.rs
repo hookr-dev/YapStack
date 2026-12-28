@@ -46,22 +46,12 @@ fn now() -> DateTime<Utc> {
     parse_db(NOW).unwrap()
 }
 
-/// A 20-minute call. You speak for 90 s in all, everyone else for 360:
-///
-/// | from | who | for | |
-/// |---|---|---|---|
-/// | 0:00 | others | 300 s | |
-/// | 5:00 | you | 40 s | |
-/// | 5:41 | you | 20 s | a 1 s pause: the same turn, 61 s long |
-/// | 7:00 | you | 1 s | "yeah sure": two words, no turn |
-/// | 10:00 | others | 60 s | |
-/// | 10:20 | you | 9 s | over them |
-/// | 16:40 | you | 20 s | |
+/// A 20-minute call. You speak for 90 s in all, everyone else for 360. Your line at
+/// 10:20 is spoken over theirs.
 fn hand_worked(fx: &Fixture) {
     fx.recorded("call", "Weekly", "2026-12-01 09:00:00", 1200.0);
     speak(fx, "call", "System", 0.0, 300.0);
-    speak(fx, "call", "Mic", 300.0, 40.0);
-    speak(fx, "call", "Mic", 341.0, 20.0);
+    speak(fx, "call", "Mic", 300.0, 60.0);
     line(fx, "call", "Mic", 420.0, 1.0, "yeah sure");
     speak(fx, "call", "System", 600.0, 60.0);
     line(fx, "call", "Mic", 620.0, 9.0, &say(7, 8));
@@ -72,22 +62,15 @@ fn close(a: f64, b: f64) {
     assert!((a - b).abs() < 1e-6, "{a} is not {b}");
 }
 
-fn read(fx: &Fixture, id: &str) -> std::result::Result<Talk, Without> {
-    conversation(fx.conn(), id).unwrap()
+fn read(fx: &Fixture, id: &str) -> std::result::Result<f64, Without> {
+    session_share(fx.conn(), id).unwrap()
 }
 
 #[test]
 fn a_hand_worked_call() {
     let fx = Fixture::new();
     hand_worked(&fx);
-    let talk = read(&fx, "call").unwrap();
-    close(talk.share, 90.0 / 450.0);
-    assert_eq!(talk.times_spoken, 3);
-    assert_eq!(talk.parts, [false, true, true, true]);
-    close(talk.last_part, 1.0);
-    let longest = talk.longest.unwrap();
-    close(longest.start, 300.0);
-    close(longest.seconds, 61.0);
+    close(read(&fx, "call").unwrap(), 90.0 / 450.0);
 }
 
 #[test]
@@ -95,7 +78,7 @@ fn overlapping_lines_count_once() {
     let fx = Fixture::new();
     hand_worked(&fx);
     line(&fx, "call", "Mic", 1005.0, 10.0, &say(9, 8));
-    close(read(&fx, "call").unwrap().share, 90.0 / 450.0);
+    close(read(&fx, "call").unwrap(), 90.0 / 450.0);
 }
 
 #[test]
@@ -120,67 +103,10 @@ fn only_visible_lines_count() {
         );
         fx.exec(&format!("UPDATE segments SET {set} WHERE id = '{id}'"));
     }
-    close(read(&fx, "call").unwrap().share, 90.0 / 450.0);
+    close(read(&fx, "call").unwrap(), 90.0 / 450.0);
     // One the user brought back does count.
     fx.exec("UPDATE segments SET keep_visible = 1 WHERE auto_hidden_by IS NOT NULL");
-    close(read(&fx, "call").unwrap().share, 100.0 / 460.0);
-}
-
-#[test]
-fn an_edit_changes_nothing() {
-    let fx = Fixture::new();
-    hand_worked(&fx);
-    fx.exec(
-        "UPDATE segments SET original_text = text, text = 'ok', edited_at = datetime('now') \
-         WHERE source = 'Mic' AND audio_offset_seconds >= 1000",
-    );
-    assert_eq!(read(&fx, "call").unwrap().times_spoken, 3);
-}
-
-#[test]
-fn the_last_part_is_as_long_as_what_is_left() {
-    let fx = Fixture::new();
-    hand_worked(&fx);
-    let with = |seconds: f64| {
-        fx.exec(&format!("UPDATE sessions SET duration_seconds = {seconds}"));
-        let talk = read(&fx, "call").unwrap();
-        (talk.parts.len(), talk.last_part)
-    };
-    assert_eq!(with(1350.0), (5, 0.5));
-    // Under a minute isn't a part of its own.
-    assert_eq!(with(1230.0), (4, 1.1));
-}
-
-#[test]
-fn a_stretch_ends_at_a_pause_or_when_someone_else_speaks() {
-    let run = |start: f64, end: f64| Run {
-        start,
-        end,
-        words: 5,
-    };
-    let check = |you: &[Run], others: &[Run], start: f64, seconds: f64| {
-        let found = longest(you, others).unwrap();
-        close(found.start, start);
-        close(found.seconds, seconds);
-    };
-    // A pause of 2 s.
-    check(&[run(0.0, 10.0), run(12.0, 30.0)], &[], 12.0, 18.0);
-    check(&[run(0.0, 10.0), run(11.9, 30.0)], &[], 0.0, 30.0);
-    // "Mm-hm" for half a second, then a second of speech, in the same pause.
-    let you = [run(0.0, 10.0), run(11.5, 30.0)];
-    check(&you, &[run(10.2, 10.7)], 0.0, 30.0);
-    check(&you, &[run(10.2, 11.2)], 11.5, 18.5);
-    // Someone talks over the middle, the end and the start.
-    let you = [run(0.0, 30.0)];
-    check(&you, &[run(10.0, 12.0)], 12.0, 18.0);
-    check(&you, &[run(25.0, 40.0)], 0.0, 25.0);
-    check(&you, &[run(-5.0, 4.0)], 4.0, 26.0);
-    // Two of them, and one that spans two of the user's runs.
-    check(&you, &[run(8.0, 10.0), run(20.0, 22.0)], 10.0, 10.0);
-    let you = [run(0.0, 10.0), run(11.0, 20.0)];
-    check(&you, &[run(7.0, 14.0)], 0.0, 7.0);
-    // Talked over throughout.
-    assert_eq!(longest(&[run(5.0, 9.0)], &[run(0.0, 20.0)]), None);
+    close(read(&fx, "call").unwrap(), 100.0 / 460.0);
 }
 
 #[test]
@@ -217,7 +143,7 @@ fn sessions_without_stats_say_why() {
     speak(&fx, "short", "Mic", 400.0, 100.0);
     assert_eq!(read(&fx, "short"), Err(Without::Short));
     fx.exec("UPDATE sessions SET duration_seconds = 600 WHERE id = 'short'");
-    close(read(&fx, "short").unwrap().share, 0.2);
+    close(read(&fx, "short").unwrap(), 0.2);
 
     new("quiet", 1200.0);
     speak(&fx, "quiet", "System", 0.0, 200.0);
@@ -265,11 +191,11 @@ fn copied_lines_leave_no_share_until_they_are_dealt_with() {
 
     // Hidden, they don't count.
     fx.exec("UPDATE segments SET auto_hidden_by = 'duplicate:1' WHERE source = 'Mic' AND audio_offset_seconds < 100");
-    close(read(&fx, "call").unwrap().share, 200.0 / 600.0);
+    close(read(&fx, "call").unwrap(), 200.0 / 600.0);
 
     // Kept, they are the user's own.
     fx.exec("UPDATE segments SET auto_hidden_by = NULL, keep_visible = 1 WHERE source = 'Mic' AND audio_offset_seconds < 100");
-    close(read(&fx, "call").unwrap().share, 260.0 / 660.0);
+    close(read(&fx, "call").unwrap(), 260.0 / 660.0);
 }
 
 #[test]

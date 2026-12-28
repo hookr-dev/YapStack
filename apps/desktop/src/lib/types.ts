@@ -1809,10 +1809,6 @@ export type LogLevel = "ERROR" | "WARN" | "INFO" | "DEBUG" | "TRACE"
  * `sync_login_begin` result (mirrors `LoginBeginResult` in `lib/sync.ts`).
  */
 export type LoginBeginResultDto = { saltMismatch: boolean }
-/**
- * In seconds; `start` from the start of the recording.
- */
-export type LongestStretch = { start: number; seconds: number }
 export type MixConfigDto = { mic_gain: number; system_gain: number; normalize: boolean }
 /**
  * Where N's side of a pairing is, for the screen.
@@ -2060,28 +2056,7 @@ export type ServedDeviceMark =
 /**
  * The person's own part in one recorded call, or why there is nothing to say.
  */
-export type SessionStats = ({ kind: "talk" } & SessionTalk) | { kind: "without"; reason: WithoutStats }
-export type SessionTalk = {
-/**
- * The person's speech in all speech, from 0 to 1.
- */
-share: number;
-/**
- * Turns of three words or more.
- */
-timesSpoken: number;
-/**
- * For each five minutes, whether they spoke for 5 seconds or more.
- */
-parts: boolean[];
-/**
- * How long the last part is, as a share of five minutes.
- */
-lastPart: number; longest: LongestStretch | null;
-/**
- * Their usual share in their other calls. Null until there are enough.
- */
-usual: UsualShare | null }
+export type SessionStats = { kind: "share"; share: number; usual: UsualShare | null } | { kind: "without"; reason: WithoutStats }
 export type ShellPresence = {
 /**
  * Increases by one on every emitted change. A window keeps the value

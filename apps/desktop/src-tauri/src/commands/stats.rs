@@ -125,32 +125,15 @@ impl From<stats::Stats> for PersonalStats {
 #[derive(Clone, Debug, PartialEq, Serialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SessionStats {
-    Talk(SessionTalk),
-    Without { reason: WithoutStats },
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionTalk {
-    /// The person's speech in all speech, from 0 to 1.
-    pub share: f64,
-    /// Turns of three words or more.
-    pub times_spoken: u32,
-    /// For each five minutes, whether they spoke for 5 seconds or more.
-    pub parts: Vec<bool>,
-    /// How long the last part is, as a share of five minutes.
-    pub last_part: f64,
-    pub longest: Option<LongestStretch>,
-    /// Their usual share in their other calls. Null until there are enough.
-    pub usual: Option<UsualShare>,
-}
-
-/// In seconds; `start` from the start of the recording.
-#[derive(Clone, Debug, PartialEq, Serialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct LongestStretch {
-    pub start: f64,
-    pub seconds: f64,
+    Share {
+        /// The person's speech in all speech, from 0 to 1.
+        share: f64,
+        /// Their usual share in their other calls. Null until there are enough.
+        usual: Option<UsualShare>,
+    },
+    Without {
+        reason: WithoutStats,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Type)]
@@ -202,22 +185,6 @@ pub struct StatsCall {
     pub id: String,
     /// Null until its copied lines are hidden.
     pub share: Option<f64>,
-}
-
-impl SessionTalk {
-    fn new(talk: conversation::Talk, usual: conversation::Usual) -> Self {
-        SessionTalk {
-            share: talk.share,
-            times_spoken: talk.times_spoken,
-            parts: talk.parts,
-            last_part: talk.last_part,
-            longest: talk.longest.map(|s| LongestStretch {
-                start: s.start,
-                seconds: s.seconds,
-            }),
-            usual: usual.range.map(Into::into),
-        }
-    }
 }
 
 impl From<(f64, f64)> for UsualShare {
@@ -278,11 +245,13 @@ fn personal(db: &DbService) -> Result<PersonalStats, String> {
 
 fn session(db: &DbService, id: &str) -> Result<SessionStats, String> {
     read(db, |conn| {
-        Ok(match conversation::conversation(conn, id)? {
-            Ok(talk) => {
-                let usual = conversation::usual_in_others(conn, &chrono::Local::now(), id)?;
-                SessionStats::Talk(SessionTalk::new(talk, usual))
-            }
+        Ok(match conversation::session_share(conn, id)? {
+            Ok(share) => SessionStats::Share {
+                share,
+                usual: conversation::usual_in_others(conn, &chrono::Local::now(), id)?
+                    .range
+                    .map(Into::into),
+            },
             Err(why) => SessionStats::Without { reason: why.into() },
         })
     })

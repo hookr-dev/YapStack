@@ -1,8 +1,8 @@
-import { act, render, screen } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { toast } from "sonner";
-import { AudioPlayer, type SessionAudioElement } from "./AudioPlayer";
+import { AudioPlayer } from "./AudioPlayer";
 
 vi.mock("sonner", () => ({
   toast: { error: vi.fn(), success: vi.fn(), info: vi.fn(), warning: vi.fn() },
@@ -72,17 +72,6 @@ describe("AudioPlayer", () => {
     const buttons = screen.getAllByRole("button");
     await userEvent.click(buttons[0]);
     expect(onPlayStateChange).toHaveBeenCalledWith(true);
-  });
-
-  it("pauses from outside", async () => {
-    const onPlayStateChange = vi.fn();
-    const { container } = render(
-      <AudioPlayer parts={ONE_PART} onPlayStateChange={onPlayStateChange} />,
-    );
-    await userEvent.click(screen.getAllByRole("button")[0]);
-    act(() => container.querySelector<SessionAudioElement>("audio")!.pausePlayback!());
-    expect(HTMLAudioElement.prototype.pause).toHaveBeenCalled();
-    expect(onPlayStateChange).toHaveBeenLastCalledWith(false);
   });
 
   it("renders the Resume button only when onResume is provided", () => {

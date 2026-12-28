@@ -1,4 +1,4 @@
-import { mockConvertFileSrc, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { AgentConnections } from "@/lib/agents";
 import type { Library } from "./library";
 
@@ -26,7 +26,6 @@ export function installTauriShim(
   commands: Record<string, unknown> = {},
 ) {
   mockWindows("main");
-  mockConvertFileSrc("macos");
   mockIPC(
     (cmd, args) => {
       if (cmd === "db_select") {

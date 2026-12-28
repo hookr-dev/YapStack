@@ -1,18 +1,16 @@
-//! What the person's own part in a recorded call was: their share of the talking,
-//! where they spoke and their longest stretch. Never about anyone else in it, and
-//! never a score. Like [`crate::stats`], nothing here is sent anywhere.
+//! The person's own share of the talking in a recorded call. Never about anyone
+//! else in it, and never a score. Like [`crate::stats`], nothing here is sent anywhere.
 //!
 //! A line's length runs from its first word to its last. Where the recogniser
 //! gives no word ends (Windows, Intel Macs) the last word's length is missing.
 //! Both sides lose alike, so a share of the time holds up; it's nearer the truth
-//! than a share of the words. Very short replies have next to no length there, so
-//! how often the user spoke goes by words.
+//! than a share of the words.
 
 use chrono::{DateTime, Duration, NaiveDate, TimeZone};
 use rusqlite::{Connection, OptionalExtension, Row};
 
 use crate::copied_lines::{find, lines, Line, Skew};
-use crate::stats::{first_day, recordings_since, word_count, FINISHED_RECORDINGS};
+use crate::stats::{first_day, recordings_since, FINISHED_RECORDINGS};
 use crate::time::{at, db_time, parse_db};
 use crate::Result;
 
@@ -24,42 +22,11 @@ const MIN_SPEECH_SECONDS: f64 = 300.0;
 /// Desktop lines are never this long. An iPhone recording is one line.
 const ONE_TRACK_SECONDS: f64 = 60.0;
 
-/// A pause this long ends a turn.
-const PAUSE: f64 = 2.0;
-/// A turn needs this many words to count, which leaves out "yeah" and "right".
-const TURN_WORDS: u32 = 3;
-/// Speech from the other side this long ends the user's stretch.
-const INTERRUPTION: f64 = 1.0;
-
-const PART_SECONDS: f64 = 300.0;
-/// A shorter rest belongs to the part before it.
-const MIN_PART_SECONDS: f64 = 60.0;
-const PART_SPEECH_SECONDS: f64 = 5.0;
-
 const USUAL_CALLS: usize = 20;
 const USUAL_MIN_CALLS: usize = 10;
 const USUAL_DAYS: i64 = 90;
 /// Least distance from the middle of the usual range to its ends, as log-odds.
 const USUAL_MIN_SPREAD: f64 = 0.35;
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Talk {
-    /// The user's speech in all speech, from 0 to 1.
-    pub share: f64,
-    pub times_spoken: u32,
-    /// For each five minutes, whether the user spoke for 5 seconds or more.
-    pub parts: Vec<bool>,
-    /// How long the last part is, as a share of five minutes.
-    pub last_part: f64,
-    pub longest: Option<Stretch>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Stretch {
-    /// Seconds from the start of the recording.
-    pub start: f64,
-    pub seconds: f64,
-}
 
 /// Why a session has no stats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,47 +54,17 @@ pub enum Without {
     CopiesWithoutShare,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Run {
-    start: f64,
-    end: f64,
-    words: u32,
-}
-
-impl Run {
-    fn seconds(&self) -> f64 {
-        self.end - self.start
-    }
-
-    fn overlap(&self, start: f64, end: f64) -> f64 {
-        (self.end.min(end) - self.start.max(start)).max(0.0)
-    }
-}
-
-/// One side's visible lines, joined where the pause between them is under `pause`.
+/// How long one side speaks in the visible lines, or `None` without any.
 /// Overlapping lines count once. `lines` is in time order.
-fn runs(lines: &[Line], mic: bool, pause: f64) -> Vec<Run> {
-    let mut out: Vec<Run> = Vec::new();
+fn speech(lines: &[Line], mic: bool) -> Option<f64> {
+    let mut spoken = None;
+    let mut until = f64::NEG_INFINITY;
     for line in lines.iter().filter(|l| l.visible && l.mic == mic) {
         let end = line.start + line.seconds.max(0.0);
-        let words = word_count(&line.text);
-        match out.last_mut() {
-            Some(last) if line.start <= last.end || line.start - last.end < pause => {
-                last.end = last.end.max(end);
-                last.words += words;
-            }
-            _ => out.push(Run {
-                start: line.start,
-                end,
-                words,
-            }),
-        }
+        *spoken.get_or_insert(0.0) += (end - line.start.max(until)).max(0.0);
+        until = until.max(end);
     }
-    out
-}
-
-fn total(runs: &[Run]) -> f64 {
-    runs.iter().map(Run::seconds).sum()
+    spoken
 }
 
 /// What a session was recorded with, and for how long.
@@ -185,112 +122,33 @@ fn share_as_shown(lines: &[Line], recorded: &Recorded) -> std::result::Result<f6
     if visible.any(|l| l.mic && l.seconds > ONE_TRACK_SECONDS) {
         return Err(Without::OneTrack);
     }
-    let (you, others) = (runs(lines, true, 0.0), runs(lines, false, 0.0));
-    if others.is_empty() {
+    let (you, others) = (speech(lines, true), speech(lines, false));
+    let Some(others) = others else {
         return Err(match recorded.source.as_str() {
             "MicOnly" => Without::OnlyYou,
             _ => Without::NoneFromOthers,
         });
-    }
-    if you.is_empty() {
+    };
+    let Some(you) = you else {
         return Err(match recorded.source.as_str() {
             "SystemOnly" => Without::OnlyOthers,
             _ => Without::NoneFromYou,
         });
-    }
+    };
     if recorded.length(lines) < MIN_SECONDS {
         return Err(Without::Short);
     }
-    let (you, others) = (total(&you), total(&others));
     if you + others < MIN_SPEECH_SECONDS {
         return Err(Without::LittleSpeech);
     }
     Ok(you / (you + others))
 }
 
-fn talk(lines: &[Line], recorded: &Recorded) -> std::result::Result<Talk, Without> {
-    let share = share(lines, recorded)?;
-    let seconds = recorded.length(lines);
-    let speech = runs(lines, true, 0.0);
-
-    let mut count = (seconds / PART_SECONDS).ceil().max(1.0) as usize;
-    if count > 1 && seconds - (count - 1) as f64 * PART_SECONDS < MIN_PART_SECONDS {
-        count -= 1;
-    }
-    let parts = (0..count)
-        .map(|i| {
-            let start = i as f64 * PART_SECONDS;
-            let end = match i + 1 == count {
-                true => f64::INFINITY,
-                false => start + PART_SECONDS,
-            };
-            speech.iter().map(|r| r.overlap(start, end)).sum::<f64>() >= PART_SPEECH_SECONDS
-        })
-        .collect();
-
-    Ok(Talk {
-        share,
-        times_spoken: runs(lines, true, PAUSE)
-            .iter()
-            .filter(|r| r.words >= TURN_WORDS)
-            .count() as u32,
-        parts,
-        last_part: (seconds - (count - 1) as f64 * PART_SECONDS) / PART_SECONDS,
-        longest: longest(&speech, &runs(lines, false, 0.0)),
-    })
-}
-
-/// The user's longest speech with no long pause and nobody else speaking for long
-/// in it. Someone who talks over them ends it there.
-fn longest(you: &[Run], others: &[Run]) -> Option<Stretch> {
-    let mut cuts = others
-        .iter()
-        .filter(|r| r.seconds() >= INTERRUPTION)
-        .peekable();
-    let mut best: Option<Stretch> = None;
-    let mut open: Option<(f64, f64)> = None;
-    let mut extend = |start: f64, end: f64, cut: bool| {
-        let from = match open {
-            Some((from, last)) if !cut && start - last < PAUSE => from,
-            _ => start,
-        };
-        open = Some((from, end));
-        let seconds = end - from;
-        if seconds > 0.0 && best.is_none_or(|b| seconds > b.seconds) {
-            best = Some(Stretch {
-                start: from,
-                seconds,
-            });
-        }
-    };
-    let mut cut = false;
-    for run in you {
-        let mut start = run.start;
-        // Every interruption that begins before this run ends.
-        while let Some(other) = cuts.peek().filter(|o| o.start < run.end) {
-            if other.start > start {
-                extend(start, other.start, cut);
-            }
-            start = start.max(other.end);
-            cut = true;
-            if other.end > run.end {
-                break;
-            }
-            cuts.next();
-        }
-        if start < run.end {
-            extend(start, run.end, cut);
-            cut = false;
-        }
-    }
-    best
-}
-
-/// A finished recording's stats, or why it has none.
-pub fn conversation(
+/// The user's share of a finished recording, or why there is none.
+pub fn session_share(
     conn: &Connection,
     session_id: &str,
-) -> Result<std::result::Result<Talk, Without>> {
+) -> Result<std::result::Result<f64, Without>> {
     let recorded = conn
         .query_row(
             &format!("{FINISHED_RECORDINGS} AND s.id = ?1"),
@@ -301,7 +159,7 @@ pub fn conversation(
     let Some(recorded) = recorded else {
         return Ok(Err(Without::NotRecorded));
     };
-    Ok(talk(&lines(conn, session_id)?, &recorded))
+    Ok(share(&lines(conn, session_id)?, &recorded))
 }
 
 #[derive(Clone, Debug, PartialEq)]

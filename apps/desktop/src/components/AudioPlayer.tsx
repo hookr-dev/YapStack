@@ -20,12 +20,6 @@ const PLAYBACK_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
  */
 export const AUDIO_ROW_CLASS = "flex min-h-10 items-center gap-3 border-b px-4 py-2";
 
-/** The player's `<audio>`, with what callers outside it can ask of it. */
-export type SessionAudioElement = HTMLAudioElement & {
-  seekTo?: (time: number, options?: { autoPlay?: boolean }) => void;
-  pausePlayback?: () => void;
-};
-
 export interface AudioPart {
   src: string;
   duration: number;
@@ -211,18 +205,14 @@ export function AudioPlayer({
     if (audio) audio.playbackRate = speed;
   }, [speed, safePartIndex]);
 
-  const pause = useCallback(() => {
-    audioRef.current?.pause();
-    setIsPlaying(false);
-    onPlayStateChange?.(false);
-  }, [onPlayStateChange]);
-
   const togglePlay = () => {
     const audio = audioRef.current;
     if (!audio || parts.length === 0) return;
 
     if (isPlaying) {
-      pause();
+      audio.pause();
+      setIsPlaying(false);
+      onPlayStateChange?.(false);
     } else {
       audio.play().catch(() => {
         surfacePlaybackError();
@@ -295,18 +285,19 @@ export function AudioPlayer({
     setSpeed(PLAYBACK_SPEEDS[nextIdx]);
   };
 
-  // Expose `seekTo(globalTime, options?)` and `pausePlayback()` on the audio
-  // element so external callers (transcript timestamp clicks, the longest
-  // stretch in the session stats) can drive playback without knowing about the
-  // parts internals. `autoPlay` defaults to false to match slider drag
-  // semantics; transcript clicks pass true.
+  // Expose `seekTo(globalTime, options?)` on the audio element so external
+  // callers (transcript timestamp clicks) can drive playback without knowing
+  // about the parts internals. `autoPlay` defaults to false to match slider
+  // drag semantics; transcript clicks pass true.
   useEffect(() => {
     if (audioRef.current) {
-      const audio: SessionAudioElement = audioRef.current;
-      audio.seekTo = seekToGlobal;
-      audio.pausePlayback = pause;
+      (
+        audioRef.current as HTMLAudioElement & {
+          seekTo?: (t: number, options?: { autoPlay?: boolean }) => void;
+        }
+      ).seekTo = seekToGlobal;
     }
-  }, [seekToGlobal, pause]);
+  }, [seekToGlobal]);
 
   return (
     <div className={cn(AUDIO_ROW_CLASS, className)}>

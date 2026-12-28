@@ -1,13 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Pause, Play, X } from "lucide-react";
+import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { getSessionStats, type DbSegment } from "@/lib/db";
-import type { LongestStretch, SessionStats, SessionTalk, WithoutStats } from "@/lib/types";
-import { cn, formatDuration, formatTime } from "@/lib/utils";
+import type { SessionStats, UsualShare, WithoutStats } from "@/lib/types";
+import { cn } from "@/lib/utils";
 import { useAppStore } from "@/stores/appStore";
 import { percent, usualRange } from "./format";
-import { Mark, ShareBar } from "./marks";
 
 /// Why there are no stats, and what they need where that isn't plain from it.
 const WITHOUT: Record<WithoutStats, [why: string, needs?: string]> = {
@@ -44,7 +43,7 @@ const WITHOUT: Record<WithoutStats, [why: string, needs?: string]> = {
 };
 
 /// Worked out again whenever the lines change: hiding one, or a synced edit, can
-/// change every figure. The old ones stay until the new ones are in.
+/// change the share. The old one stays until the new one is in.
 function useSessionStats(sessionId: string, segments: DbSegment[]) {
   const [found, setFound] = useState<{ sessionId: string; stats: SessionStats | "failed" }>();
   const [attempt, setAttempt] = useState(0);
@@ -73,8 +72,6 @@ export function SessionStatsPanel({
   sessionId,
   segments,
   onReview,
-  onPlay,
-  onPause,
   onClose,
   className,
 }: {
@@ -83,9 +80,6 @@ export function SessionStatsPanel({
   segments: DbSegment[];
   /// Starts the review of copied lines, when there are some to review.
   onReview?: () => void;
-  /// Plays the recording from a time. Absent when its audio can't be played.
-  onPlay?: (seconds: number) => void;
-  onPause?: () => void;
   onClose: () => void;
   className?: string;
 }) {
@@ -123,7 +117,7 @@ export function SessionStatsPanel({
       </div>
     );
   } else {
-    body = <Talk talk={stats} onPlay={onPlay} onPause={onPause} />;
+    body = <Share share={stats.share} usual={stats.usual} />;
   }
 
   return (
@@ -156,9 +150,9 @@ function Loading() {
   return (
     <div role="status" className="flex flex-col gap-6">
       <span className="sr-only">Loading session stats</span>
-      {["h-16", "h-12", "h-11", "h-11"].map((height, i) => (
+      {["h-16", "h-8"].map((height) => (
         <div
-          key={i}
+          key={height}
           className={`${height} animate-pulse rounded-md bg-muted/50 motion-reduce:animate-none`}
         />
       ))}
@@ -166,120 +160,39 @@ function Loading() {
   );
 }
 
-function Talk({
-  talk,
-  onPlay,
-  onPause,
-}: {
-  talk: SessionTalk;
-  onPlay?: (seconds: number) => void;
-  onPause?: () => void;
-}) {
+function Share({ share, usual }: { share: number; usual: UsualShare | null }) {
   const setListFilter = useAppStore((s) => s.setListFilter);
   const navigateTo = useAppStore((s) => s.navigateTo);
-  const spokeIn = talk.parts.filter(Boolean).length;
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-4 text-xs">
       <div>
-        <p className="mb-1.5 flex items-baseline justify-between text-xs text-muted-foreground">
+        <p className="mb-1.5 flex items-baseline justify-between text-muted-foreground">
           <span className="text-lg font-semibold text-foreground tabular-nums">
-            You {percent(talk.share)}
+            You {percent(share)}
           </span>
           <span>Everyone else</span>
         </p>
-        <ShareBar share={talk.share} className="h-3" />
-        {talk.usual && (
-          <p className="mt-2 text-xs">
-            <button
-              type="button"
-              className="rounded-sm underline decoration-border underline-offset-4 outline-none transition-colors hover:decoration-current focus-visible:ring-[3px] focus-visible:ring-ring/50"
-              onClick={() => {
-                setListFilter({ type: "stats", focus: "usualShare" });
-                navigateTo("note-list");
-              }}
-            >
-              Your usual in other calls is {usualRange(talk.usual)}
-            </button>
-          </p>
-        )}
-      </div>
-      <div>
-        <p className="mb-1.5 text-xs">
-          You spoke in{" "}
-          <span className="font-semibold tabular-nums">
-            {spokeIn} of {talk.parts.length}
-          </span>{" "}
-          five-minute parts
+        <div aria-hidden="true" className="h-3 overflow-hidden rounded-full border border-chart-5">
+          <div className="h-full bg-chart-5" style={{ width: `${share * 100}%` }} />
+        </div>
+        <p className="mt-2 text-muted-foreground">
+          Your side includes anyone near your microphone.
         </p>
-        <div aria-hidden="true">
-          <div className="flex gap-1">
-            {talk.parts.map((spoke, i) => (
-              <Mark
-                key={i}
-                level={spoke ? 3 : 0}
-                className="h-3 min-w-0"
-                style={{ flex: i === talk.parts.length - 1 ? talk.lastPart : 1 }}
-              />
-            ))}
-          </div>
-          <div className="mt-1 flex justify-between text-2xs/4 text-muted-foreground">
-            <span>Start</span>
-            <span>End</span>
-          </div>
-        </div>
       </div>
-      <dl className="flex flex-col gap-6">
-        <div>
-          <dt className="text-xs text-muted-foreground">Times you spoke</dt>
-          <dd className="text-lg font-semibold tabular-nums">
-            {talk.timesSpoken.toLocaleString()}
-          </dd>
-        </div>
-        {talk.longest && (
-          <Longest stretch={talk.longest} onPlay={onPlay} onPause={onPause} />
-        )}
-      </dl>
-    </div>
-  );
-}
-
-function Longest({
-  stretch: { start, seconds },
-  onPlay,
-  onPause,
-}: {
-  stretch: LongestStretch;
-  onPlay?: (seconds: number) => void;
-  onPause?: () => void;
-}) {
-  const playing = useAppStore(
-    (s) => s.isPlaying && s.playbackTime >= start - 0.5 && s.playbackTime < start + seconds,
-  );
-  return (
-    <div>
-      <dt className="text-xs text-muted-foreground">Longest stretch</dt>
-      <dd className="flex items-center justify-between gap-2">
-        <span className="tabular-nums">
-          <span className="text-lg font-semibold">{length(seconds)}</span>{" "}
-          <span className="text-xs text-muted-foreground">at {formatTime(start)}</span>
-        </span>
-        {onPlay && (
-          <Button
-            variant="outline"
-            size="xs"
-            aria-label={playing ? "Pause longest stretch" : "Play longest stretch"}
-            onClick={() => (playing ? onPause?.() : onPlay(start))}
+      {usual && (
+        <p>
+          <button
+            type="button"
+            className="rounded-sm text-left underline decoration-border underline-offset-4 outline-none transition-colors hover:decoration-current focus-visible:ring-[3px] focus-visible:ring-ring/50"
+            onClick={() => {
+              setListFilter({ type: "stats", focus: "usualShare" });
+              navigateTo("note-list");
+            }}
           >
-            {playing ? <Pause /> : <Play />}
-            {playing ? "Pause" : "Play"}
-          </Button>
-        )}
-      </dd>
+            Your usual in other calls is {usualRange(usual)}
+          </button>
+        </p>
+      )}
     </div>
   );
-}
-
-function length(seconds: number): string {
-  const whole = Math.max(1, Math.round(seconds));
-  return whole < 60 ? `${whole} s` : formatDuration(whole);
 }

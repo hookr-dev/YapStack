@@ -7,11 +7,10 @@ import type { GalleryState } from "./states";
 import { appWindow } from "./stats-states";
 
 const SESSION = "ses-standup";
-const STRETCH_AT = 1_104;
 
 const SAID: [DbSegment["source"], number, string][] = [
   ["System", 1_052, "The last thing is the help pages. How far along are they?"],
-  ["Mic", STRETCH_AT, "The help pages are written, and I read them once more this morning."],
+  ["Mic", 1_104, "The help pages are written, and I read them once more this morning."],
   ["Mic", 1_111, "Two steps in the setup guide still name the old button, so I'll fix those today."],
   ["Mic", 1_124, "After that they only need new pictures, which take about an hour."],
   ["Mic", 1_137, "So they can go out with the release if nobody finds anything else."],
@@ -19,13 +18,9 @@ const SAID: [DbSegment["source"], number, string][] = [
   ["System", 1_163, "I'll tell the support team."],
 ];
 
-const TALK: SessionStats = {
-  kind: "talk",
+const SHARE: SessionStats = {
+  kind: "share",
   share: 0.081,
-  timesSpoken: 11,
-  parts: [false, true, false, true, true, false, false, true, false],
-  lastPart: 0.64,
-  longest: { start: STRETCH_AT, seconds: 48 },
   usual: { low: 0.18, high: 0.34 },
 };
 
@@ -81,18 +76,6 @@ function state(
         sessionStatsFor: open ? SESSION : null,
         viewSession: sessions.find((s) => s.id === SESSION) ?? null,
         viewSessionSegments: segments,
-        viewSessionParts: [
-          {
-            id: "part",
-            session_id: SESSION,
-            part_index: 0,
-            file_path: "/recordings/standup.mp3",
-            format: "mp3",
-            duration_seconds: 2_592,
-            sample_rate: 16_000,
-            created_at: sessions[0].created_at,
-          },
-        ],
       };
     },
     render: appWindow(undefined, <NoteDetailView />),
@@ -103,9 +86,9 @@ function state(
 const narrow = { width: 800, height: 600 };
 
 export const SESSION_STATS_STATES: GalleryState[] = [
-  state("session-stats-closed", "Closed", TALK, { open: false }),
-  state("session-stats-open", "Open", TALK),
-  state("session-stats-narrow", "Narrowest window", TALK, narrow),
+  state("session-stats-closed", "Closed", SHARE, { open: false }),
+  state("session-stats-open", "Open", SHARE),
+  state("session-stats-narrow", "Narrowest window", SHARE, narrow),
   state("session-stats-copied-lines", "Copied lines", "copiedLines"),
   state("session-stats-partly-copied", "Copied lines that can't be hidden", "copiesWithoutShare"),
   state("session-stats-iphone", "iPhone recording", "oneTrack", { only: "Mic" }),
@@ -114,7 +97,7 @@ export const SESSION_STATS_STATES: GalleryState[] = [
   state("session-stats-short", "Too short", "short", narrow),
   state("session-stats-loading", "Loading", () => new Promise<never>(() => {})),
   state("session-stats-failed", "Couldn't load", new Error("disk I/O error")),
-  state("session-stats-palette", "Command palette", TALK, {
+  state("session-stats-palette", "Command palette", SHARE, {
     open: false,
     render: appWindow(<SearchCommand open onOpenChange={() => {}} />, <NoteDetailView />),
   }),
