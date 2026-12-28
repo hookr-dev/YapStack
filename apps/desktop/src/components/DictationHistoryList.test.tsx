@@ -1,5 +1,5 @@
 import { DndContext } from "@dnd-kit/core";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -18,8 +18,7 @@ import { useAppStore } from "@/stores/appStore";
 import { AppSidebar } from "./AppSidebar";
 import { DictationHistoryList } from "./DictationHistoryList";
 
-const { getPersonalStats, listDictationHistoryFromDay } = vi.hoisted(() => ({
-  getPersonalStats: vi.fn(),
+const { listDictationHistoryFromDay } = vi.hoisted(() => ({
   listDictationHistoryFromDay: vi.fn(),
 }));
 
@@ -32,7 +31,6 @@ vi.mock("@tauri-apps/plugin-sql", () => tauriSqlMock());
 vi.mock("@/lib/tauri", () => tauriCommandsMock());
 vi.mock("@/lib/db", async (original) => ({
   ...(await original<typeof import("@/lib/db")>()),
-  getPersonalStats,
   listDictationHistoryFromDay,
 }));
 
@@ -51,20 +49,16 @@ const entry = (id: string, created_at: string, text: string): DbDictationHistory
   created_at,
 });
 
-const STATS = personalStats({ "2026-12-01": [2, 9, 1], "2026-12-22": [25, 4270, 3] });
-const DAY = STATS.days[1];
+const DAY = personalStats({ "2026-12-01": [2, 9, 1], "2026-12-22": [25, 4270, 3] }).days[1];
 const filter = () => useAppStore.getState().listFilter;
 
 beforeEach(() => {
   vi.clearAllMocks();
   useAppStore.setState({
     listFilter: { type: "dictation" },
-    personalStats: null,
-    personalStatsError: null,
     dictationHistory: [entry("new", "2026-12-22 18:00:00", "The newest one")],
     loadDictationHistory: async () => {},
   });
-  getPersonalStats.mockResolvedValue(STATS);
   listDictationHistoryFromDay.mockResolvedValue([entry("old", "2026-12-01 18:00:00", "An old one")]);
 });
 afterEach(() => {
@@ -72,24 +66,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("Dictation History's week line", () => {
-  it("sums up the week and leads to Stats", async () => {
-    render(<DictationHistoryList />, { wrapper: TooltipProvider });
-    await screen.findByText("This week: 25 dictations, 4,270 words");
-    await userEvent.click(screen.getByRole("button", { name: /See stats/ }));
-    expect(filter()).toEqual({ type: "stats" });
-  });
-
-  it("says so in a week without dictations, or when it can't be worked out", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    getPersonalStats.mockResolvedValue(personalStats({ "2026-12-01": [2, 9, 3] }));
-    render(<DictationHistoryList />, { wrapper: TooltipProvider });
-    await screen.findByText("This week: no dictations");
-    getPersonalStats.mockRejectedValue("disk I/O error");
-    act(() => useAppStore.setState((s) => ({ dictationHistory: [...s.dictationHistory] })));
-    await screen.findByText("Couldn't load this week's stats");
-  });
-
+describe("Dictation History", () => {
   it("says that clearing the history clears its stats", async () => {
     render(<DictationHistoryList />, { wrapper: TooltipProvider });
     await userEvent.click(screen.getByRole("button", { name: "Clear All" }));
