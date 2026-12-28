@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Rust, pinned in `rust-toolchain.toml` (rustup installs the pinned version automatically). The `sync` feature also needs `nightly-2023-10-05` for the vendored cr-sqlite bundle: `rustup toolchain install nightly-2023-10-05`.
+- Rust, pinned in `rust-toolchain.toml` (rustup installs the pinned version automatically). The `sync` feature also needs `nightly-2023-10-05` for the vendored cr-sqlite bundle: `rustup toolchain install nightly-2023-10-05`. To build `crates/yapstack-sync` for iOS, add the iOS targets to both toolchains: `rustup target add aarch64-apple-ios aarch64-apple-ios-sim`, and again with `--toolchain nightly-2023-10-05`.
 - Node.js 24 (CI uses 24; the frontend tests need `node:sqlite`)
 - pnpm
 
@@ -80,7 +80,7 @@ pnpm check
 
 ### State gallery
 
-`pnpm dev:frontend`, then open `http://localhost:5173/?window=gallery`. The page renders the real components in each named state, in light and dark: the dictation bubble, the recording indicator and beacon, title bar status, connected AI apps, session list empty states, the seeded session and dictation lists, the Stats page, and toasts. It runs in a plain browser with no Tauri.
+`pnpm dev:frontend`, then open `http://localhost:5173/?window=gallery`. The page renders the real components in each named state, in light and dark: the dictation bubble, the recording indicator and beacon, title bar status, connected AI apps, live insights, session list empty states, the seeded session and dictation lists, the Stats page, and toasts. It runs in a plain browser with no Tauri.
 
 - Each state is a row in `apps/desktop/src/dev/gallery/states.tsx`, and its anchor id (`#bubble-error`) is stable. A state renders alone at `?window=gallery&state=<id>&theme=<light|dark>`, so its store and events can't leak into another state's.
 - `dev/gallery/ipc.ts` stands in for the Tauri runtime with `@tauri-apps/api/mocks`. Events round-trip in-page, `db_select` list queries read from the fixture library, a state's `commands` answer other commands by name, and every other command resolves to null.
