@@ -657,6 +657,13 @@ export function assembleFolderTreeContext(tree: FolderTreeNode[]): string {
 
 // ----- Multi-session context -----
 
+/** The user's local day of a database time as `YYYY-MM-DD`, which reads the same everywhere. */
+export function localDay(dbTime: string): string {
+  const d = new Date(parseDbTimestampMs(dbTime));
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 /**
  * Compact, retrieval-friendly listing of session candidates. Used by
  * multi-session Chats so the LLM sees a candidate list (id + title + date
@@ -669,7 +676,7 @@ export function assembleSessionCandidates(
 ): string {
   if (candidates.length === 0) return "";
   const lines = candidates.map((c) => {
-    const date = c.date ? new Date(parseDbTimestampMs(c.date)).toLocaleDateString() : "";
+    const date = c.date ? localDay(c.date) : "";
     const folder = c.folderPath ? ` folder="${c.folderPath}"` : "";
     return `- session_id=${c.id} title="${c.title || "Untitled"}" date=${date}${folder}`;
   });

@@ -18,7 +18,7 @@ declare global {
   var __evalStub: EvalDbStub | undefined;
 }
 
-vi.mock("@/lib/db", () => {
+vi.mock("@/lib/db", async (original) => {
   const get =
     (name: string) =>
     (...args: unknown[]) => {
@@ -32,7 +32,9 @@ vi.mock("@/lib/db", () => {
       }
       return (fn as (...a: unknown[]) => unknown)(...args);
     };
+  const { parseDbTimestampMs } = await original<typeof import("@/lib/db")>();
   return {
+    parseDbTimestampMs,
     listSessions: get("listSessions"),
     getSession: get("getSession"),
     getSessionsByIds: get("getSessionsByIds"),

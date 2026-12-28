@@ -26,6 +26,7 @@ import {
   markdownToBasicHtml,
   formatSegmentSpeaker,
   isVisibleSegment,
+  localDay,
 } from "./ai";
 import { formatTime, stripHtml } from "./utils";
 import { createSegmentIndex } from "./citations/resolve";
@@ -1043,10 +1044,11 @@ registerTool({
         snippet = `(${label}) ${snippet}`;
       }
       const folderId = sessionFolders.find((sf) => sf.session_id === id)?.folder_id;
+      const session = sessionById.get(id);
       return {
         session_id: id,
         title: hit.title || "Untitled",
-        date: sessionById.get(id)?.created_at ?? "",
+        date: session ? localDay(session.created_at) : "",
         folder_path: folderId ? folderPathString(folders, folderId) : null,
         snippet,
         source_type: hit.kind === "title" || hit.kind === "note" ? hit.kind : "segment",
@@ -1064,7 +1066,7 @@ registerTool({
         : `Matches:\n${top
             .map(
               (r) =>
-                `- session_id=${r.session_id} title="${r.title}" date=${r.date.slice(0, 10)} ${r.folder_path ? `folder="${r.folder_path}" ` : ""}source=${r.source_type} matched=${r.all_words ? "all words" : "some words"}\n  snippet: ${r.snippet}`,
+                `- session_id=${r.session_id} title="${r.title}" date=${r.date} ${r.folder_path ? `folder="${r.folder_path}" ` : ""}source=${r.source_type} matched=${r.all_words ? "all words" : "some words"}\n  snippet: ${r.snippet}`,
             )
             .join("\n")}`;
 
@@ -1172,7 +1174,7 @@ registerTool({
         continue;
       }
       const lines: string[] = [
-        `### session_id=${sid} title="${s.title || "Untitled"}" date=${s.created_at.slice(0, 10)}`,
+        `### session_id=${sid} title="${s.title || "Untitled"}" date=${localDay(s.created_at)}`,
       ];
       provenance.push({ type: "session", sessionId: sid, title: s.title });
 
