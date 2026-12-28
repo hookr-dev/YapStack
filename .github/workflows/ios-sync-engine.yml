@@ -1,0 +1,79 @@
+name: iOS sync engine
+
+# Links the sync engine (crates/yapstack-sync with its vendored cr-sqlite) for the
+# iPhone and the Simulator, and runs its end-to-end round trip on the Simulator:
+# capture, encryption, push, pull and merge between two libraries. Building the
+# crate alone proves little: a cr-sqlite archive for the wrong platform only
+# fails when something links it.
+#
+# Its own workflow because the iPhone app doesn't carry the engine yet, so ios.yml
+# has no reason to run for these paths. Advisory: not in ci-ok's needs.
+
+on:
+  pull_request:
+    paths: &paths
+      - crates/yapstack-sync/**
+      - crates/yapstack-crypto/**
+      - crates/yapstack-common/**
+      - vendor/cr-sqlite/**
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .github/workflows/ios-sync-engine.yml
+  push:
+    branches: [main]
+    paths: *paths
+
+concurrency:
+  group: ios-sync-engine-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # As in ios.yml's simulator job.
+  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+  SIM_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-26-5
+  # As in scripts/build-ios-ffi.sh.
+  IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+
+jobs:
+  engine:
+    name: Sync engine (iOS)
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+
+      - name: Install both Rust toolchains with the iOS targets
+        # rust-toolchain.toml pins the first. The second is the vendored
+        # cr-sqlite's (vendor/cr-sqlite/core/rs/bundle_static).
+        run: |
+          channel="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+          for toolchain in "$channel" nightly-2023-10-05; do
+            rustup toolchain install "$toolchain" --profile minimal \
+              --target aarch64-apple-ios,aarch64-apple-ios-sim
+          done
+
+      - name: Link for the iPhone and the Simulator
+        run: |
+          cargo test -p yapstack-sync --test runtime --no-run \
+            --target aarch64-apple-ios --target aarch64-apple-ios-sim \
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
+          test="$(jq -r 'select(.executable) | .executable | select(contains("/aarch64-apple-ios-sim/"))' "$RUNNER_TEMP/build.json")"
+          echo "TEST=$test" >> "$GITHUB_ENV"
+
+      - name: Run on the Simulator
+        # Standalone: a command-line program needs no booted device.
+        run: |
+          udid="$(xcrun simctl list devices available --json | jq -r --arg runtime "$SIM_RUNTIME" '
+            .devices[$runtime] // [] | map(select(.name | test("^iPhone"))) | first | .udid // empty')"
+          if [ -z "$udid" ]; then
+            echo "::error::No iPhone simulator on $SIM_RUNTIME on this image."
+            xcrun simctl list devices available
+            exit 1
+          fi
+          xcrun simctl spawn --standalone "$udid" "$TEST"
