@@ -143,7 +143,7 @@ export function InsightContent({
 }) {
   if (insight.status === "error" && insight.error) {
     return (
-      <div className="flex flex-col items-start gap-2.5 text-[13px] leading-[19px] text-hud-foreground">
+      <div className="flex flex-col items-start gap-2.5 text-xs leading-snug text-hud-foreground">
         <p>
           <span className="font-semibold text-hud-destructive">Couldn't update the insight.</span>{" "}
           {insight.error} Your recording is fine.
@@ -152,7 +152,7 @@ export function InsightContent({
           type="button"
           data-act
           onClick={press(actions.openAISettings)}
-          className="inline-flex h-[26px] items-center rounded-[6px] bg-hud-foreground px-[11px] text-[13px] font-medium text-notch outline-none transition-opacity duration-[120ms] hover:opacity-90 focus-visible:ring-2 focus-visible:ring-hud-foreground/50 active:opacity-80"
+          className="inline-flex h-[26px] items-center rounded-[6px] bg-hud-foreground px-[11px] text-xs font-medium text-notch outline-none transition-opacity duration-[120ms] hover:opacity-90 focus-visible:ring-2 focus-visible:ring-hud-foreground/50 active:opacity-80"
         >
           Open provider
         </button>
@@ -161,14 +161,14 @@ export function InsightContent({
   }
   if (!insight.content || !insight.html) {
     return (
-      <p className="text-[13px] leading-[19px] text-hud-muted">
+      <p className="text-xs leading-snug text-hud-muted">
         {insight.status === "running" ? "Writing the first result…" : "Waiting for enough to go on…"}
       </p>
     );
   }
   if (insight.hideText) {
     return (
-      <p className="text-[13px] leading-[19px]">
+      <p className="text-xs leading-snug">
         <RedactedText text={insight.content} words={80} barClassName="bg-hud-foreground/16" />
       </p>
     );
@@ -176,7 +176,7 @@ export function InsightContent({
   return (
     <div
       className={cn(
-        "ai-chat-markdown markdown-overlay markdown-hud text-[13px] leading-[19px] text-hud-foreground transition-opacity duration-(--duration-state) ease-(--ease-state)",
+        "ai-chat-markdown markdown-overlay markdown-hud text-xs leading-snug text-hud-foreground transition-opacity duration-(--duration-state) ease-(--ease-state)",
         insight.status === "running" && "opacity-50",
       )}
       // Sanitized in main by markdownToBasicHtml (DOMPurify).

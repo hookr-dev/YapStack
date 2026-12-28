@@ -547,23 +547,42 @@
     margin: 0.5rem 0;
   }
 
-  /* Overlay-context modifier: tighter rules tuned for the 480-px-wide
-     Insight overlay panel. Applied as a sibling class on the markdown
-     wrapper inside `InsightOverlay.tsx`. Resets first/last child margins
-     so content sits flush with the body padding, narrows list indentation
-     for the tight horizontal budget, and tightens li spacing. */
-  .ai-chat-markdown.markdown-overlay > *:first-child {
-    margin-top: 0;
+  /* Live insight text, in the 440px drawer and the 360px card. Lines, headings
+     and lists take the panel's own size and leading instead of the chat's, and
+     the first and last child sit flush with the body padding. */
+  .ai-chat-markdown.markdown-overlay p,
+  .ai-chat-markdown.markdown-overlay li {
+    line-height: inherit;
   }
-  .ai-chat-markdown.markdown-overlay > *:last-child {
-    margin-bottom: 0;
+  .ai-chat-markdown.markdown-overlay p,
+  .ai-chat-markdown.markdown-overlay ul,
+  .ai-chat-markdown.markdown-overlay ol {
+    margin: 0.25rem 0;
+  }
+  .ai-chat-markdown.markdown-overlay h1,
+  .ai-chat-markdown.markdown-overlay h2,
+  .ai-chat-markdown.markdown-overlay h3 {
+    font-size: inherit;
+    margin: 0.5rem 0 0.125rem;
   }
   .ai-chat-markdown.markdown-overlay ul,
   .ai-chat-markdown.markdown-overlay ol {
     padding-left: 1rem;
   }
   .ai-chat-markdown.markdown-overlay li {
-    margin: 0.15rem 0;
+    margin: 0.125rem 0;
+  }
+  .ai-chat-markdown.markdown-overlay li > p {
+    margin: 0;
+  }
+  .ai-chat-markdown.markdown-overlay code {
+    font-size: var(--text-2xs);
+  }
+  .ai-chat-markdown.markdown-overlay > *:first-child {
+    margin-top: 0;
+  }
+  .ai-chat-markdown.markdown-overlay > *:last-child {
+    margin-bottom: 0;
   }
   /* Insight text on the black ambient drawer and the torn-off card. */
   .markdown-hud li::marker {
