@@ -16,6 +16,11 @@ pub(super) enum ListRefused {
     /// It has a device that a list this install saved for this address and email no longer
     /// had, in any account, forgotten or not.
     BringsBackRemoved,
+    /// It is signed with another vault key than the saved one (CRYPTO_SPEC §16.2).
+    OtherKey,
+    /// It is signed with the saved key and names another epoch. A key has one epoch, so no
+    /// backup explains this and nobody is asked to accept it.
+    OtherEpoch,
 }
 
 impl ListRefused {
@@ -34,11 +39,22 @@ impl ListRefused {
                 "The device list on your Relay brings back a device that was removed \
                  from this account."
             }
+            Self::OtherKey => {
+                "The account on your Relay has a different key from the one this device last \
+                 used."
+            }
+            Self::OtherEpoch => {
+                "The device list on your Relay doesn't fit this account's key. Nothing was \
+                 changed. Ask whoever runs the Relay."
+            }
         }
     }
 
     /// For commands of a signed-in device, where signing in again is the way out.
     fn while_signed_in(self) -> String {
+        if self == Self::OtherEpoch {
+            return self.sentence().to_string();
+        }
         format!(
             "{} Nothing was changed. If you restored the Relay from a backup, sign out and \
              sign in again.",
@@ -174,6 +190,45 @@ fn anchor_names(server_url: &str, email: &str) -> Vec<String> {
     names
 }
 
+/// What stands for the vault key of `s` in an anchor: the public key of its device lists.
+fn list_key(s: &Session) -> Option<String> {
+    let key = zeroize::Zeroizing::new(s.vault_key().ok()?);
+    Some(B64.encode(roster_verifying_pub(&key)))
+}
+
+/// CRYPTO_SPEC §16.2, for one anchor. Without a `list_key` there is nothing to compare.
+fn check_key(a: &AccountAnchor, s: &Session) -> Result<(), ListRefused> {
+    match &a.list_key {
+        Some(key) if Some(key) != list_key(s).as_ref() => Err(ListRefused::OtherKey),
+        Some(_) if a.epoch != s.epoch => Err(ListRefused::OtherEpoch),
+        _ => Ok(()),
+    }
+}
+
+/// At start, on a signed-in install: give the account's anchors the key of the session, if an
+/// earlier version saved them without one.
+pub(super) fn fill_list_key() -> Result<(), String> {
+    let _guard = session_store_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let Some(s) = load_session_from_store()? else {
+        return Ok(());
+    };
+    for name in anchor_names(&s.server_url, &s.email) {
+        let Some(json) = store_get(&name)? else {
+            continue;
+        };
+        let mut a: AccountAnchor = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+        if a.tenant_id == s.tenant_id && a.list_key.is_none() {
+            a.list_key = list_key(&s);
+            a.epoch = s.epoch;
+            let json = serde_json::to_string(&a).map_err(|e| e.to_string())?;
+            store_set(&name, &json)?;
+        }
+    }
+    Ok(())
+}
+
 fn load_anchors(server_url: &str, email: &str) -> Result<Vec<AccountAnchor>, String> {
     let mut anchors = Vec::new();
     for name in anchor_names(server_url, email) {
@@ -292,6 +347,7 @@ pub(super) fn store_anchor(s: &Session, roster: Option<&SignedRoster>) -> Result
         salt_enc_b64: s.salt_enc_b64.clone(),
         roster_counter: s.roster_counter,
         roster_fingerprint: s.roster_fingerprint.clone(),
+        list_key: list_key(s),
         members,
         removed,
         forgotten: false,
@@ -403,6 +459,9 @@ pub(super) fn save_list(
     let mut s = load_session_from_store()?
         .filter(|s| same_account(s, account))
         .ok_or_else(|| "The sign-in changed meanwhile. Try again.".to_string())?;
+    if roster.vault_key_epoch != s.epoch {
+        return Ok((s, Err(ListRefused::OtherEpoch)));
+    }
     match (saved_for_session(&s)?.check(counter, fingerprint), source) {
         (Ok(()), source) => {
             let (before, _) = saved_members(&s.server_url, &s.email, Some(s.tenant_id))?;
@@ -522,12 +581,15 @@ pub struct RefusedDeviceListDto {
     /// every device is marked `known` and nothing is `missing`.
     pub saved_members_known: bool,
     pub brings_back_removed: bool,
+    /// It is signed with another vault key than the saved list.
+    pub other_key: bool,
 }
 
 /// The list a sign-in was refused for. The person can accept exactly that one.
 struct RefusedList {
     account: String,
     fingerprint: String,
+    list_key: Option<String>,
     accepted: bool,
     shown: RefusedDeviceListDto,
 }
@@ -538,6 +600,7 @@ pub(super) fn compare_with_saved(
     roster: &SignedRoster,
     saved: Option<Vec<AnchorMember>>,
     removed: &[AnchorMember],
+    other_key: bool,
 ) -> RefusedDeviceListDto {
     let served = members_of(roster);
     let known = saved.is_some();
@@ -566,6 +629,7 @@ pub(super) fn compare_with_saved(
             .map(|d| d.label)
             .collect(),
         saved_members_known: known,
+        other_key,
         devices,
     }
 }
@@ -580,21 +644,24 @@ pub(super) fn refused_device_list() -> Option<RefusedDeviceListDto> {
 }
 
 /// The person says the relay was restored from a backup. The next sign-in takes the list the
-/// last one was refused for, and no other. A list that brings back a removed device needs
-/// `bring_back_removed`, so that is the person's own choice.
+/// last one was refused for, and no other. A list that brings back a removed device or has
+/// another key needs `bring_back_removed`, so that is the person's own choice.
 pub(super) fn accept_refused_list(bring_back_removed: bool) -> Result<(), String> {
     let mut refused = REFUSED_LIST.lock().unwrap_or_else(|e| e.into_inner());
     let refused = refused.as_mut().ok_or("Sign in first.")?;
     if refused.shown.brings_back_removed && !bring_back_removed {
         return Err("This list brings back a removed device. Confirm that first.".to_string());
     }
+    if refused.shown.other_key && !bring_back_removed {
+        return Err("This account has a different key. Confirm that first.".to_string());
+    }
     refused.accepted = true;
     Ok(())
 }
 
 /// Store a new sign-in, with the verified list it came with, unless that list is older than
-/// or different from what this install saved for the same account, or brings back a device a
-/// saved list lost. Nothing is stored then, and the restore prompt can take exactly that list.
+/// or different from what this install saved for the same account, has another key, or brings
+/// back a device a saved list lost. Nothing is stored then, and the restore prompt can take exactly that list.
 /// The caller has checked that the list is signed for `session.tenant_id`, so an anchor of an
 /// account that was on this address before the relay was set up again does not count. The
 /// first list of an account names no tenant (`first_list`), so then every anchor counts.
@@ -606,9 +673,12 @@ pub(super) fn store_signed_in(
     let account = anchor_account_name(&session.server_url, &session.email);
     let fingerprint = session.roster_fingerprint.clone().unwrap_or_default();
     let mut refused_list = REFUSED_LIST.lock().unwrap_or_else(|e| e.into_inner());
-    let accepted = refused_list
-        .take()
-        .is_some_and(|r| r.accepted && r.account == account && r.fingerprint == fingerprint);
+    let accepted = refused_list.take().is_some_and(|r| {
+        r.accepted
+            && r.account == account
+            && r.fingerprint == fingerprint
+            && r.list_key == list_key(session)
+    });
 
     let _guard = session_store_lock()
         .lock()
@@ -662,8 +732,17 @@ pub(super) fn store_signed_in(
     }) {
         saved.include(s.roster_counter, s.roster_fingerprint.as_deref());
     }
+    let keys: Vec<ListRefused> = counting
+        .iter()
+        .filter_map(|a| check_key(a, session).err())
+        .collect();
+    if keys.contains(&ListRefused::OtherEpoch) {
+        return Err(ListRefused::OtherEpoch.sentence().to_string());
+    }
+    let other_key = !keys.is_empty();
     let checked = saved.check(session.roster_counter, &fingerprint);
     let refused = match checked {
+        _ if other_key => Some(ListRefused::OtherKey),
         Err(refused) => Some(refused),
         Ok(()) if brings_back_removed => Some(ListRefused::BringsBackRemoved),
         Ok(()) => None,
@@ -673,8 +752,9 @@ pub(super) fn store_signed_in(
         *refused_list = Some(RefusedList {
             account,
             fingerprint,
+            list_key: list_key(session),
             accepted: false,
-            shown: compare_with_saved(roster, members, &removed),
+            shown: compare_with_saved(roster, members, &removed, other_key),
         });
         return Err(refused.sentence().to_string());
     }
@@ -699,7 +779,7 @@ pub(super) fn store_signed_in(
 pub(super) enum PairedAccountRefused {
     /// A saved anchor at this address and email names another account (CRYPTO_SPEC §15.4).
     OtherAccount,
-    /// The salt or the epoch isn't the saved one.
+    /// The salt or the vault key isn't the saved one.
     Mismatch,
     List(ListRefused),
 }
@@ -711,7 +791,7 @@ pub(super) enum PairedAccountRefused {
 /// - An anchor that isn't forgotten counts. If it names another tenant, pairing stops.
 /// - A forgotten anchor counts only for its own tenant (the list from a grant always names
 ///   the real tenant, so the first-list case doesn't arise).
-/// - For an anchor that counts: the salt is the same, the epoch isn't lower, and the list
+/// - For an anchor that counts: the salt and the vault key are the same (§16.2), and the list
 ///   isn't older or different at the same counter.
 /// - A device that any anchor saw removed, forgotten or not, may not come back. This
 ///   device's own key is a recovery, not a threat.
@@ -732,7 +812,7 @@ pub(super) fn check_paired_account_locked(
     for a in anchors.iter().filter(|a| a.tenant_id == session.tenant_id) {
         let salt_differs =
             a.salt_enc_b64.is_some() && salt(&a.salt_enc_b64) != salt(&session.salt_enc_b64);
-        if salt_differs || a.epoch > session.epoch {
+        if salt_differs || check_key(a, session).is_err() {
             return Err(PairedAccountRefused::Mismatch);
         }
         saved.include(a.roster_counter, a.roster_fingerprint.as_deref());

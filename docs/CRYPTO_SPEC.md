@@ -841,8 +841,8 @@ it on bootstrap; it cannot forge it (no vault key).
 > A server that was really set up again and has moved past its first roster starts again
 > from trust on first use. One still on its first roster gets the prompt.
 
-> **A13 — how a changed vault key is checked (amendment, owner-ratified 2026-12-28; not built,
-> §16.2).** The text above compares epochs, and speaks of the `epoch` embedded in a
+> **A13 — how a changed vault key is checked (amendment, owner-ratified 2026-12-28; built
+> without the keyring, §16.2).** The text above compares epochs, and speaks of the `epoch` embedded in a
 > `wrapped_vault_key_*`. The §4.2 wraps embed none. A13 binds it into the wraps of every epoch above
 > `0`. The anti-rollback check compares **keys**, not numbers: a sign-in that yields another vault key
 > than the one this install last verified must also bring a keyring that contains that earlier key.
@@ -1647,7 +1647,7 @@ that is signed out, exactly as before.
   every other write of the session and anchors, **before** N copies the identity or moves the
   anchor, so that it compares with the anchor as it was and not with its own write. The tenant
   and salt must equal those of a saved anchor for this address and email, if there is one,
-  the epoch must not be lower than its epoch, and the list must not be older than it or
+  the vault key must be its key (§16.2), and the list must not be older than it or
   different from it at the same counter. A higher epoch is normal after a key rotation while
   N was away. An
   older app can have moved the anchor forward in between, for example by signing in and out
@@ -1879,8 +1879,8 @@ sign-in answer against it, and stops if any of these is false:
   a relay lead N to a separate history.
 - The list names the grant's tenant and epoch, and N's `client_id` with N's own public key.
 - If N has a saved anchor for this address and email, its tenant and salt are the grant's,
-  its epoch is not higher than the grant's, the list is not older than it, and at the same
-  counter it is the same list. This is
+  its vault key is the grant's if the anchor names one (§16.2), the list is not older than it, and
+  at the same counter it is the same list. This is
   checked again before the session is published (§15.4).
 
 This closes, for paired devices, the two places where a first sign-in has to trust the relay:
@@ -2360,9 +2360,11 @@ Phones follow only after key rotation and a replaceable recovery code (PD8, §16
 
 ## 16. Vault-key rotation and a replaceable recovery code (amendments A13 and A14)
 
-> **Status: owner-ratified 2026-12-28, after independent review. Only part of A14 is built:** the
+> **Status: owner-ratified 2026-12-28, after independent review. Of A14, this is built:** the
 > relay routes `POST /auth/password/check` and `GET` and `PUT /auth/recovery-code`, migration 0020,
-> and the desktop commands of §16.7, for epoch 0 and v1 wraps. There is no screen yet.
+> and the desktop commands of §16.7, for epoch 0 and v1 wraps. There is no screen yet. Of A13, only
+> step 1 of the build order is built: the key check of §16.2 without the keyring, `next_epoch`
+> (§16.9), and the fixed epoch of `PUT /devices/roster` (§16.6). No key changes yet.
 > **Awaiting the owner's approval** with the pull request that builds it: `wrap_hash` (§16.6), and in
 > §16.7 "What the app may say" and the two sentences marked there.
 > A13 (rotation) amends §4.2 to §4.4, §7.4 and §7.5. A14 (recovery code) amends §6.3 and §15.10.
@@ -2425,6 +2427,10 @@ have no `list_key`. A signed-in install fills it in at start, from the vault key
 signed-out one has no key to compare, and neither has an install with **no anchor**: the first key
 they accept becomes the anchor's (§7.4 C2). The counter and removed-device rules of §7.4 still apply
 wherever there is an anchor.
+
+**As built in step 1.** There is no keyring yet, so another key is always the last case: the prompt,
+or a stopped pairing. The record with `hold` comes with rotation. A list under the anchor's key that
+names another epoch is refused without a prompt, because no backup explains it.
 
 A signed-in device changes its key only through §16.5, and refuses a list that verifies under its
 key but names another epoch.
@@ -2597,7 +2603,7 @@ its own envelope from the exact bytes it is about to send.
 
 | Route | Change |
 |---|---|
-| `PUT /devices/roster` | Refuses any epoch but the stored one with 409 `key_epoch_stale`. Today it accepts a higher one, which no app sends |
+| `PUT /devices/roster` | Refuses any epoch but the stored one with 409 `key_epoch_stale` (built) |
 | `PUT /devices/roster` | When it makes a device active whose platform is `ios` or `android`: the level check above, in the same transaction and with the floor locked `FOR UPDATE` after the user row, then the floor rises to 2. This covers pairing, approval and recovery (A7). The platform is self-reported, so it guards against version mistakes only |
 | `POST /auth/signup` | An account that a phone creates starts at floor 2 |
 | `POST /sync/push`, `POST /audio/presign`, `POST /snapshot/presign` | Header `X-YapStack-Key-Epoch`, absent = 0. If it isn't the stored epoch: 409 `key_epoch_stale` with `vault_key_epoch`. A plain read is enough: a request that passes just before a rotation leaves content the keyring still opens |
@@ -2856,6 +2862,7 @@ place of the trust-model test of §15.13.
 **Build order.** Each step is its own pull request. The relay deploys before the apps that need it.
 
 1. Relay: the list route refuses epoch changes. Desktop: `list_key` in the anchor, `next_epoch`.
+   (Built.)
 2. Relay: `POST /auth/password/check`, the recovery-code routes, the reads under the lock,
    `recovery_code`. Migration 0020.
 3. Desktop: the check before a password change, make a new recovery code, and the notice on other

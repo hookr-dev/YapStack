@@ -284,6 +284,10 @@ struct AccountAnchor {
     roster_counter: i64,
     #[serde(default)]
     roster_fingerprint: Option<String>,
+    /// The public key that list was signed with (§7.2, base64), which stands for the vault key
+    /// (§16.2). Missing in anchors saved by earlier versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    list_key: Option<String>,
     /// The devices on that list. Missing in anchors saved by earlier versions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     members: Option<Vec<AnchorMember>>,
@@ -724,6 +728,11 @@ struct WrapKeyEntry {
     /// `vault_key_epoch` of the session sealed under `k` (§7.4 anti-rollback binding).
     #[serde(default)]
     epoch: u32,
+    /// The epoch of the session about to replace that one. Present only while a session of
+    /// another epoch is being saved: if the app stops then, the file opens with one of the two
+    /// (CRYPTO_SPEC §16.9).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next_epoch: Option<u32>,
 }
 
 /// AAD for the at-rest session envelope: `LP(version, SESSION_STORE_DOMAIN, epoch_u32)`. The
@@ -774,11 +783,31 @@ fn decode_wrap_entry(s: &str) -> Result<([u8; 32], u32), String> {
 
 /// Serialize the wrapping-key entry (key + the epoch of the session sealed under it).
 fn encode_wrap_entry(key: &[u8; 32], epoch: u32) -> Result<String, String> {
+    encode_wrap_entry_with_next(key, epoch, None)
+}
+
+fn encode_wrap_entry_with_next(
+    key: &[u8; 32],
+    epoch: u32,
+    next_epoch: Option<u32>,
+) -> Result<String, String> {
     serde_json::to_string(&WrapKeyEntry {
         k: B64.encode(key),
         epoch,
+        next_epoch,
     })
     .map_err(|e| e.to_string())
+}
+
+/// The epoch of the session in the file, for an entry left by a save that stopped halfway:
+/// `next_epoch` if that opens it, else `epoch`. `None` when no save was under way.
+fn epoch_after_stop(entry_str: &str, blob: Option<&[u8]>) -> Option<u32> {
+    let (key, epoch) = decode_wrap_entry(entry_str).ok()?;
+    let next = serde_json::from_str::<WrapKeyEntry>(entry_str)
+        .ok()?
+        .next_epoch?;
+    let replaced = blob.is_some_and(|b| open_session(&key, next, b).is_ok());
+    Some(if replaced { next } else { epoch })
 }
 
 fn new_wrap_key() -> [u8; 32] {
@@ -998,6 +1027,8 @@ fn load_session_wrapped(
                     return Ok(None);
                 }
             };
+            let expected_epoch =
+                epoch_after_stop(&entry_str, Some(&blob)).unwrap_or(expected_epoch);
             match open_session(&key, expected_epoch, &blob) {
                 Ok(json) => match serde_json::from_slice::<Session>(&json) {
                     // Anti-rollback: the sealed session's own epoch MUST equal the epoch
@@ -1086,8 +1117,9 @@ fn store_session_wrapped_locked(
     // Reuse the existing wrapping key if present and valid; otherwise mint a fresh one. (A
     // corrupt existing entry would strand the new ciphertext, so we replace it.) The RECORDED
     // epoch is always overwritten below with THIS session's epoch.
-    let key = match ks.get_key()? {
+    let (key, epoch_on_disk) = match ks.get_key()? {
         Some(entry_str) => {
+            let after_stop = epoch_after_stop(&entry_str, read_session_blob(enc_path)?.as_deref());
             // R10 fix 5: a fresh sign-in over an existing wrapped session REPLACES both
             // components (the sealed file via atomic rename below, the wrapping-key entry via
             // `set_key`). This is the ONLY non-sign-out path allowed to remove/replace either
@@ -1098,19 +1130,34 @@ fn store_session_wrapped_locked(
                 "sync: overwriting existing wrapped session (fresh sign-in)"
             );
             decode_wrap_entry(&entry_str)
-                .map(|(k, _prev_epoch)| k)
-                .unwrap_or_else(|_| new_wrap_key())
+                .map(|(k, epoch)| (k, Some(after_stop.unwrap_or(epoch))))
+                .unwrap_or_else(|_| (new_wrap_key(), None))
         }
-        None => new_wrap_key(),
+        None => (new_wrap_key(), None),
     };
-    // Seal + write the file FIRST, then commit the wrapping-key entry (key + this session's
-    // epoch). The entry is the load-time commit point: if a crash lands between the two, the
-    // entry's epoch will not match the (absent or older) file's AAD, so the next load degrades
-    // cleanly to signed-out rather than opening a stale session.
+    // The file opens only with the epoch in the entry, and the two are saved one after the
+    // other. So a session of another epoch is announced first (CRYPTO_SPEC §16.9): wherever the
+    // app stops, the file on disk opens with one of the two epochs in the entry.
     let blob = seal_session(&key, s.epoch, json.as_bytes())?;
+    if let Some(epoch) = epoch_on_disk.filter(|e| *e != s.epoch) {
+        ks.set_key(&encode_wrap_entry_with_next(&key, epoch, Some(s.epoch))?)?;
+    }
     write_session_blob(enc_path, &blob)?;
     ks.set_key(&encode_wrap_entry(&key, s.epoch)?)?;
     Ok(())
+}
+
+/// At start: record which session is in the file, if saving one of another epoch stopped halfway,
+/// so that the other epoch opens nothing any more. Callers MUST hold `session_store_lock`.
+fn settle_session_epoch(ks: &impl SessionKeyStore, enc_path: &Path) -> Result<(), String> {
+    let (Some(entry_str), Some(blob)) = (ks.get_key()?, read_session_blob(enc_path)?) else {
+        return Ok(());
+    };
+    let Some(epoch) = epoch_after_stop(&entry_str, Some(&blob)) else {
+        return Ok(());
+    };
+    let (key, _) = decode_wrap_entry(&entry_str)?;
+    ks.set_key(&encode_wrap_entry(&key, epoch)?)
 }
 
 /// Sign-out cleanup for the wrapped store: delete the file and the wrapping key. Best-effort
@@ -1450,6 +1497,21 @@ pub fn init_credential_store(config_dir: &Path) {
         let _ = DEV_STORE_DIR.set(config_dir.to_path_buf());
     }
     ensure_cache_loaded();
+    #[cfg(not(debug_assertions))]
+    {
+        let _guard = session_store_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let settled = session_enc_path()
+            .and_then(|path| settle_session_epoch(&KeychainSessionKeyStore, &path));
+        if let Err(e) = settled {
+            tracing::warn!("sync boot: couldn't settle the saved session's epoch: {e}");
+        }
+    }
+    // An anchor saved by an earlier version has no list key (CRYPTO_SPEC §16.2).
+    if let Err(e) = fill_list_key() {
+        tracing::warn!("sync boot: couldn't complete the account's anchor: {e}");
+    }
     // A pairing staged before the app stopped (CRYPTO_SPEC §15.4).
     pairing_staged::apply_start_rules();
 }
@@ -13606,6 +13668,122 @@ mod tests {
             let _ = std::fs::remove_file(&path);
         }
 
+        /// Keeps what is on disk and in the keychain before and after each keychain write.
+        struct StopEverywhere {
+            inner: FakeKeyStore,
+            path: PathBuf,
+            seen: RefCell<Vec<(String, Vec<u8>)>>,
+        }
+        impl StopEverywhere {
+            fn note(&self) {
+                let entry = self.inner.get_key().unwrap();
+                if let (Some(entry), Ok(file)) = (entry, std::fs::read(&self.path)) {
+                    self.seen.borrow_mut().push((entry, file));
+                }
+            }
+        }
+        impl SessionKeyStore for StopEverywhere {
+            fn get_key(&self) -> Result<Option<String>, String> {
+                self.inner.get_key()
+            }
+            fn set_key(&self, b64: &str) -> Result<(), String> {
+                self.note();
+                self.inner.set_key(b64)?;
+                self.note();
+                Ok(())
+            }
+            fn delete_key(&self, reason: &str) -> Result<(), String> {
+                self.inner.delete_key(reason)
+            }
+        }
+
+        /// A session of another epoch replaces the one on disk, and the app stops at any point:
+        /// the next start opens one of the two, records which, and saves over it again.
+        #[test]
+        fn a_stop_while_the_epoch_changes_never_loses_the_session() {
+            for (from, to) in [(3, 4), (4, 3), (0, 1)] {
+                let path = temp_enc_path();
+                let ks = StopEverywhere {
+                    inner: FakeKeyStore::default(),
+                    path: path.clone(),
+                    seen: RefCell::default(),
+                };
+                let (mut before, mut after) = (sample_session(), sample_session());
+                before.epoch = from;
+                after.epoch = to;
+                store_session_wrapped(&ks, &path, &before).unwrap();
+                ks.seen.borrow_mut().clear();
+                store_session_wrapped(&ks, &path, &after).unwrap();
+                let seen = ks.seen.borrow().clone();
+                let mut opened = Vec::new();
+                for (entry, file) in &seen {
+                    for settle in [true, false] {
+                        let ks = FakeKeyStore::default();
+                        ks.set_key(entry).unwrap();
+                        write_session_blob(&path, file).unwrap();
+                        let s = load_session_wrapped(&ks, &path)
+                            .unwrap()
+                            .expect("still signed in");
+                        if settle {
+                            opened.push(s.epoch);
+                            settle_session_epoch(&ks, &path).unwrap();
+                            let now = ks.get_key().unwrap().unwrap();
+                            assert!(!now.contains("next_epoch"), "recorded");
+                            let s = load_session_wrapped(&ks, &path).unwrap().unwrap();
+                            assert_eq!(decode_wrap_entry(&now).unwrap().1, s.epoch);
+                        }
+                        // The next save, of this epoch or a third one, can be stopped too.
+                        for epoch in [from, to, 9] {
+                            let again = StopEverywhere {
+                                inner: FakeKeyStore::default(),
+                                path: path.clone(),
+                                seen: RefCell::default(),
+                            };
+                            again
+                                .inner
+                                .set_key(&ks.get_key().unwrap().unwrap())
+                                .unwrap();
+                            write_session_blob(&path, file).unwrap();
+                            let mut next = sample_session();
+                            next.epoch = epoch;
+                            store_session_wrapped(&again, &path, &next).unwrap();
+                            let s = load_session_wrapped(&again, &path).unwrap().unwrap();
+                            assert_eq!(s.epoch, epoch);
+                            for (entry, file) in again.seen.borrow().iter() {
+                                let ks = FakeKeyStore::default();
+                                ks.set_key(entry).unwrap();
+                                write_session_blob(&path, file).unwrap();
+                                assert!(load_session_wrapped(&ks, &path).unwrap().is_some());
+                            }
+                        }
+                    }
+                }
+                opened.dedup();
+                assert_eq!(opened, [from, to], "stopped before and after the file");
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+
+        /// Alpha.14 and alpha.15 read `k` and `epoch` only. While the epoch stays what it is,
+        /// the entry is byte for byte the one they write, and is never anything else on the way.
+        #[test]
+        fn an_unchanged_epoch_writes_the_entry_earlier_versions_write() {
+            let path = temp_enc_path();
+            let ks = StopEverywhere {
+                inner: FakeKeyStore::default(),
+                path: path.clone(),
+                seen: RefCell::default(),
+            };
+            let mut s = sample_session();
+            s.epoch = 0;
+            store_session_wrapped(&ks, &path, &s).unwrap();
+            store_session_wrapped(&ks, &path, &s).unwrap();
+            let (key, _) = decode_wrap_entry(&ks.get_key().unwrap().unwrap()).unwrap();
+            let earlier = format!("{{\"k\":\"{}\",\"epoch\":0}}", B64.encode(key));
+            assert!(ks.seen.borrow().iter().all(|(entry, _)| *entry == earlier));
+            let _ = std::fs::remove_file(&path);
+        }
+
         #[test]
         fn old_domain_aad_blob_fails_to_open_cleanly() {
             // A file sealed by an OLDER build (domain `v1`, no epoch field in the AAD) must not
@@ -13941,6 +14119,7 @@ mod tests {
                     salt_enc_b64: Some(B64.encode(real_salt)),
                     roster_counter: 7,
                     roster_fingerprint: Some("fp".into()),
+                    list_key: None,
                     members: None,
                     removed: Vec::new(),
                     forgotten: false,

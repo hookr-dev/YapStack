@@ -334,6 +334,8 @@ export interface RefusedDeviceList {
   /** False when the saved list's devices aren't known (saved by an earlier version). */
   savedMembersKnown: boolean;
   bringsBackRemoved: boolean;
+  /** The list is signed with another vault key than the saved one. */
+  otherKey: boolean;
 }
 
 export interface LoginBeginResult {
