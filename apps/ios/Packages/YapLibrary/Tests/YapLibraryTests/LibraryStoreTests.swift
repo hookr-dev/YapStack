@@ -11,7 +11,7 @@ struct LibraryStoreTests {
 
     /// A fresh `LibraryStore` over the same files, as the next launch builds it.
     func launch() throws -> LibraryStore {
-        try LibraryStore(databaseURL: databaseURL, recordings: recordings)
+        try LibraryStore(databaseURL: databaseURL, recordings: recordings, phoneID: nil)
     }
 
     func recording(_ text: String?, kind: RecordingKind = .voiceNote, minutesAgo: Double = 0, pinned: Bool = false) -> Recording {
@@ -152,7 +152,7 @@ struct LibraryNotesTests {
     func launch() throws -> LibraryStore {
         try LibraryStore(
             databaseURL: directory.appending(path: "Library/yapstack.db"),
-            recordings: RecordingStore(directory: directory.appending(path: "Recordings"))
+            recordings: RecordingStore(directory: directory.appending(path: "Recordings")), phoneID: nil
         )
     }
 

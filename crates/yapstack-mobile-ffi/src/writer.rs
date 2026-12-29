@@ -5,18 +5,29 @@
 
 use std::ops::Deref;
 use std::path::Path;
+#[cfg(feature = "sync")]
+use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 use crate::library::LibraryError;
 
-pub(crate) struct Writer(Mutex<WriterConnection>);
+pub(crate) struct Writer {
+    conn: Mutex<WriterConnection>,
+    #[cfg(feature = "sync")]
+    path: PathBuf,
+    #[cfg(feature = "sync")]
+    device_id: Option<String>,
+}
 
 pub(crate) enum WriterConnection {
     Plain(Connection),
     #[cfg(feature = "sync")]
     Synced(yapstack_sync::CrsqlDb),
+    /// The library's file is closed, to be replaced. This is an empty database in memory.
+    #[cfg(feature = "sync")]
+    Closed(Connection),
 }
 
 impl Deref for WriterConnection {
@@ -27,35 +38,68 @@ impl Deref for WriterConnection {
             WriterConnection::Plain(conn) => conn,
             #[cfg(feature = "sync")]
             WriterConnection::Synced(db) => db.conn(),
+            #[cfg(feature = "sync")]
+            WriterConnection::Closed(conn) => conn,
         }
     }
 }
 
 impl WriterConnection {
-    fn open(path: &Path) -> Result<Self, LibraryError> {
+    fn open(
+        path: &Path,
+        #[cfg(feature = "sync")] device_id: Option<&str>,
+    ) -> Result<Self, LibraryError> {
         let conn = Connection::open(path)?;
         #[cfg(feature = "sync")]
         if is_synced(&conn)? {
             drop(conn);
-            let db = yapstack_sync::CrsqlDb::open(path)?;
+            let db = yapstack_sync::device::open_on_device(path, device_id)?;
             yapstack_schema::apply_pragmas(db.conn())?;
             return Ok(WriterConnection::Synced(db));
         }
         yapstack_schema::apply_pragmas(&conn)?;
         Ok(WriterConnection::Plain(conn))
     }
+
+    /// Closes the library's file. The next [`Writer::lock`] opens it again.
+    #[cfg(feature = "sync")]
+    pub(crate) fn close(&mut self) -> Result<(), LibraryError> {
+        *self = WriterConnection::Closed(Connection::open_in_memory()?);
+        Ok(())
+    }
 }
 
 impl Writer {
-    pub(crate) fn open(path: &Path) -> Result<Self, LibraryError> {
-        Ok(Writer(Mutex::new(WriterConnection::open(path)?)))
+    /// `device_id` is an id that stays on this phone, or nothing when it can't be read.
+    pub(crate) fn open(
+        path: &Path,
+        #[cfg(feature = "sync")] device_id: Option<String>,
+    ) -> Result<Self, LibraryError> {
+        let conn = WriterConnection::open(
+            path,
+            #[cfg(feature = "sync")]
+            device_id.as_deref(),
+        )?;
+        Ok(Writer {
+            conn: Mutex::new(conn),
+            #[cfg(feature = "sync")]
+            path: path.to_path_buf(),
+            #[cfg(feature = "sync")]
+            device_id,
+        })
     }
 
     /// The writer's connection, for reading and for work done before the library is in use.
     pub(crate) fn lock(&self) -> Result<MutexGuard<'_, WriterConnection>, LibraryError> {
-        self.0.lock().map_err(|_| {
+        #[cfg_attr(not(feature = "sync"), allow(unused_mut))]
+        let mut conn = self.conn.lock().map_err(|_| {
             LibraryError::new("The library database is unavailable after an earlier failure.")
-        })
+        })?;
+        #[cfg(feature = "sync")]
+        if matches!(*conn, WriterConnection::Closed(_)) {
+            *conn = WriterConnection::open(&self.path, self.device_id())?;
+        }
+        Ok(conn)
     }
 
     /// Runs `work` with this process's turn to write, for work with transactions of its own.
@@ -85,7 +129,27 @@ impl Writer {
 }
 
 #[cfg(feature = "sync")]
-fn is_synced(conn: &Connection) -> Result<bool, LibraryError> {
+impl Writer {
+    pub(crate) fn device_id(&self) -> Option<&str> {
+        self.device_id.as_deref()
+    }
+
+    /// Runs `work` while nothing else can write. If it closes the library to replace the file,
+    /// the library is opened again afterwards. Should that fail, the next use tries again, and
+    /// the result here is still that of `work`.
+    pub(crate) fn while_held<T>(
+        &self,
+        work: impl FnOnce(&mut WriterConnection) -> Result<T, LibraryError>,
+    ) -> Result<T, LibraryError> {
+        let _turn = yapstack_common::write_turnstile::WriteTurnstile::process().acquire();
+        let done = work(&mut *self.lock()?);
+        drop(self.lock());
+        done
+    }
+}
+
+#[cfg(feature = "sync")]
+pub(crate) fn is_synced(conn: &Connection) -> Result<bool, LibraryError> {
     Ok(yapstack_sync::schema::is_crr(conn, "sessions")?)
 }
 
@@ -119,7 +183,7 @@ pub(crate) mod tests {
         yapstack_sync::schema::crr_migrate(db.conn()).unwrap();
     }
 
-    fn recording(id: &str) -> RecordedSession {
+    pub(crate) fn recording(id: &str) -> RecordedSession {
         RecordedSession {
             id: id.into(),
             title: "Planning".into(),
@@ -135,7 +199,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn count(conn: &Connection, sql: &str) -> i64 {
+    pub(crate) fn count(conn: &Connection, sql: &str) -> i64 {
         conn.query_row(sql, [], |r| r.get(0)).unwrap()
     }
 
@@ -325,44 +389,191 @@ pub(crate) mod tests {
         );
     }
 
+    fn message(session_id: &str) -> crate::chat::ChatMessageWrite {
+        crate::chat::ChatMessageWrite {
+            id: "m".into(),
+            context_key: session_id.into(),
+            session_id: Some(session_id.into()),
+            role: "user".into(),
+            content: "Hi".into(),
+            action: None,
+            send_id: "send".into(),
+            sequence: 0,
+        }
+    }
+
+    fn dictation(output: &str) -> crate::dictations::DictationEntry {
+        crate::dictations::DictationEntry {
+            id: "d".into(),
+            slot_id: "1".into(),
+            slot_name: "Default".into(),
+            input_text: "um hi".into(),
+            output_text: output.into(),
+            ai_enabled: false,
+            ai_prompt: None,
+            created_at: 1_796_392_800,
+            duration_seconds: None,
+        }
+    }
+
+    type Write<'a> = (&'a str, Box<dyn Fn() + Send + Sync + 'a>, &'a [&'a str]);
+
+    /// Every way the app writes, in an order that gives each something to change, with the
+    /// synced tables it changes.
+    fn every_write(db: &LibraryDatabase) -> Vec<Write<'_>> {
+        let note = |text: &'static str| {
+            move || {
+                db.save_note_markdown("a".into(), text.into(), true)
+                    .unwrap();
+            }
+        };
+        vec![
+            (
+                "insert_recorded_session",
+                Box::new(|| assert!(db.insert_recorded_session(recording("a")).unwrap())),
+                &["segments", "sessions"],
+            ),
+            (
+                "create_typed_note",
+                Box::new(|| {
+                    db.create_typed_note("Note".into()).unwrap();
+                }),
+                &["sessions"],
+            ),
+            (
+                "rename_session",
+                Box::new(|| db.rename_session("a".into(), "T".into()).unwrap()),
+                &["sessions"],
+            ),
+            (
+                "set_pinned",
+                Box::new(|| db.set_pinned("a".into(), true).unwrap()),
+                &["sessions"],
+            ),
+            ("a first note", Box::new(note("One")), &["notes"]),
+            (
+                "a changed note",
+                Box::new(note("Two")),
+                &["note_versions", "notes"],
+            ),
+            ("an unchanged note", Box::new(note("Two")), &[]),
+            (
+                "insert_chat_message",
+                Box::new(|| db.insert_chat_message(message("a")).unwrap()),
+                &["chat_messages"],
+            ),
+            (
+                "clear_chat",
+                Box::new(|| assert_eq!(db.clear_chat("a".into()).unwrap(), 1)),
+                &["chat_messages"],
+            ),
+            (
+                // Which model a chat uses stays on the device.
+                "set_chat_model_ref",
+                Box::new(|| {
+                    db.set_chat_model_ref("a".into(), Some("{}".into()))
+                        .unwrap()
+                }),
+                &[],
+            ),
+            (
+                "insert_dictation",
+                Box::new(|| assert!(db.insert_dictation(dictation("hi")).unwrap())),
+                &["dictation_history"],
+            ),
+            (
+                "a rewritten dictation",
+                Box::new(|| assert!(!db.insert_dictation(dictation("Hi.")).unwrap())),
+                &["dictation_history"],
+            ),
+            (
+                "delete_dictation",
+                Box::new(|| assert!(db.delete_dictation("d".into()).unwrap())),
+                &["dictation_history"],
+            ),
+            (
+                "delete_session",
+                Box::new(|| assert!(db.delete_session("a".into()).unwrap())),
+                &["note_versions", "notes", "segments", "sessions"],
+            ),
+        ]
+    }
+
     #[test]
     fn every_kind_of_write_is_noted_for_sync() {
         let (_dir, db) = open_temp();
-        let noted = |write: &dyn Fn()| {
+        for (name, write, tables) in every_write(&db) {
             let version = count(&db.writer.lock().unwrap(), "SELECT crsql_db_version()");
             write();
-            changed_tables(&db.writer.lock().unwrap(), version)
+            let changed = changed_tables(&db.writer.lock().unwrap(), version);
+            assert_eq!(changed, tables, "{name}");
+        }
+    }
+
+    #[test]
+    fn every_kind_of_write_waits_for_its_turn() {
+        let (_dir, db) = open_temp();
+        for (name, write, _) in every_write(&db) {
+            let turn = yapstack_common::write_turnstile::WriteTurnstile::process().acquire();
+            std::thread::scope(|threads| {
+                let (done, finished) = std::sync::mpsc::channel();
+                threads.spawn(move || {
+                    write();
+                    let _ = done.send(());
+                });
+                // It can't finish while the turn is held, however long this waits.
+                let early = finished.recv_timeout(std::time::Duration::from_millis(100));
+                drop(turn);
+                assert!(early.is_err(), "{name} didn't wait");
+            });
+        }
+    }
+
+    #[test]
+    fn a_synced_library_opens_with_the_tables_sync_keeps() {
+        let (_dir, db) = open_temp();
+        let conn = db.writer.lock().unwrap();
+        let tables = || -> Vec<String> {
+            conn.prepare("SELECT name FROM sqlite_master WHERE name LIKE '\\_yapstack%' ESCAPE '\\' ORDER BY 1")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
         };
-        assert_eq!(
-            noted(&|| assert!(db.insert_recorded_session(recording("a")).unwrap())),
-            ["segments", "sessions"]
-        );
-        assert_eq!(
-            noted(&|| db.rename_session("a".into(), "T".into()).unwrap()),
-            ["sessions"]
-        );
-        assert_eq!(
-            noted(&|| db.set_pinned("a".into(), true).unwrap()),
-            ["sessions"]
-        );
-        for (text, tables) in [
-            ("One", vec!["notes"]),
-            ("Two", vec!["note_versions", "notes"]),
-            ("Two", vec![]),
-        ] {
+        let opened = tables();
+        assert!(opened.contains(&"_yapstack_outbox".to_owned()));
+        yapstack_sync::schema::ensure_local_tables(&conn).unwrap();
+        assert_eq!(opened, tables());
+    }
+
+    #[test]
+    fn nothing_is_saved_for_a_session_that_is_gone() {
+        let (_synced_dir, synced) = open_temp();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("yapstack.db");
+        let plain = LibraryDatabase::open(path.to_string_lossy().into_owned()).unwrap();
+        for db in [synced, plain] {
+            db.insert_recorded_session(recording("a")).unwrap();
+            db.delete_session("a".into()).unwrap();
+            for refused in [
+                db.save_note_markdown("a".into(), "One".into(), true)
+                    .map(|_| ()),
+                db.insert_chat_message(message("a")),
+            ] {
+                assert_eq!(
+                    refused.unwrap_err().to_string(),
+                    "This session isn't in the library."
+                );
+            }
+            let conn = db.writer.lock().unwrap();
             assert_eq!(
-                noted(&|| {
-                    db.save_note_markdown("a".into(), text.into(), true)
-                        .unwrap();
-                }),
-                tables
+                count(
+                    &conn,
+                    "SELECT (SELECT count(*) FROM notes) + (SELECT count(*) FROM chat_messages)"
+                ),
+                0
             );
         }
-        assert_eq!(
-            noted(&|| {
-                db.create_typed_note("Note".into()).unwrap();
-            }),
-            ["sessions"]
-        );
     }
 }

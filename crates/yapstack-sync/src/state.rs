@@ -106,6 +106,12 @@ pub fn client_id(conn: &Connection) -> Result<Uuid, SyncError> {
     Ok(id)
 }
 
+/// Forget this install's `client_id` and its counter: the next [`client_id`] call makes a new one.
+pub(crate) fn forget_client(conn: &Connection) -> Result<(), SyncError> {
+    delete_meta(conn, K_CLIENT_ID)?;
+    delete_meta(conn, K_CLIENT_SEQ)
+}
+
 pub fn pull_watermark(conn: &Connection) -> Result<i64, SyncError> {
     get_i64(conn, K_PULL_WM)
 }
