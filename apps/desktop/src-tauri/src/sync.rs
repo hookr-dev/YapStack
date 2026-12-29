@@ -334,8 +334,22 @@ fn dev_store_path() -> PathBuf {
     DEV_STORE_DIR
         .get()
         .cloned()
-        .unwrap_or_else(std::env::temp_dir)
+        .unwrap_or_else(fallback_dir)
         .join("sync-dev-creds.json")
+}
+
+/// Where a debug build keeps credentials before [`init_credential_store`].
+#[cfg(all(debug_assertions, not(test)))]
+fn fallback_dir() -> PathBuf {
+    std::env::temp_dir()
+}
+
+/// Each test run has its own folder, so it never reads what an earlier or parallel run saved.
+#[cfg(test)]
+fn fallback_dir() -> PathBuf {
+    static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+    let dir = DIR.get_or_init(|| tempfile::tempdir().unwrap());
+    dir.path().to_path_buf()
 }
 
 /// Directory for the key-wrapped session file (T029), set from the app config dir at boot.
@@ -420,7 +434,7 @@ const TEMP_FALLBACK_ALLOWED: bool = false;
 /// `std::env::temp_dir()` is never linked into the release session path at all.
 #[cfg(any(test, debug_assertions))]
 fn temp_fallback_path() -> Result<PathBuf, String> {
-    Ok(std::env::temp_dir().join(SESSION_ENC_FILENAME))
+    Ok(fallback_dir().join(SESSION_ENC_FILENAME))
 }
 
 #[cfg(not(any(test, debug_assertions)))]
@@ -4282,7 +4296,7 @@ enum RefreshFailure {
 /// keeps sending expired tokens is not asked again and again.
 async fn refresh_access_token() -> Result<String, RefreshFailure> {
     let _one_at_a_time = RENEWING.lock().await;
-    renew().await
+    Ok(renew().await?.0)
 }
 
 /// One renewal at a time: a spent refresh token that comes back can make the relay end the
@@ -4292,31 +4306,93 @@ static RENEWING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// An access token to use instead of `old`, and whether it was renewed for this. The status poll
 /// and the drain hold the same token when it runs out, so the second one gets what the first one
 /// saved. A saved token can have run out as well, so the caller asks again until it was renewed:
-/// only a refusal of a renewed token is final.
-async fn token_instead_of(old: &str) -> Result<(String, bool), RefreshFailure> {
+/// only a refusal of a renewed token that is in date, by the [`Lifetime`] it comes with, is final.
+async fn token_instead_of(old: &str) -> Result<(String, Option<Lifetime>), RefreshFailure> {
     let _one_at_a_time = RENEWING.lock().await;
     let saved = load_session().map_err(RefreshFailure::Transient)?;
     match saved {
-        Some(s) if !s.bearer.is_empty() && s.bearer != old => Ok((s.bearer, false)),
-        _ => renew().await.map(|access| (access, true)),
+        Some(s) if !s.bearer.is_empty() && s.bearer != old => Ok((s.bearer, None)),
+        _ => renew()
+            .await
+            .map(|(access, lifetime)| (access, Some(lifetime))),
+    }
+}
+
+/// When a renewed access token runs out, by [`since_boot`]. `None` if the relay's answer didn't
+/// say: then the token counts as in date, so a refusal of it is final.
+#[derive(Clone, Copy)]
+struct Lifetime(Option<Duration>);
+
+impl Lifetime {
+    /// The relay takes a token for another minute, so one refused for its age is always past this.
+    fn ran_out(self) -> bool {
+        self.0.is_some_and(|end| since_boot() >= end)
+    }
+}
+
+/// A clock that nobody sets and that runs on while the computer sleeps. `Instant` stops during
+/// sleep on macOS and Linux, but not on Windows.
+fn since_boot() -> Duration {
+    #[cfg(unix)]
+    let now = {
+        #[cfg(target_vendor = "apple")]
+        const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC_RAW;
+        #[cfg(not(target_vendor = "apple"))]
+        const CLOCK: libc::clockid_t = libc::CLOCK_BOOTTIME;
+        let mut t = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `t` is a valid timespec to write to. The clock exists on every system the app
+        // runs on; if the call failed, `t` would stay 0 and every token would count as in date.
+        unsafe { libc::clock_gettime(CLOCK, &mut t) };
+        Duration::new(t.tv_sec.unsigned_abs(), t.tv_nsec as u32)
+    };
+    #[cfg(not(unix))]
+    let now = {
+        static START: OnceLock<Instant> = OnceLock::new();
+        START.get_or_init(Instant::now).elapsed()
+    };
+    #[cfg(test)]
+    let now = now + Duration::from_secs(TEST_CLOCK_AHEAD.load(Ordering::SeqCst));
+    now
+}
+
+/// How far a test has moved [`since_boot`], in seconds.
+#[cfg(test)]
+static TEST_CLOCK_AHEAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Renewed tokens in a row that ran out before the relay took one for anything. A long cycle or
+/// a sleep explains one; a relay that refuses them all must not be asked for ever.
+#[derive(Default)]
+struct RanOutInARow(u32);
+
+impl RanOutInARow {
+    const MAX: u32 = 3;
+
+    /// Another one ran out. Whether to renew again; `worked` if it moved the sync on first.
+    fn renew_again(&mut self, worked: bool) -> bool {
+        self.0 = if worked { 1 } else { self.0 + 1 };
+        self.0 < Self::MAX
     }
 }
 
 /// [`refresh_access_token`] for a caller that holds [`RENEWING`].
-async fn renew() -> Result<String, RefreshFailure> {
-    let (access, ran_out) = renew_once().await?;
+async fn renew() -> Result<(String, Lifetime), RefreshFailure> {
+    let (access, lifetime, ran_out) = renew_once().await?;
     if !ran_out {
-        return Ok(access);
+        return Ok((access, lifetime));
     }
     tracing::info!("sync: that was the answer to an earlier renewal; renewing again");
-    Ok(renew_once().await?.0)
+    let (access, lifetime, _) = renew_once().await?;
+    Ok((access, lifetime))
 }
 
-/// One `POST /auth/refresh`: the access token, and whether it had already run out when the
-/// relay sent it. The ROTATED pair (new access + new refresh) is persisted to the store AND the
-/// in-memory cache BEFORE it returns: rotation spends the old refresh token, so losing the new
-/// one could lock the account out. NEVER logs any token.
-async fn renew_once() -> Result<(String, bool), RefreshFailure> {
+/// One `POST /auth/refresh`: the access token, how long it lasts, and whether it had already run
+/// out when the relay sent it. The ROTATED pair (new access + new refresh) is persisted to the
+/// store AND the in-memory cache BEFORE it returns: rotation spends the old refresh token, so
+/// losing the new one could lock the account out. NEVER logs any token.
+async fn renew_once() -> Result<(String, Lifetime, bool), RefreshFailure> {
     const TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
     let session = load_session()
         .map_err(RefreshFailure::Transient)?
@@ -4326,6 +4402,7 @@ async fn renew_once() -> Result<(String, bool), RefreshFailure> {
     })?;
     let url = format!("{}/auth/refresh", base_url(&session.server_url));
     let resp = post_refresh(&url, refresh_token.clone(), TIMEOUT).await?;
+    let received = since_boot();
     match classify_refresh_status(resp.status()) {
         // A declined request is refused with its own code (§15.10).
         Some(RefreshFailure::Rejected(reason)) => {
@@ -4355,21 +4432,26 @@ async fn renew_once() -> Result<(String, bool), RefreshFailure> {
                 ));
             }
             // A minute early: it has to last for the work that follows.
-            let ran_out = jwt_exp_unverified(&access).is_some_and(|exp| exp <= relay_time + 60);
-            Ok((access, ran_out))
+            let left = |now: i64| Some(jwt_exp_unverified(&access)?.saturating_sub(now));
+            let ran_out = left(relay_time.unwrap_or_else(|| chrono::Utc::now().timestamp()))
+                .is_some_and(|secs| secs <= 60);
+            // Only by the relay's clock: with ours, a wrong clock would decide.
+            let lifetime = Lifetime(relay_time.and_then(left).and_then(|secs| {
+                received.checked_add(Duration::from_secs(secs.max(0).unsigned_abs()))
+            }));
+            Ok((access, lifetime, ran_out))
         }
         Some(fail) => Err(fail),
     }
 }
 
-/// The time by the relay that sent this answer, because this computer's clock may be wrong. By
-/// ours if it doesn't say.
-fn relay_time(headers: &reqwest::header::HeaderMap) -> i64 {
+/// The time by the relay that sent this answer, because this computer's clock may be wrong.
+fn relay_time(headers: &reqwest::header::HeaderMap) -> Option<i64> {
     headers
         .get(reqwest::header::DATE)
         .and_then(|d| d.to_str().ok())
         .and_then(|d| chrono::DateTime::parse_from_rfc2822(d).ok())
-        .map_or_else(|| chrono::Utc::now().timestamp(), |d| d.timestamp())
+        .map(|d| d.timestamp())
 }
 
 /// The client for requests the sync loop, Turn off sync and the status poll wait on: the
@@ -4926,6 +5008,7 @@ fn spawn_drain(
             // direction. Flips the panel to a distinct failing state past the threshold; any
             // clean cycle resets it.
             let mut consecutive_errors: u32 = 0;
+            let mut ran_out_in_a_row = RanOutInARow::default();
 
             // Set whenever a cycle merged work; consumed by the next CLEAN (fully-drained) cycle
             // so deterministic maintenance still runs when the merge and the drained-to-tip cycle
@@ -5013,10 +5096,13 @@ fn spawn_drain(
 
                 // Bug A (T023), now covering BOTH directions (F1): a 401 in push OR pull →
                 // refresh the access token once and retry the whole cycle.
+                let mut lifetime = None;
+                let watermark_before = state::pull_watermark(conn).unwrap_or(i64::MAX);
                 if report.has_unauthorized() {
                     let retried = rt.block_on(async {
                         loop {
-                            let (token, renewed) = token_instead_of(&transport.bearer()).await?;
+                            let token;
+                            (token, lifetime) = token_instead_of(&transport.bearer()).await?;
                             transport.set_bearer(&token);
                             let again = outbox::drain_once_with_progress(
                                 conn,
@@ -5029,7 +5115,7 @@ fn spawn_drain(
                             )
                             .await;
                             let refused = again.as_ref().is_ok_and(|r| r.has_unauthorized());
-                            if renewed || !refused {
+                            if lifetime.is_some() || !refused {
                                 return Ok(again);
                             }
                         }
@@ -5079,9 +5165,16 @@ fn spawn_drain(
                         }
                     }
                 }
-                // Refresh succeeded but a direction STILL 401'd → the token is truly dead.
-                // Terminal, same treatment as a rejected refresh.
-                if report.has_unauthorized() {
+                // Refresh succeeded but a direction STILL 401'd. If the new token ran out during
+                // a long cycle or a sleep, the next cycle renews again. Refused while in date,
+                // the token is truly dead. Terminal, same treatment as a rejected refresh.
+                let refused = report.has_unauthorized();
+                let ran_out = refused && lifetime.is_some_and(Lifetime::ran_out);
+                if !refused {
+                    ran_out_in_a_row = RanOutInARow::default();
+                }
+                let worked = report.pushed > 0 || report.pull_watermark > watermark_before;
+                if refused && !(ran_out && ran_out_in_a_row.renew_again(worked)) {
                     if expire_session_terminally() {
                         tracing::warn!(
                             "sync drain: refreshed token still rejected — session expired; stopping drain"
@@ -5186,7 +5279,7 @@ fn spawn_drain(
                 // DrainHealth channel — before this the owner had ZERO feedback while a push or
                 // pull silently failed every cycle.
                 match reportable_error(&report) {
-                    _ if removed => consecutive_errors = 0,
+                    _ if removed || ran_out => consecutive_errors = 0,
                     // A transient relay error (push OR pull): count it, and after a
                     // short run flip the panel to a distinct state carrying the VERBATIM error.
                     // R3: a transport-layer CONNECTIVITY failure (typed
@@ -6157,11 +6250,11 @@ const SIGN_IN_EXPIRED: &str = "Your sign-in expired. Sign in again.";
 /// only a refused renewal, or a refusal after it, is worth showing.
 async fn devices_renewing(session: &Session) -> Result<DevicesResponse, String> {
     let mut session = session.clone();
-    let mut renewed = false;
+    let mut renewed = None;
     loop {
         let devices = http_get_devices(&session).await;
         let refused = matches!(&devices, Err(e) if e.starts_with("relay error 401"));
-        if renewed || !refused {
+        if renewed.is_some() || !refused {
             return devices;
         }
         (session.bearer, renewed) =
@@ -11087,10 +11180,7 @@ mod tests {
 
     /// Where those tests keep the signed-in session, instead of the owner's.
     fn use_test_store() {
-        static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
-        let dir = DIR.get_or_init(|| tempfile::tempdir().unwrap());
-        DEV_STORE_DIR.get_or_init(|| dir.path().to_path_buf());
-        assert_eq!(DEV_STORE_DIR.get().unwrap(), dir.path());
+        assert_eq!(DEV_STORE_DIR.get_or_init(fallback_dir), &fallback_dir());
     }
 
     /// One request: its head in lower case, and its body.
@@ -11118,7 +11208,8 @@ mod tests {
         let _ = write!(
             sock,
             "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n\
-             content-length: {}\r\nconnection: close\r\n\r\n{body}",
+             date: {}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            chrono::Utc::now().to_rfc2822(),
             body.len()
         );
     }
@@ -11389,6 +11480,57 @@ mod tests {
             open_streams: usize,
             /// The access token it takes. A stream opened with another one ends.
             token: &'static str,
+            /// Set for renewed tokens that say when they run out, instead of `token`.
+            renewals: Option<Renewals>,
+        }
+
+        /// The first `refused` renewed tokens are refused once a push or pull has used them
+        /// `after` times. The clock moves `secs` ahead just before.
+        #[derive(Default)]
+        struct Renewals {
+            refused: usize,
+            after: usize,
+            secs: u64,
+            /// The device is removed meanwhile, so only the first renewal works.
+            then_removed: bool,
+            token: String,
+            made: usize,
+            used: usize,
+        }
+
+        impl Renewals {
+            fn renew(&mut self) -> (&'static str, serde_json::Value) {
+                use serde_json::json;
+                if self.then_removed && self.made > 0 {
+                    return ("401 Unauthorized", json!({ "code": "device_removed" }));
+                }
+                (self.made, self.used) = (self.made + 1, 0);
+                let exp = chrono::Utc::now().timestamp() + 15 * 60;
+                let claims = json!({ "exp": exp, "n": self.made }).to_string();
+                let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+                self.token = format!("h.{}.s", b64.encode(claims));
+                let tokens = json!({
+                    "access_token": self.token,
+                    "refresh_token": "refresh",
+                    "tenant_id": Uuid::nil(),
+                });
+                ("200 OK", tokens)
+            }
+
+            fn takes(&mut self, path: &str, head: &str) -> bool {
+                let token = self.token.to_lowercase();
+                if token.is_empty() || !head.contains(&format!("bearer {token}\r\n")) {
+                    return false;
+                }
+                if !matches!(path, "/sync/push" | "/sync/pull") || self.made > self.refused {
+                    return true;
+                }
+                self.used += 1;
+                if self.used == self.after + 1 {
+                    TEST_CLOCK_AHEAD.fetch_add(self.secs, Ordering::SeqCst);
+                }
+                self.used <= self.after
+            }
         }
 
         type Shared = Arc<Mutex<Relay>>;
@@ -11473,8 +11615,17 @@ mod tests {
                     let mut relay = shared.lock().unwrap();
                     relay.asked.push(path.clone());
                     let token = relay.token;
-                    let expired = path != "/auth/refresh"
-                        && !head.contains(&format!("authorization: bearer {token}\r\n"));
+                    if let (Some(renewals), "/auth/refresh") = (&mut relay.renewals, &*path) {
+                        let (status, body) = renewals.renew();
+                        drop(relay);
+                        write_reply(sock.get_mut(), status, &body.to_string());
+                        continue;
+                    }
+                    let taken = match &mut relay.renewals {
+                        Some(renewals) => renewals.takes(&path, &head),
+                        None => head.contains(&format!("authorization: bearer {token}\r\n")),
+                    };
+                    let expired = path != "/auth/refresh" && !taken;
                     if expired {
                         drop(relay);
                         write_reply(sock.get_mut(), "401 Unauthorized", "{}");
@@ -11515,8 +11666,37 @@ mod tests {
             _dir: tempfile::TempDir,
         }
 
+        /// Also when a test fails, so its drain can't upset the next one.
+        impl Drop for Device {
+            fn drop(&mut self) {
+                self.drain.stop();
+                let _ = clear_session();
+                reset_published_lane_state(None);
+            }
+        }
+
         fn start(url: String) -> Device {
+            start_with(url, 0)
+        }
+
+        /// With `long` transcripts that don't compress, so a push takes few of them at a time.
+        fn start_with(url: String, long: usize) -> Device {
             let (dir, path, svc) = cutover_fixture();
+            for i in 0..long {
+                let text: String = (0..12_000)
+                    .map(|_| Uuid::new_v4().simple().to_string())
+                    .collect();
+                svc.execute(
+                    "INSERT INTO segments \
+                     (id, session_id, source, text, audio_offset_seconds, chunk_duration_seconds) \
+                     VALUES (?1, 's1', 'Mic', ?2, 0, 1)",
+                    &[
+                        serde_json::json!(format!("long{i}")),
+                        serde_json::json!(text),
+                    ],
+                )
+                .unwrap();
+            }
             // In a folder it records into, named after its session, so it is this device's own.
             let folder = dir.path().canonicalize().unwrap();
             let wav = folder.join("22222222222222222222222222222222.0.wav");
@@ -11617,6 +11797,7 @@ mod tests {
                 asked: Vec::new(),
                 open_streams: 0,
                 token: "access",
+                renewals: None,
             }
         }
 
@@ -11768,6 +11949,205 @@ mod tests {
                 this.drain.stop();
                 clear_session().unwrap();
             }
+        }
+
+        /// Whether the drain still pushes or pulls. The stream has a lane of its own.
+        async fn drain_asks(relay: &Shared) -> bool {
+            let asked = asked_in_three_seconds(relay).await;
+            asked.iter().any(|p| p == "/sync/push" || p == "/sync/pull")
+        }
+
+        /// What a failed test leaves to the next one.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_test_device_stops_when_it_goes() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            let (url, relay) = serve(relay());
+            {
+                let _this = start(url);
+                cycle_until(&relay, "listening", |r| r.open_streams == 1).await;
+            }
+            assert!(load_session().unwrap().is_none());
+            assert_eq!(asked_in_three_seconds(&relay).await, NOTHING);
+        }
+
+        async fn until_signed_out(relay: &Shared) -> SyncStatusDto {
+            cycle_until(relay, "signed out", |_| {
+                load_session().unwrap().unwrap().refresh_token.is_none()
+            })
+            .await;
+            build_status_dto(&load_session().unwrap().unwrap()).await
+        }
+
+        async fn assert_still_syncing(relay: &Shared) {
+            relay.lock().unwrap().asked.clear();
+            cycle_until(relay, "synced again", |r| {
+                r.asked.iter().filter(|p| *p == "/sync/pull").count() > 3
+            })
+            .await;
+            let session = load_session().unwrap().unwrap();
+            assert!(session.refresh_token.is_some());
+            let status = build_status_dto(&session).await;
+            assert_eq!(
+                (status.phase.as_str(), status.last_error),
+                ("connected", None)
+            );
+        }
+
+        const TWENTY_MINUTES: u64 = 20 * 60;
+
+        /// A first sync on a slow link: the renewed token takes the push and has run out by the
+        /// pull. The next one works.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_renewed_token_that_runs_out_during_the_cycle_is_renewed_again() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            let (url, relay) = serve(Relay {
+                renewals: Some(Renewals {
+                    refused: 1,
+                    after: 1,
+                    secs: TWENTY_MINUTES,
+                    ..Default::default()
+                }),
+                ..relay()
+            });
+            let _this = start(url);
+            cycle_until(&relay, "renewed twice", |r| made(r) == 2).await;
+            assert_still_syncing(&relay).await;
+            assert_eq!(made(&relay.lock().unwrap()), 2);
+        }
+
+        /// A first upload of hours: every token takes a few batches and runs out before the rest.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_long_first_upload_outlasts_its_tokens() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            let (url, relay) = serve(Relay {
+                renewals: Some(Renewals {
+                    refused: 8,
+                    after: 2,
+                    secs: TWENTY_MINUTES,
+                    ..Default::default()
+                }),
+                ..relay()
+            });
+            let _this = start_with(url, 40);
+            cycle_until(&relay, "past the eighth token", |r| made(r) == 9).await;
+            assert!(
+                relay.lock().unwrap().changes.len() < 40,
+                "the ninth had work left"
+            );
+            cycle_until(&relay, "uploaded", |r| r.changes.len() >= 40).await;
+            assert_still_syncing(&relay).await;
+            assert_eq!(DRAIN_PROGRESS.get().pending_entries, 0);
+            assert_eq!(made(&relay.lock().unwrap()), 9);
+        }
+
+        /// Two cycles in a row that end on a token that ran out are no error to show.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn nothing_shows_while_it_renews_again() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            let (url, relay) = serve(Relay {
+                renewals: Some(Renewals {
+                    refused: 2,
+                    secs: TWENTY_MINUTES,
+                    ..Default::default()
+                }),
+                ..relay()
+            });
+            let _this = start(url);
+            // At its own pace, so what a cycle leaves shows for the 5 s until the next one. The
+            // status only looks once the drain has renewed, so it doesn't renew itself.
+            let started = Instant::now();
+            while made(&relay.lock().unwrap()) == 0 {
+                assert!(started.elapsed() < Duration::from_secs(30), "never started");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            while made(&relay.lock().unwrap()) < 3 {
+                assert!(started.elapsed() < Duration::from_secs(30), "never renewed");
+                let session = load_session().unwrap().unwrap();
+                let status = build_status_dto(&session).await;
+                assert_eq!(status.last_error, None);
+                assert!(matches!(status.phase.as_str(), "connected" | "syncing"));
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert_still_syncing(&relay).await;
+        }
+
+        fn made(relay: &Relay) -> usize {
+            relay.renewals.as_ref().unwrap().made
+        }
+
+        /// The computer sleeps between renewing and the next request, twice in a row.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn sleeping_in_mid_cycle_signs_nobody_out() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            let (url, relay) = serve(relay());
+            let _this = start(url);
+            cycle_until(&relay, "listening", |r| r.open_streams == 1).await;
+            relay.lock().unwrap().renewals = Some(Renewals {
+                refused: 2,
+                secs: 8 * 60 * 60,
+                ..Default::default()
+            });
+            cycle_until(&relay, "renewed", |r| made(r) == 3).await;
+            assert_still_syncing(&relay).await;
+            assert_eq!(made(&relay.lock().unwrap()), 3);
+        }
+
+        /// A relay that refuses every token ends the sign-in: at once while they are in date,
+        /// and after three when they always run out first.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_relay_that_refuses_every_token_ends_the_sign_in() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            for (secs, renewed) in [(0, 1), (TWENTY_MINUTES, 3)] {
+                let (url, relay) = serve(Relay {
+                    renewals: Some(Renewals {
+                        refused: usize::MAX,
+                        secs,
+                        ..Default::default()
+                    }),
+                    ..relay()
+                });
+                let _this = start(url);
+                let status = until_signed_out(&relay).await;
+                assert_eq!(status.phase, "auth_expired");
+                assert!(!drain_asks(&relay).await);
+                assert_eq!(made(&relay.lock().unwrap()), renewed, "{secs}");
+            }
+        }
+
+        /// Removed while its renewed token ran out: the next renewal is refused and says so.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_device_removed_while_its_token_ran_out_is_signed_out_and_told() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            let (url, relay) = serve(Relay {
+                renewals: Some(Renewals {
+                    refused: 1,
+                    secs: TWENTY_MINUTES,
+                    then_removed: true,
+                    ..Default::default()
+                }),
+                ..relay()
+            });
+            let _this = start(url);
+            assert!(until_signed_out(&relay).await.removed);
+            assert_eq!(renewals(&relay), 2);
+            assert!(!drain_asks(&relay).await);
+        }
+
+        /// A first sync of many hours outlasts any number of tokens, as long as each one moves
+        /// it on.
+        #[test]
+        fn only_tokens_that_did_nothing_count_against_the_sign_in() {
+            let mut row = RanOutInARow::default();
+            assert!((0..50).all(|_| row.renew_again(true)));
+            assert!(row.renew_again(false));
+            assert!(!row.renew_again(false));
         }
 
         #[tokio::test(flavor = "multi_thread")]
@@ -13479,7 +13859,7 @@ mod tests {
                 pre_init, post_init,
                 "pre-init temp fallback must NOT collide with the config-dir path (the mismatch)"
             );
-            assert_eq!(pre_init, std::env::temp_dir().join(SESSION_ENC_FILENAME));
+            assert_eq!(pre_init, fallback_dir().join(SESSION_ENC_FILENAME));
         }
 
         #[test]
@@ -13885,7 +14265,7 @@ mod tests {
             // The DEBUG seam retains the temp fallback (dev ergonomics + unit tests).
             assert_eq!(
                 resolve_session_enc_path_seam(None, true).unwrap(),
-                std::env::temp_dir().join(SESSION_ENC_FILENAME)
+                fallback_dir().join(SESSION_ENC_FILENAME)
             );
         }
 

@@ -22,6 +22,7 @@ export IPHONEOS_DEPLOYMENT_TARGET=26.0
 
 case "$FEATURES" in
   polish)
+    CARGO_FEATURES=polish
     PACKAGE="$REPO/apps/ios/Packages/YapPolish"
     XCFRAMEWORK="$PACKAGE/YapStackMobileFFI.xcframework"
     SWIFT_TARGET=YapPolish
@@ -29,6 +30,10 @@ case "$FEATURES" in
     ARCHIVE=$LIB
     ;;
   full)
+    # `sync` is `full` plus cr-sqlite, which also needs its own pinned toolchain's
+    # iOS targets: rustup toolchain install nightly-2023-10-05 --profile minimal
+    #   --target aarch64-apple-ios,aarch64-apple-ios-sim
+    CARGO_FEATURES=sync
     PACKAGE="$REPO/apps/ios/Packages/YapLibrary"
     XCFRAMEWORK="$PACKAGE/YapStackMobileFFIFull.xcframework"
     SWIFT_TARGET=YapMobileFFI
@@ -43,7 +48,7 @@ esac
 
 for target in "${TARGETS[@]}"; do
   cargo build --manifest-path "$REPO/Cargo.toml" -p yapstack-mobile-ffi --lib \
-    --release --features "$FEATURES" --target "$target"
+    --release --features "$CARGO_FEATURES" --target "$target"
 done
 
 WORK="$(mktemp -d)"

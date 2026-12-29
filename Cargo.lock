@@ -8843,6 +8843,7 @@ name = "yapstack-mobile-ffi"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "libc",
  "rusqlite",
  "tempfile",
  "thiserror 2.0.21",

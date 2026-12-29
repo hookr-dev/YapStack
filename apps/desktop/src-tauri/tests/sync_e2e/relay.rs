@@ -224,7 +224,8 @@ impl Relay {
         self.wait_until_up()
     }
 
-    /// Move the relay's clock, for example by `+20m`. `+0` is the real time.
+    /// Move the relay's clock ahead, for example by `+20m`. Only ahead: see
+    /// [`Relay::reset_clock`], which every scenario that uses this ends with.
     pub fn set_clock(&self, offset: &str) -> Result<(), String> {
         self.own.as_ref().ok_or("this relay's clock is not ours")?;
         let server = self.container("server")?;
@@ -236,6 +237,34 @@ impl Relay {
             &format!("echo {offset} > {CLOCK}"),
         ])
         .map(|_| ())
+    }
+
+    /// Back to the real time, with a restart: hyper keeps the `Date` it last sent until the clock
+    /// has passed it, so after a step back the relay would send the later time for as long as
+    /// the step was, and the next scenario's tokens would look run out.
+    pub fn reset_clock(&self) -> Result<(), String> {
+        self.set_clock("+0")?;
+        self.kill("server")?;
+        self.start("server")?;
+        let ahead = self.date()? - chrono::Utc::now().timestamp();
+        if ahead.abs() > 5 {
+            return Err(format!("the relay's Date is still {ahead} s off"));
+        }
+        Ok(())
+    }
+
+    /// The `Date` of an answer, in Unix seconds.
+    fn date(&self) -> Result<i64, String> {
+        let health = format!("{}/health", self.url);
+        let out = Command::new("/usr/bin/curl")
+            .args(["-q", "-fsS", "-m", "5", "-o", "/dev/null"])
+            .args(["-w", "%header{date}", &health])
+            .output()
+            .map_err(|e| e.to_string())?;
+        let date = String::from_utf8_lossy(&out.stdout);
+        chrono::DateTime::parse_from_rfc2822(&date)
+            .map(|d| d.timestamp())
+            .map_err(|e| format!("the relay's Date {date:?}: {e}"))
     }
 
     /// Remove everything and start again empty, at the same address.

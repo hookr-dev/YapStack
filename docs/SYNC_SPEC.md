@@ -171,11 +171,11 @@ app-layer passes reinstate what was stripped after each converged merge:
   `tags.name` NOCASE, `session_audio_parts(session_id, part_index)`), resolved to a
   deterministic winner from **proven-merged** columns; losers tombstone through the CRDT.
 
-**The iPhone's library** (`yapstack-mobile-ffi`, feature `sync`; the app doesn't build it
-yet). All its writes go through one `Writer`, which uses cr-sqlite only once the library is
-synced and takes the process write turn. Deleting a session deletes its rows in every child
-table in the same transaction, so they reach other devices without waiting for `cascade_gc`.
-A migration that fails stops the open, as in an unsynced phone library.
+**The iPhone's library** (`yapstack-mobile-ffi`, feature `sync`). All its writes go
+through one `Writer`, which uses cr-sqlite only once the library is synced and takes the
+process write turn. Deleting a session deletes its rows in every child table in the same
+transaction, so they reach other devices without waiting for `cascade_gc`. A migration
+that fails stops the open, as in an unsynced phone library.
 
 ### 4.2 Local sync bookkeeping (never synced)
 
@@ -523,6 +523,13 @@ the renewed token, or a Relay that doesn't answer, is an error. The poll and the
 same token when it runs out, so each first tries the saved one, which the other may have renewed,
 and renews only if that is refused too. A refused saved token never ends the sign-in by itself.
 
+In the drain, a refused renewed token ends the sign-in only if it was still in date. One that ran
+out during a long cycle or a sleep is renewed again. How long it lasts is its `exp` less the `Date`
+of the renewal's answer, both by the Relay's clock, and it is counted on a clock that runs on
+during sleep and that nobody sets, so a wrong device clock doesn't matter. Without an `exp` or a
+`Date` it counts as in date. The third token in a row that runs out before a push or pull got
+anywhere with it ends the sign-in too, so a Relay that refuses everything isn't asked for ever.
+
 Once its access token has run out, a removed device can't read the list. The relay then
 refuses its renewal with the code `device_removed` in the 401 of `POST /auth/refresh`. It
 checks the refresh token's signature first, so only someone holding a refresh token issued to
@@ -682,6 +689,35 @@ Steps 3 and 4 run under the `SyncRuntime` lock, and only if sync hasn't been sto
 account hasn't changed since the request (`start_unless_stopped`). Signing out and turning
 sync off take the same lock, stop the lanes, then write the session (`stop_sync`), so they win
 over an enable that is still preparing the library.
+
+**The iPhone's conversion** (`LibraryDatabase::convert_for_sync`; nothing calls it yet).
+The phone makes and converts the copy with the same code (`yapstack_sync::conversion`),
+but swaps the files its own way, since only this app opens them. It compares every
+converted row with the row it was copied from, by content: rebuilding a table renumbers
+its rows. If anything was saved after the copy was begun, it starts over, and gives up
+as "busy" after three tries, so a save never waits for the conversion. It then holds
+back writes and reads, closes the library, keeps an untouched copy of it as
+`yapstack.db.before-sync`, and renames the converted copy over the live file. That
+rename is the only step that changes the live path, so there is no journal: an app
+killed at any moment has its old library or the finished one, and the next open removes
+a leftover copy (in the folder `yapstack.db.converting`, which the app keeps out of
+backups). If the library can't be opened again right after the rename, the conversion
+has still finished, and the next read or save opens it. It can be stopped between steps,
+and first asks for free space of six times the library: the shorter the items, the more
+a library grows, up to 4.2 times with only dictations, and the untouched copy comes on
+top. If space runs out all the same, the error says so.
+
+**A phone's library on another phone** (`yapstack_sync::device`). A phone backup brings a
+synced library to a new phone with its site id and `client_id`, and two devices writing under
+one identity would hide each other's changes. The app therefore keeps an id that never leaves
+the phone, and the library remembers the last one it was opened with (`device_id` in
+`_yapstack_sync_meta`). Opened with a different id, it gets a new site id and `client_id`
+before its first write, its watermarks and outbox start over, and the whole library is offered
+to the relay (§6.4.1), which covers what the first phone had not sent. The account binding
+stays. The same id, or none because the app couldn't read it, changes nothing; a library with
+no id yet takes the first it is given; and a library isn't converted without one. If the app
+stops halfway, the next open starts the change again. The iPhone keeps the id in the app's own
+Keychain group, for this device only (`PhoneIdentity`). The desktop doesn't use this.
 
 There is no reverse path: once prepared, a database stays CRR-prepared. Turning sync
 off (`sync_disable`) stops the lanes and clears `sync_enabled`; it does not touch the

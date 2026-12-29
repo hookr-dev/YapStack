@@ -22,6 +22,7 @@ pub mod change;
 pub mod conversion;
 pub mod crsqlite;
 pub mod crypto;
+pub mod device;
 pub mod held;
 pub mod outbox;
 pub mod quarantine;

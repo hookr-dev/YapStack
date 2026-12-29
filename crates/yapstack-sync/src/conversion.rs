@@ -39,7 +39,7 @@ pub fn convert_library(conn: &Connection) -> Result<(), String> {
     // clock and quarantines every incoming change for them forever. Idempotent: a
     // long-lived DB that already carries the columns is skipped (schema.rs:329,332).
     schema::apply_out_of_band_alters(conn).map_err(|e| format!("apply_out_of_band_alters: {e}"))?;
-    // Trigger-arity self-heal (see the drain seam for the full rationale). The
+    // Trigger-arity self-heal (see `schema::heal_stale_crr_triggers`). The
     // staging copy was just CRRified at its current shape so nothing should be
     // stale here; run it anyway so the cutover can never HAND OFF a broken table.
     heal_crr_trigger_arity(conn);
@@ -157,7 +157,7 @@ const USER_TABLES: &str = "type='table' \
 
 /// Per-user-table row counts (F5) over [`USER_TABLES`]. This is the swap's data-preservation
 /// oracle — identical before and after the cutover — and is broader than
-/// [`synced_table_row_counts`] (which counts only the CRR tables) so a dropped/renamed local
+/// a count of the CRR tables alone, so a dropped/renamed local
 /// table is caught too. Sorted for a stable comparison. [`row_hashes`] covers what a count
 /// can't: an edit that only reached the old file.
 pub fn all_user_table_row_counts(db: &Path) -> rusqlite::Result<Vec<(String, i64)>> {
@@ -232,5 +232,28 @@ pub fn remove_sidecars(db: &Path) {
         let mut s = db.as_os_str().to_owned();
         s.push(ext);
         let _ = std::fs::remove_file(PathBuf::from(s));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::CrsqlDb;
+
+    /// A library can carry how far a sync got, as one restored from a backup does. Kept, it
+    /// would skip everything the relay already has.
+    #[test]
+    fn a_converted_library_starts_over_with_the_relay() {
+        let db = CrsqlDb::open_in_memory().unwrap();
+        let conn = db.conn();
+        state::ensure_meta_table(conn).unwrap();
+        state::set_pull_watermark(conn, 7).unwrap();
+        state::set_push_watermark(conn, 9).unwrap();
+        state::set_meta(conn, "pull_anchor", "somewhere").unwrap();
+
+        convert_library(conn).unwrap();
+        assert_eq!(state::pull_watermark(conn).unwrap(), 0);
+        assert_eq!(state::push_watermark(conn).unwrap(), 0);
+        assert_eq!(state::get_meta(conn, "pull_anchor").unwrap(), None);
     }
 }

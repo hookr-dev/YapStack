@@ -337,7 +337,7 @@ struct CaptureModelTests {
 
     @Test func aLibraryFromANewerVersionAsksForAnUpdate() throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        _ = try LibraryStore(databaseURL: databaseURL, recordings: RecordingStore(directory: recordingsDirectory))
+        _ = try LibraryStore(databaseURL: databaseURL, recordings: RecordingStore(directory: recordingsDirectory), phoneID: nil)
         var db: OpaquePointer?
         #expect(sqlite3_open(databaseURL.path, &db) == SQLITE_OK)
         let insert = """

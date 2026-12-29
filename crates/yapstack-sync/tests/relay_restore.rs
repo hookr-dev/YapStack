@@ -10,6 +10,7 @@ use yapstack_common::sync::{
     CompletenessResponse, PullResponse, PushRequest, PushResponse, SyncCapabilityLevels,
 };
 use yapstack_sync::crypto::ChangesetCipher;
+use yapstack_sync::device::open_on_device;
 use yapstack_sync::outbox::{self, DrainReport};
 use yapstack_sync::state;
 use yapstack_sync::transport::{MockRelay, SyncTransport};
@@ -152,6 +153,31 @@ impl Device {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap()
+    }
+
+    /// The library as it opens on the device called `name`.
+    fn on_device(mut self, name: Option<&str>) -> Self {
+        let path = self.dir.path().join("library.db");
+        self.db = CrsqlDb::open_in_memory().unwrap();
+        self.db = open_on_device(&path, name).unwrap();
+        self
+    }
+
+    /// A copy of the library's file, as a backup restored elsewhere, not opened as a device yet.
+    fn copy(&self, n: u128) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        self.db
+            .conn()
+            .execute("VACUUM INTO ?1", [path.to_str().unwrap()])
+            .unwrap();
+        let id = Uuid::from_u128(n);
+        let db = CrsqlDb::open(path).unwrap();
+        Self { dir, db, id }
+    }
+
+    fn site(&self) -> Vec<u8> {
+        self.db.site_id().unwrap()
     }
 
     fn restart(&mut self) {
@@ -763,4 +789,131 @@ async fn values_backfilled_after_a_download_are_sent() {
 
     let notes = settle(&relay, &[&a, &b]).await;
     assert_eq!(ids(&notes), ["a", "backfilled"]);
+}
+
+/// A backup of one phone opened on another, with changes the first had not sent: some never
+/// looked at, some waiting in its outbox. The first phone may be gone or still in use.
+#[tokio::test]
+async fn a_library_restored_on_a_new_phone_is_a_device_of_its_own() {
+    for old_phone_is_gone in [true, false] {
+        let relay = Relay::new();
+        let old = Device::new(1).on_device(Some("old phone"));
+        let mac = Device::new(2);
+        old.publish(&relay, "sent").await;
+        mac.publish(&relay, "mac").await;
+        old.sync(&relay).await;
+        let client = state::client_id(old.db.conn()).unwrap();
+        old.write("waiting", "waiting");
+        outbox::enqueue_local(
+            old.db.conn(),
+            &cipher(),
+            old.id,
+            SYNC_SCHEMA_VERSION as i32,
+            CRSQLITE_ENGINE_VERSION as i32,
+        )
+        .unwrap();
+        assert_eq!(outbox::pending(old.db.conn()).unwrap().entries, 1);
+        old.write("unseen", "unseen");
+
+        let new = old.copy(3).on_device(Some("new phone"));
+        assert_ne!(new.site(), old.site());
+        assert_ne!(state::client_id(new.db.conn()).unwrap(), client);
+        assert_eq!(outbox::pending(new.db.conn()).unwrap().entries, 0);
+        new.write("new", "new");
+        old.write("old", "old");
+
+        let notes = if old_phone_is_gone {
+            settle(&relay, &[&mac, &new]).await
+        } else {
+            settle(&relay, &[&mac, &new, &old]).await
+        };
+        let mut expected = vec!["mac", "new", "sent", "unseen", "waiting"];
+        if !old_phone_is_gone {
+            expected.insert(2, "old");
+        }
+        assert_eq!(ids(&notes), expected);
+        let site = new.site();
+        assert_eq!(new.on_device(Some("new phone")).site(), site);
+    }
+}
+
+#[tokio::test]
+async fn a_restored_library_opened_and_cut_short_is_finished_at_the_next_open() {
+    let relay = Relay::new();
+    let old = Device::new(1).on_device(Some("old phone"));
+    old.publish(&relay, "sent").await;
+    old.write("unsent", "unsent");
+
+    let new = old.copy(2);
+    // The app stopped right after the first step.
+    yapstack_sync::snapshot::resite_as_fresh_peer(new.db.conn()).unwrap();
+    let new = new.on_device(Some("new phone"));
+    assert_ne!(new.site(), old.site());
+    drop(old);
+    let notes = settle(&relay, &[&new]).await;
+    assert_eq!(ids(&notes), ["sent", "unsent"]);
+}
+
+/// The new phone's id is saved last. Saved any earlier, a stop would leave a library that passes
+/// for the new phone's own but still writes as the old one.
+#[tokio::test]
+async fn a_restored_library_stopped_at_any_step_does_not_keep_the_old_identity() {
+    let stop_at_meta = |key: &str| {
+        format!(
+            "BEFORE INSERT ON _yapstack_sync_meta WHEN NEW.key = '{key}' \
+             BEGIN SELECT RAISE(ABORT, 'stopped'); END"
+        )
+    };
+    for stop in [
+        "BEFORE UPDATE ON crsql_site_id BEGIN SELECT RAISE(ABORT, 'stopped'); END".to_owned(),
+        stop_at_meta("pull_watermark"),
+        stop_at_meta("device_id"),
+    ] {
+        let relay = Relay::new();
+        let old = Device::new(1).on_device(Some("old phone"));
+        old.publish(&relay, "sent").await;
+        old.write("unsent", "unsent");
+
+        let mut new = old.copy(2);
+        let trigger = format!("CREATE TRIGGER stop {stop}");
+        new.db.conn().execute_batch(&trigger).unwrap();
+        let path = new.dir.path().join("library.db");
+        new.db = CrsqlDb::open_in_memory().unwrap();
+        let Err(e) = open_on_device(&path, Some("new phone")) else {
+            panic!("not stopped: {stop}");
+        };
+        assert!(e.to_string().contains("stopped"), "{stop}: {e}");
+
+        new.restart();
+        new.db.conn().execute_batch("DROP TRIGGER stop").unwrap();
+        let new = new.on_device(Some("new phone"));
+        assert_ne!(new.site(), old.site(), "{stop}");
+        drop(old);
+        let notes = settle(&relay, &[&new]).await;
+        assert_eq!(ids(&notes), ["sent", "unsent"], "{stop}");
+    }
+}
+
+#[tokio::test]
+async fn a_restart_an_update_or_an_unreadable_id_is_still_the_same_device() {
+    let relay = Relay::new();
+    // Synced by a build that kept no id: the first id is this device's.
+    let mut phone = Device::new(1);
+    phone.publish(&relay, "sent").await;
+    phone.write("unsent", "unsent");
+    let known = |d: &Device| {
+        let conn = d.db.conn();
+        (
+            d.site(),
+            state::client_id(conn).unwrap(),
+            state::client_seq(conn).unwrap(),
+            state::pull_watermark(conn).unwrap(),
+            state::push_watermark(conn).unwrap(),
+        )
+    };
+    let before = known(&phone);
+    for id in [None, Some("phone"), Some("phone"), None, Some("phone")] {
+        phone = phone.on_device(id);
+        assert_eq!(known(&phone), before, "{id:?}");
+    }
 }
