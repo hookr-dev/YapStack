@@ -1241,6 +1241,7 @@ nobody has seen, because Rust takes a clear answer as told. When the Relay can't
 shows the status's `problem` and still says what this device knows. The notices of
 `sync_recovery_code_status` show under the status card until dismissed. The status is asked for
 when the page opens, when a switch settles, when the window gets focus and after the dialog closes.
+While the Relay couldn't be reached, it is asked for again each time sync gets through.
 
 Rust's text is shown as it is: it often ends with what to do. `describeSyncError`
 (`lib/syncErrors.ts`) replaces only text with a technical shape (Relay status, request,

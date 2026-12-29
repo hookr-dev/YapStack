@@ -217,6 +217,30 @@ describe("the recovery code's row", () => {
     );
   });
 
+  it("asks again after an outage only when sync gets through, not while the Relay stays down", async () => {
+    app.status.problem = { reason: "unreachable" };
+    show({ lastSuccess: "2026-12-28T10:00:00Z" });
+    await screen.findByText("Your Relay couldn't be reached.");
+    const poll = (overrides: Partial<SyncStatus>) =>
+      act(async () => useAppStore.setState({ syncStatus: syncStatus(overrides) }));
+    const asks = () => calls("sync_recovery_code_status").length;
+    const before = asks();
+    for (let i = 0; i < 5; i++) await poll({ lastSuccess: "2026-12-28T10:00:00Z", lastError: `${i}` });
+    expect(asks()).toBe(before);
+
+    // Sync got through, but this ask didn't. The next success is the next reason to ask.
+    await poll({ lastSuccess: "2026-12-28T10:01:00Z" });
+    await poll({ lastSuccess: "2026-12-28T10:01:00Z" });
+    expect(asks()).toBe(before + 1);
+
+    app.status.problem = null;
+    await poll({ lastSuccess: "2026-12-28T10:01:30Z" });
+    expect(await screen.findByText("Yours is from when you signed up.")).toBeInTheDocument();
+    expect(asks()).toBe(before + 2);
+    await poll({ lastSuccess: "2026-12-28T10:02:00Z" });
+    expect(asks()).toBe(before + 2);
+  });
+
   it("isn't there on a device that waits for approval", () => {
     show({
       roster: [

@@ -960,8 +960,8 @@ function AccountStep({
                 className="h-9 font-mono"
               />
               <p className="text-2xs text-muted-foreground">
-                The code you saved when you created the account. Your password
-                stays the same afterwards.
+                The newest recovery code you saved. Your password stays the same
+                afterwards.
               </p>
             </div>
           )}

@@ -117,6 +117,7 @@ export function SyncTab() {
   const recovery = useRecoveryCode(
     signedIn && approved ? `${syncStatus.serverUrl} ${syncStatus.email}` : null,
     phase === "auth_expired" || phase === "unreachable" ? phase : "ok",
+    syncStatus?.lastSuccess ?? null,
   );
 
   // A paired computer that hasn't answered the question yet (CRYPTO_SPEC §15.4 step 14).

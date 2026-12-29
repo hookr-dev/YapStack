@@ -90,9 +90,14 @@ export interface RecoveryCodeState extends Remembered {
 }
 
 /** Where the account's recovery code stands, asked when the page opens, when `connection`
- *  changes, when a switch settles, when the window comes back and after the dialog. `account` is
- *  null while this device can't replace the code. */
-export function useRecoveryCode(account: string | null, connection: string): RecoveryCodeState {
+ *  changes, when a switch settles, when the window comes back and after the dialog. While
+ *  the Relay couldn't be reached, also each time `lastSync` says that sync got through. `account`
+ *  is null while this device can't replace the code. */
+export function useRecoveryCode(
+  account: string | null,
+  connection: string,
+  lastSync: string | null,
+): RecoveryCodeState {
   const [status, setStatus] = useState<RecoveryCodeStatusDto | null>(null);
   const [rejection, setRejection] = useState<RecoveryCodeStop | null>(null);
   const memory = useSyncExternalStore(
@@ -101,11 +106,13 @@ export function useRecoveryCode(account: string | null, connection: string): Rec
   );
   const held = useRef(false);
   const asked = useRef(0);
+  const inFlight = useRef(0);
 
   const refresh = useCallback(async () => {
     if (!account || held.current) return;
     const ask = ++asked.current;
     const stale = () => ask !== asked.current;
+    inFlight.current++;
     try {
       const next = await syncCommands.recoveryCodeStatus();
       if (stale()) return;
@@ -117,6 +124,8 @@ export function useRecoveryCode(account: string | null, connection: string): Rec
       setRejection(null);
     } catch (e) {
       if (!stale()) setRejection(asStop(e));
+    } finally {
+      inFlight.current--;
     }
   }, [account]);
 
@@ -135,6 +144,16 @@ export function useRecoveryCode(account: string | null, connection: string): Rec
       asks.current++;
     };
   }, [refresh, connection, memory.sent]);
+
+  // A short outage can pass without `connection` ever changing.
+  const stop = rejection ?? status?.problem ?? null;
+  const unreachable = stop?.reason === "unreachable";
+  const seenSync = useRef(lastSync);
+  useEffect(() => {
+    if (lastSync === seenSync.current) return;
+    seenSync.current = lastSync;
+    if (unreachable && inFlight.current === 0) void refresh();
+  }, [lastSync, unreachable, refresh]);
 
   const hold = useCallback((open: boolean) => {
     held.current = open;
@@ -161,7 +180,7 @@ export function useRecoveryCode(account: string | null, connection: string): Rec
     ...memory,
     unsettled: memory.sent || status?.lastCode === "unconfirmed",
     status,
-    stop: rejection ?? status?.problem ?? null,
+    stop,
     refresh,
     // Only the dialog calls these, and it isn't there without an account.
     makeCode: (password) => makeCode(account!, password),
