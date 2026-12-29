@@ -1161,7 +1161,10 @@ asks for its last 4 characters from the person's own copy, and only then calls
 - A code whose screen went away before the switch gets a notice that it isn't active, and never a
   Try again: it may not have been saved. The status can't tell it from a sent one while an earlier
   code is unconfirmed, so the page remembers which code it sent.
-- An answer that comes after the dialog is gone shows as a notice.
+- An answer that comes after the dialog is gone shows as a notice. Trying again from the row can be
+  closed while it runs, because the page says how it ended.
+- The notice that a Relay went back waits until no switch is unconfirmed, because the code saved last
+  may still work.
 
 The app keeps the record of what was sent (CRYPTO_SPEC §16.7). The page keeps two things in memory,
 never the code: that the waiting code was sent from here (with the request under way), and an answer

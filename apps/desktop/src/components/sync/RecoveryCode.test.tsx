@@ -389,6 +389,17 @@ describe("what became of the code", () => {
     expect(screen.getByText("crypto error: AEAD")).toBeInTheDocument();
   });
 
+  it("keeps the technical text when the same code can be tried again", async () => {
+    app.outcomes = [
+      { outcome: "notActive", why: { reason: "failed", message: "database is locked" }, canRetry: true },
+    ];
+    show();
+    await switchCodes();
+    await dialog("The new code isn't active yet");
+    await click("Details");
+    expect(screen.getByText("database is locked")).toBeInTheDocument();
+  });
+
   it("tries the same code again when it wasn't sent", async () => {
     app.outcomes = [{ outcome: "notActive", why: { reason: "unreachable" }, canRetry: true }];
     show();
@@ -536,10 +547,11 @@ describe("leaving while the switch is under way", () => {
   });
 
   it.each<[string, RecoveryCodeOutcome, boolean, string, RegExp]>([
-    ["active", { outcome: "active" }, false, "Your new recovery code is active", /Your old one no longer works/],
-    ["replaced", { outcome: "replaced", device: "Office PC", thisDevice: false }, false, "The last recovery code you made here isn't active", /switched to a different code first/],
-    ["not active", { outcome: "notActive", why: { reason: "notApproved" }, canRetry: false }, false, "The last recovery code you made here isn't active", /keep the one you had before/],
-    ["not sent", { outcome: "notActive", why: { reason: "unreachable" }, canRetry: true }, true, "The last recovery code you made here isn't active", /keep the one you had before/],
+    ["active", { outcome: "active" }, false, "Your new recovery code is active", /Older codes no longer work/],
+    ["replaced", { outcome: "replaced", device: "Office PC", thisDevice: false }, false, "The last recovery code you made here isn't active", /switched to a different code\s+first\. Keep that one and throw the last one away\.$/],
+    ["replaced from here", { outcome: "replaced", device: "Mac", thisDevice: true }, false, "The last recovery code you made here isn't active", /Keep that one and throw the last one away\.$/],
+    ["not active", { outcome: "notActive", why: { reason: "notApproved" }, canRetry: false }, false, "The last recovery code you made here isn't active", /keep what you had before/],
+    ["not sent", { outcome: "notActive", why: { reason: "unreachable" }, canRetry: true }, true, "The last recovery code you made here isn't active", /keep what you had before/],
   ])("the page corrects itself once the answer is in: %s", async (_name, outcome, waiting, title, body) => {
     const answer = slowSwitch();
     await leaveAndReturn();
@@ -580,6 +592,33 @@ describe("leaving while the switch is under way", () => {
     await dialog("Your new code is active");
     await click("Done");
     expect(screen.queryByText("Your new recovery code is active")).toBeNull();
+  });
+});
+
+describe("closing while the codes are checked", () => {
+  it.each<[string, RecoveryCodeOutcome, RegExp]>([
+    ["active", { outcome: "active" }, /^Your new recovery code is active$/],
+    ["no answer", UNCONFIRMED, /^Keep the codes you saved\./],
+  ])("closes at once, and the page reports the result: %s", async (_name, outcome, text) => {
+    app.outcomes = [UNCONFIRMED];
+    show();
+    await switchCodes();
+    await click("Later");
+    const others = invokeMock.getMockImplementation()!;
+    let answer!: (o: RecoveryCodeOutcome) => void;
+    invokeMock.mockImplementation((cmd, args) =>
+      cmd === "sync_activate_recovery_code"
+        ? new Promise((resolve) => (answer = resolve))
+        : others(cmd, args),
+    );
+    await click("Try again to switch recovery codes");
+    await dialog("Checking your codes");
+    await click("Close");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByText(/^Keep the codes you saved\./)).toBeInTheDocument();
+    if (outcome.outcome === "active") app.status = {};
+    await act(async () => answer(outcome));
+    expect(await screen.findByText(text)).toBeInTheDocument();
   });
 });
 
@@ -630,9 +669,9 @@ describe("notices", () => {
     [{ kind: "changedElsewhere", device: "Office PC", version: 3 }, "Your recovery code was replaced on Office PC", /remove that device/],
     [{ kind: "changedElsewhere", device: null, version: 3 }, "Your recovery code was replaced on another device", /change your password/],
     [{ kind: "wentBack", version: 3 }, "Your Relay went back to an older recovery code", /The code you saved last no longer works, so replace it here/],
-    [{ kind: "lastCodeActive", version: 3 }, "Your new recovery code is active", /Your old one no longer works/],
-    [{ kind: "earlierCodeActive", version: 3 }, "An earlier recovery code you made here is active", /Keep that one and throw the others away, including the last one you made/],
-    [{ kind: "lastCodeNotActive", version: 3 }, "The last recovery code you made here isn't active", /keep the one you had before/],
+    [{ kind: "lastCodeActive", version: 3 }, "Your new recovery code is active", /Older codes no longer work/],
+    [{ kind: "earlierCodeActive", version: 3 }, "An earlier recovery code you made here is active", /^Can't tell which it is\? Replace it here\. Otherwise keep that one and throw the others away/],
+    [{ kind: "lastCodeNotActive", version: 3 }, "The last recovery code you made here isn't active", /keep what you had before/],
   ])("%o stays until dismissed", async (notice, title, body) => {
     app.status.notice = notice;
     show();
@@ -655,14 +694,24 @@ describe("notices", () => {
     expect(screen.queryByRole("button", { name: "Dismiss recovery code notice" })).toBeNull();
   });
 
-  it.each<RecoveryCodeNotice>([
-    { kind: "changedElsewhere", device: "Office PC", version: 2 },
-    { kind: "wentBack", version: 2 },
-  ])("%o shows while the last code is unconfirmed", async (notice) => {
-    app.status = { lastCode: "unconfirmed", notice };
+  it("a change on another device shows while the last code is unconfirmed", async () => {
+    app.status = {
+      lastCode: "unconfirmed",
+      notice: { kind: "changedElsewhere", device: "Office PC", version: 2 },
+    };
     show();
     await screen.findByText(/^Keep the codes you saved\./);
     expect(screen.getByRole("button", { name: "Dismiss recovery code notice" })).toBeEnabled();
+  });
+
+  it("a Relay that went back shows only once no switch is unconfirmed", async () => {
+    app.status = { lastCode: "unconfirmed", notice: { kind: "wentBack", version: 2 } };
+    show();
+    await screen.findByText(/^Keep the codes you saved\./);
+    expect(screen.queryByText(/went back to an older/)).toBeNull();
+    app.status.lastCode = null;
+    act(() => void window.dispatchEvent(new Event("focus")));
+    expect(await screen.findByText(/went back to an older/)).toBeInTheDocument();
   });
 
   it("says a code isn't active when its screen went away before the switch", async () => {

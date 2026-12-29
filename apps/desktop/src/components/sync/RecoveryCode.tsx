@@ -30,8 +30,10 @@ import { CodeBlock } from "./wizard-parts";
 /// (CRYPTO_SPEC §16.7).
 export function RecoveryCodeNoticeCard({ recovery }: { recovery: RecoveryCodeState }) {
   const dismiss = useAttempt(recovery.dismiss);
-  const { status, untold } = recovery;
+  const { status, untold, unsettled } = recovery;
   const notice = status?.notice;
+  // The code saved last may be the one that was just sent, and that one can still work.
+  if (notice?.kind === "wentBack" && unsettled) return null;
   let text: ReturnType<typeof noticeText> | null = null;
   if (notice) text = noticeText(notice);
   else if (untold) text = untoldText(untold);
@@ -76,25 +78,28 @@ export function RecoveryCodeNoticeCard({ recovery }: { recovery: RecoveryCodeSta
 function untoldText(result: NonNullable<RecoveryCodeState["untold"]>) {
   if (result.outcome === "active") return noticeText({ kind: "lastCodeActive", version: 0 });
   return result.outcome === "replaced"
-    ? { ...NOT_ACTIVE, body: replacedText(result) }
+    ? { ...NOT_ACTIVE, body: replacedText(result, "the last one") }
     : NOT_ACTIVE;
 }
 
-function replacedText(result: Extract<RecoveryCodeOutcome, { outcome: "replaced" }>): ReactNode {
+function replacedText(
+  result: Extract<RecoveryCodeOutcome, { outcome: "replaced" }>,
+  code: "this one" | "the last one",
+): ReactNode {
   if (result.thisDevice) {
-    return "A code you made earlier on this device is already active. Keep that one and throw this one away.";
+    return `A code you made earlier on this device is already active. Keep that one and throw ${code} away.`;
   }
   return (
     <>
       {result.device ? <bdi>{result.device}</bdi> : "Another device"} switched to a different code
-      first. Keep that one and throw this one away.
+      first. Keep that one and throw {code} away.
     </>
   );
 }
 
 const NOT_ACTIVE = {
   title: "The last recovery code you made here isn't active",
-  body: "Throw it away and keep the one you had before.",
+  body: "Throw it away and keep what you had before.",
 };
 
 function noticeText(notice: RecoveryCodeNotice): { title: ReactNode; body: ReactNode } {
@@ -121,12 +126,12 @@ function noticeText(notice: RecoveryCodeNotice): { title: ReactNode; body: React
     case "lastCodeActive":
       return {
         title: "Your new recovery code is active",
-        body: "It's the last one you made on this device. Your old one no longer works.",
+        body: "It's the last one you made on this device. Older codes no longer work.",
       };
     case "earlierCodeActive":
       return {
         title: "An earlier recovery code you made here is active",
-        body: "Keep that one and throw the others away, including the last one you made. Can't tell which it is? Replace it here.",
+        body: "Can't tell which it is? Replace it here. Otherwise keep that one and throw the others away, including the last one you made.",
       };
     case "lastCodeNotActive":
       return NOT_ACTIVE;
@@ -354,6 +359,8 @@ function ReplaceDialog({
     step.at === "switch" ||
     (step.at === "result" && step.result.outcome === "notActive" && step.result.canRetry);
   const requestClose = () => {
+    // The page says how it ended.
+    if (step.at === "settling") return onClose();
     if (busy) {
       if (step.at === "check") {
         closeAfter.current = true;
@@ -420,7 +427,7 @@ function ReplaceDialog({
           <>
             {heading(
               "Replace recovery code",
-              "You don't need the old one. First, check that it's you.",
+              "You can do this without the old one. First, check that it's you.",
             )}
             <OwnerCheck
               inputId="recovery-code-password"
@@ -546,7 +553,7 @@ function ReplaceDialog({
           <>
             {heading(
               "The new code won't work",
-              replacedText(result),
+              replacedText(result, "this one"),
             )}
             <DialogFooter>
               {makeAnother}
@@ -561,6 +568,7 @@ function ReplaceDialog({
           return (
             <>
               {heading("The new code isn't active yet", `${why.reason} Keep all your codes until you've switched.`)}
+              {details}
               {busy ? <SlowWait /> : sameAgain}
               <DialogFooter>
                 <Button
