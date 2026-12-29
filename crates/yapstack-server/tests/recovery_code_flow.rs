@@ -19,6 +19,7 @@ use base64::Engine;
 use ed25519_dalek::SigningKey;
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 use tower::ServiceExt;
@@ -342,9 +343,13 @@ async fn a_new_code_replaces_the_old_one_and_recovers_the_account() {
     let a = sign_up(&r).await;
     let (_, offered) = r.send("GET", "/sync/info", None, Value::Null).await;
     assert_eq!(offered["recovery_code"], 1);
+    let first = r.info(&a.first).await;
+    let hash = first["wrap_hash"].clone();
     assert_eq!(
-        r.info(&a.first).await,
-        json!({ "version": 0, "saved": true, "changed_at": null, "changed_by": null })
+        first,
+        json!({
+            "version": 0, "wrap_hash": hash, "saved": true, "changed_at": null, "changed_by": null
+        })
     );
 
     let body = request(&a, &a.first, &NEW_CODE, 1);
@@ -353,6 +358,11 @@ async fn a_new_code_replaces_the_old_one_and_recovers_the_account() {
     let (status, v) = r.replace(&a.first, &body).await;
     assert_eq!(status, StatusCode::OK, "{v}");
     assert_eq!(v["version"], 1);
+    let sent = B64
+        .decode(body["wrapped_vault_key_recovery"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(v["wrap_hash"], B64.encode(Sha256::digest(sent)));
+    assert_ne!(v["wrap_hash"], hash, "it names the code");
     assert_eq!(v["changed_by"], json!(a.first.id));
     assert!(v["changed_at"].is_string());
     assert_eq!(r.info(&a.first).await, v);

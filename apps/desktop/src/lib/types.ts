@@ -1685,8 +1685,8 @@ export type LastRecoveryCode =
  */
 "neverSent" |
 /**
- * It was sent, and no answer settled it. Keep it and the one before it. While `waiting`,
- * trying again settles it. Otherwise making another code does.
+ * It, or one shown here before it, was sent, and no answer settled it. Keep them and the one
+ * before them. While `waiting`, trying again settles it. Otherwise making another code does.
  */
 "unconfirmed"
 /**
@@ -2033,6 +2033,11 @@ export type RecoveryCodeNotice =
  * The last code shown here is the active one, though its confirmation never arrived.
  */
 { kind: "lastCodeActive"; version: number } |
+/**
+ * The last code shown here is not active. One shown here before it is: it was sent, and its
+ * confirmation never arrived. Codes from before that one no longer work.
+ */
+{ kind: "earlierCodeActive"; version: number } |
 /**
  * The last code shown here is not active, and won't be.
  */

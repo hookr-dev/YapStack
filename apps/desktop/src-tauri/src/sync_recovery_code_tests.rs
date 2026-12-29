@@ -23,8 +23,8 @@ pub(super) enum Put {
     /// Lost before the relay handled it.
     NotHandled,
     Refused(u16, &'static str),
-    /// Not handled, and answered as if the code of this version and device counts.
-    Claims(u64, u128),
+    /// Not handled, and answered as if a code of this version counts: this one, or another.
+    Claims(u64, bool),
 }
 
 pub(super) struct Codes {
@@ -57,6 +57,11 @@ fn wrapped_password(password: &str, key: &[u8; 32]) -> (String, Vec<u8>) {
         B64.encode(auth_key),
         wrap_vault_key(&master, key, WRAP_VAULT_PW_DOMAIN).unwrap(),
     )
+}
+
+fn wrap_hash(wrap: &[u8]) -> String {
+    use sha2::Digest as _;
+    B64.encode(sha2::Sha256::digest(wrap))
 }
 
 const OLD_CODE: [u8; 20] = [0x5a; 20];
@@ -97,6 +102,7 @@ impl Codes {
         self.version += 1;
         self.by = Some(Uuid::from_u128(id));
         self.auth = vec![0; 32];
+        self.wrap = Uuid::new_v4().as_bytes().to_vec();
     }
 
     fn put(&mut self, body: &[u8]) -> Option<Reply> {
@@ -131,7 +137,8 @@ impl Codes {
 
     fn info(&self) -> serde_json::Value {
         serde_json::json!({
-            "version": self.version, "saved": true, "changed_by": self.by,
+            "version": self.version, "wrap_hash": wrap_hash(&self.wrap), "saved": true,
+            "changed_by": self.by,
             "changed_at": self.by.map(|_| "2026-12-01T00:00:00+00:00"),
         })
     }
@@ -169,7 +176,7 @@ impl Codes {
             return None;
         }
         if self.old {
-            return Some(json(404, serde_json::json!({})));
+            return Some(Some((404, Vec::new())));
         }
         if request.starts_with("PUT") {
             self.sent.push(body.to_vec());
@@ -185,13 +192,17 @@ impl Codes {
                     None
                 }
                 Put::NotHandled => None,
-                Put::Claims(version, device) => json(
-                    200,
-                    serde_json::json!({
-                        "version": version, "saved": true, "changed_at": null,
-                        "changed_by": Uuid::from_u128(device),
-                    }),
-                ),
+                Put::Claims(version, this) => {
+                    let v: serde_json::Value = serde_json::from_slice(body).unwrap();
+                    let wrap = v["wrapped_vault_key_recovery"].as_str().unwrap();
+                    let mut answer = self.info();
+                    answer["version"] = version.into();
+                    answer["changed_by"] = Uuid::from_u128(1).to_string().into();
+                    if this {
+                        answer["wrap_hash"] = wrap_hash(&B64.decode(wrap).unwrap()).into();
+                    }
+                    json(200, answer)
+                }
                 Put::Refused(status, code) => json(status, serde_json::json!({ "code": code })),
             });
         }
@@ -588,19 +599,74 @@ async fn after_a_restart_it_says_what_is_proven_about_the_shown_code() {
     dismiss_notice(1).unwrap();
     assert_eq!((last_code().await, notice().await), (None, None));
 
-    // Accepted without an answer, and then another device was first with the next one.
+    // Accepted without an answer, and then another device replaced it.
     new_code().await;
     codes(&relay, |c| c.puts = vec![Put::ReplyLost; 3]);
     assert_eq!(activate().await, unknown(Stop::Unreachable));
-    codes(&relay, |c| c.replaced_by(1));
+    codes(&relay, |c| c.replaced_by(2));
     restart();
-    assert_eq!(notice().await, not_active(3));
+    assert!(matches!(
+        notice().await,
+        Some(RecoveryCodeNotice::ChangedElsewhere { version: 3, .. })
+    ));
+    dismiss_notice(3).unwrap();
+    assert_eq!((last_code().await, notice().await), (None, None));
 }
 
-/// Two codes were sent under one version. The relay names the version, not the code, so after
-/// a restart nothing says which one counts.
+/// The first code was accepted without an answer. The second was made and never sent.
 #[tokio::test]
-async fn with_two_codes_sent_under_one_version_it_names_neither() {
+async fn an_unconfirmed_code_is_not_forgotten_when_another_is_made() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let earlier = Some(RecoveryCodeNotice::EarlierCodeActive { version: 1 });
+    let relay = device();
+    let first = new_code().await;
+    codes(&relay, |c| c.puts = vec![Put::ReplyLost; 3]);
+    assert_eq!(activate().await, unknown(Stop::Unreachable));
+    new_code().await;
+    restart();
+    codes(&relay, |c| assert_eq!(c.recovers(&first), Some(KEY)));
+    assert_eq!(activate().await, unknown(Stop::NoCode));
+    codes(&relay, |c| c.refuse_reads = Some((503, "unavailable")));
+    assert_eq!(last_code().await, Some(LastRecoveryCode::Unconfirmed));
+    codes(&relay, |c| c.refuse_reads = None);
+    assert_eq!(
+        (last_code().await, notice().await),
+        (Some(LastRecoveryCode::NeverSent), earlier)
+    );
+    dismiss_notice(1).unwrap();
+    assert_eq!((last_code().await, notice().await), (None, None));
+
+    // The second is cancelled instead: the first is the last one again.
+    let relay = device();
+    new_code().await;
+    codes(&relay, |c| c.puts = vec![Put::ReplyLost; 3]);
+    activate().await;
+    new_code().await;
+    cancel();
+    assert_eq!(
+        (last_code().await, notice().await),
+        (
+            None,
+            Some(RecoveryCodeNotice::LastCodeActive { version: 1 })
+        )
+    );
+
+    // The first hasn't arrived yet: nothing is said about either.
+    let relay = device();
+    new_code().await;
+    codes(&relay, |c| c.puts = vec![Put::NotHandled; 3]);
+    activate().await;
+    new_code().await;
+    restart();
+    assert_eq!(
+        (last_code().await, notice().await),
+        (Some(LastRecoveryCode::Unconfirmed), None)
+    );
+}
+
+/// Two codes were sent under one version. The relay's answer names the one that counts.
+#[tokio::test]
+async fn of_two_codes_sent_under_one_version_it_names_the_right_one() {
     let _slot = tests::SESSION_SLOT.lock().await;
     let relay = device();
     for _ in 0..2 {
@@ -615,7 +681,10 @@ async fn with_two_codes_sent_under_one_version_it_names_neither() {
     });
     assert_eq!(
         (last_code().await, notice().await),
-        (Some(LastRecoveryCode::Unconfirmed), None)
+        (
+            None,
+            Some(RecoveryCodeNotice::EarlierCodeActive { version: 1 })
+        )
     );
     // The next one settles it.
     let code = new_code().await;
@@ -665,17 +734,18 @@ async fn signing_out_does_not_settle_a_sent_code() {
     assert_eq!(last_code().await, Some(LastRecoveryCode::Unconfirmed));
 }
 
-/// A 200 counts only as the relay's answer for this version and this device.
+/// A 200 counts only as the relay's answer about this code.
 #[tokio::test]
 async fn a_success_that_is_not_about_this_code_proves_nothing() {
     let _slot = tests::SESSION_SLOT.lock().await;
     for answer in [
-        Put::Claims(0, 1),
-        Put::Claims(2, 1),
-        Put::Claims(1, 2),
+        Put::Claims(0, true),
+        Put::Claims(2, true),
+        Put::Claims(1, false),
         Put::Refused(200, ""),
-        // An error page from something in between.
+        // Error pages from something in between.
         Put::Refused(502, "bad_gateway"),
+        Put::Refused(404, "page"),
     ] {
         let relay = device();
         let code = new_code().await;
@@ -695,23 +765,68 @@ async fn a_success_that_is_not_about_this_code_proves_nothing() {
 async fn a_relay_that_went_back_is_said_until_dismissed() {
     let _slot = tests::SESSION_SLOT.lock().await;
     let relay = device();
-    for _ in 0..2 {
-        new_code().await;
-        assert_eq!(activate().await, RecoveryCodeOutcome::Active);
-    }
+    new_code().await;
+    assert_eq!(activate().await, RecoveryCodeOutcome::Active);
+    let backup = codes(&relay, |c| (c.wrap.clone(), c.auth.clone()));
+    new_code().await;
+    assert_eq!(activate().await, RecoveryCodeOutcome::Active);
     assert_eq!(notice().await, None);
-    codes(&relay, |c| c.version = 1);
+    let restore = |c: &mut Codes| {
+        (c.version, c.by) = (1, Some(Uuid::from_u128(1)));
+        (c.wrap, c.auth) = backup.clone();
+    };
+    codes(&relay, restore);
     assert_eq!(
         notice().await,
         Some(RecoveryCodeNotice::WentBack { version: 1 })
     );
     dismiss_notice(1).unwrap();
     assert_eq!(notice().await, None);
+    // Restored, and another device reached the version this one knows, before anyone looked.
+    new_code().await;
+    assert_eq!(activate().await, RecoveryCodeOutcome::Active);
+    codes(&relay, restore);
     codes(&relay, |c| c.replaced_by(2));
     assert!(matches!(
         notice().await,
         Some(RecoveryCodeNotice::ChangedElsewhere { version: 2, .. })
     ));
+
+    // The same with a code whose answer was lost: the version is its own, the code isn't.
+    let relay = device();
+    new_code().await;
+    codes(&relay, |c| c.puts = vec![Put::ReplyLost; 3]);
+    assert_eq!(activate().await, unknown(Stop::Unreachable));
+    codes(&relay, |c| {
+        c.version = 0;
+        c.replaced_by(2);
+    });
+    assert!(matches!(
+        notice().await,
+        Some(RecoveryCodeNotice::ChangedElsewhere { version: 1, .. })
+    ));
+    assert_eq!(last_code().await, None);
+}
+
+/// The page asks while a code is being made active, and the older answer comes in last.
+#[tokio::test]
+async fn an_answer_from_before_the_change_is_no_notice() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let relay = device();
+    new_code().await;
+    assert_eq!(activate().await, RecoveryCodeOutcome::Active);
+    new_code().await;
+    relay.lock().unwrap().hold = Some(("GET /auth/recovery-code", Duration::from_millis(500)));
+    let switched = async {
+        while !relay.lock().unwrap().held {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        activate().await
+    };
+    let (asked, outcome) = tokio::join!(status(), switched);
+    assert_eq!(outcome, RecoveryCodeOutcome::Active);
+    assert_eq!(asked.unwrap().notice, None);
+    assert_eq!(notice().await, None);
 }
 
 /// A device that is new to the account doesn't announce a change from before it joined, and

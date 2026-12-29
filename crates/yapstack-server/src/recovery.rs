@@ -82,17 +82,19 @@ async fn read_info(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     user_id: Uuid,
 ) -> Result<RecoveryCodeInfo, AppError> {
-    let (version, saved, changed_at, changed_by): (i64, bool, Option<DateTime<Utc>>, Option<Uuid>) =
-        sqlx::query_as(
-            "SELECT recovery_version, recovery_saved, recovery_changed_at, recovery_changed_by \
+    type Row = (i64, Vec<u8>, bool, Option<DateTime<Utc>>, Option<Uuid>);
+    let (version, wrap_hash, saved, changed_at, changed_by): Row = sqlx::query_as(
+        "SELECT recovery_version, sha256(wrapped_vault_key_recovery), recovery_saved, \
+                recovery_changed_at, recovery_changed_by \
          FROM users WHERE id = $1",
-        )
-        .bind(user_id)
-        .fetch_one(&mut **tx)
-        .await?;
+    )
+    .bind(user_id)
+    .fetch_one(&mut **tx)
+    .await?;
     Ok(RecoveryCodeInfo {
         version: u64::try_from(version)
             .map_err(|_| AppError::Internal("negative recovery_version".into()))?,
+        wrap_hash: B64.encode(wrap_hash),
         saved,
         changed_at: changed_at.map(|t| t.to_rfc3339()),
         changed_by,
