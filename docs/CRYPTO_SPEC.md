@@ -577,7 +577,7 @@ Flow:
 > keys, not merely re-wrapping. v1 specifies the key-rotation mechanism; the
 > content-re-encrypt sweep is a documented follow-on and the rotation UI ships later.
 
-> **A13 — rotation as it can be built (amendment, owner-ratified 2026-12-28; not built, §16).** It
+> **A13 — rotation as it can be built (amendment, owner-ratified 2026-12-28; partly built, §16).** It
 > changes the flow above:
 >
 > - **Step 2:** the wraps bind tenant and epoch (§16.2, amending §4.2 and §4.3; epoch 0 keeps the
@@ -982,7 +982,7 @@ subsequent device joins via the ceremony below.
 > rosters; this amendment removes a server-side refusal that protected nothing the code
 > holder did not already have, and adds no new capability to a password-only attacker.
 >
-> **A13 (amendment, owner-ratified 2026-12-28; not built, §16):** recovery keeps requiring the
+> **A13 (amendment, owner-ratified 2026-12-28; partly built, §16):** recovery keeps requiring the
 > stored epoch and doesn't rotate by itself. After it, the app offers to remove devices the user no
 > longer has, and that rotates.
 
@@ -2144,7 +2144,7 @@ but the relay has no rule that allows it. That needs its own amendment, and PD8 
 before phones can be paired. Until then the Sync page SHOULD ask from time to time whether the user still
 has the recovery code.
 
-> **A13 and A14 (amendments, owner-ratified 2026-12-28, §16; A13 is not built).** They change
+> **A13 and A14 (amendments, owner-ratified 2026-12-28, §16; A13 is partly built).** They change
 > this section as follows:
 >
 > - **Removing a device** then rotates the vault key (§16.8). The second limit above ends: the
@@ -2365,7 +2365,8 @@ Phones follow only after key rotation and a replaceable recovery code (PD8, §16
 > relay routes `POST /auth/password/check` and `GET` and `PUT /auth/recovery-code`, migration 0020,
 > and the desktop commands of §16.7, for epoch 0 and v1 wraps. The screen is SYNC_SPEC §10.1. Of
 > A13, only step 1 of the build order is built: the key check of §16.2 without the keyring, `next_epoch`
-> (§16.9), and the fixed epoch of `PUT /devices/roster` (§16.6). No key changes yet.
+> (§16.9), and the fixed epoch of `PUT /devices/roster` (§16.6). The shared crypto of step 4 is
+> built too, but nothing uses it. No key changes yet.
 > `wrap_hash` (§16.6), and in §16.7 "What the app may say" and what counts as a change, were
 > owner-ratified 2026-12-29.
 > A13 (rotation) amends §4.2 to §4.4, §7.4 and §7.5. A14 (recovery code) amends §6.3 and §15.10.
@@ -2515,11 +2516,21 @@ everything and breaks X25519 later still lacks `K_from`, unless they also have t
 - Both sides use the X25519 step that refuses an all-zero result (`pairing/dh.rs`, §15.5).
 - Every signature by a device key is checked with strict verification, as A10 and §15.8 do today.
 
-> **For the reviewer: one key for signing and key agreement.** Noise revision 34 §14 says a
-> static key should not be used outside Noise. This departs from it: the same key signs sign-in,
-> pairing, rotation and recovery-code proofs. The case for it is Thormarker (§16.12): joint security
-> in the random oracle model for Ed25519 and an X25519-based KEM with a KDF similar to HKDF-Extract.
-> Please check that it carries over to `Npsk0` and to the messages these keys sign.
+> **One key for signing and key agreement: argued, not yet checked against the paper.** Noise
+> revision 34 §14 says a static key should not be used outside Noise. This departs from it: the same
+> key signs sign-in, pairing, rotation and recovery-code proofs. The case for it is Thormarker
+> (§16.12), by its abstract: joint security in the random oracle model for Ed25519 and an X25519-based
+> KEM with a KDF similar to HKDF-Extract. Neither the author of this section nor its reviewer has
+> read the paper. That it covers this construction, and that its result carries over to `Npsk0`, is
+> argued only. Someone MUST check both against the paper before any device changes a key (step 7 of
+> §16.12). The argument needs these conditions:
+>
+> - The device key MUST NOT get a second Diffie-Hellman use: no raw output, no other Noise pattern,
+>   and no KDF that leaves out the transcript.
+> - Signing MUST stay standard, deterministic Ed25519 (RFC 8032).
+>
+> A limit: against the removed device the `psk` adds nothing, because that device can compute it.
+> There the result rests on the Diffie-Hellman exchange alone.
 
 ### 16.5 What a receiver checks
 
@@ -2878,15 +2889,87 @@ place of the trust-model test of §15.13.
    `recovery_code`. Migration 0020.
 3. Desktop: the check before a password change, make a new recovery code, and the notice on other
    devices.
-4. Shared crypto: wraps v2, envelope, keyring, proofs, conversion, vectors.
+4. Shared crypto: wraps v2, envelope, keyring, proofs, conversion, vectors (§16.13). (Built.
+   Nothing uses it yet.)
 5. Relay: rotation, `GET /account/keys`, epoch and level checks, `wrapped_keyring` at sign-in,
    phones, `key_rotation`. Migration 0021.
 6. Engine and desktop: everything in level 2, claimed in the last commit. **Released before step
-   7.**
-7. Desktop: Remove rotates, and Change the key.
+   7.** Needs a test from a real saved anchor to the refusal of a list that brings back a removed
+   device (§16.5), with the removed devices of every anchor for the address and email, forgotten
+   ones included.
+7. Desktop: Remove rotates, and Change the key. **First, someone checks §16.4 against Thormarker's
+   paper**: that it covers this construction, and that its result carries over to `Npsk0`.
 
 The iPhone app joins after step 7, at level 2 from its first version.
 
 **References.** T. Perrin, *The Noise Protocol Framework*, revision 34: §7.4 (one-way patterns), §9
 (psk), §14 (key reuse). E. Thormarker, *On using the same key pair for Ed25519 and an X25519 based
 KEM*, IACR ePrint 2021/509. RFC 7748, RFC 8032, RFC 5869.
+
+### 16.13 Test vectors
+
+> Generated on 2026-12-29 by a throwaway Python program outside this repository, written from this
+> section: libsodium (PyNaCl 1.6.2) for XChaCha20-Poly1305, Ed25519, X25519 and the key conversion,
+> and Python's own HMAC and SHA-2. The envelopes were made twice, from the Noise specification
+> without a Noise library and with `noiseprotocol` 0.3.1, with the same bytes. Neither uses `snow`.
+> `crates/yapstack-crypto` makes the same bytes, and one of its tests opens the envelopes without
+> `snow` too. Random values are fixed here only to make the output repeatable. `40..5f` counts up by
+> one from `40`.
+
+```
+--- inputs ---
+tenant_id, epochs     = 11..11 (16 bytes), from_epoch 1, to_epoch 2
+K_from, K_to          = 40..5f, 80..9f
+master_key            = 00..1f, with nonce a0..b7
+recovery_key          = 20..3f, with nonce b0..c7
+keyring entries       = (0, 60..7f), (1, K_from), with nonce c0..d7
+device A              = client_id 22..22, seed e8..ff00..07, envelope e_priv 10..2f
+device B, the rotator = client_id 33..33, seed 50..6f, envelope e_priv 30..4f
+signature             = d0..ff00..0f (64 bytes)
+recovery_auth_key     = 44..44 (32 bytes)
+--- wraps of K_to at epoch 2 ---
+wrapped_password      = 019c8eee103136a4b456afa4e32e4c193d59551aeaba45200825692f0a3ef1d632a0a1a2
+                        a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b78e71087a4a3220699138f192e7eb22
+                        819dc4286b65e1f94e908e65bf17b26cd53619e83c4df9efde69b70345cbc4943b
+wrapped_recovery      = 0143565da5ebe2270183bbf01c7a1a043e7d02499f1754aa06bccf5b6931baf061b0b1b2
+                        b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c765e4c44e66b685e61346229041d3e4
+                        b78cbc0eb4242d6693b379216f802f8fa4140c853cf413174c872cbbd9ee6013f7
+--- wraps of K_from at epoch 0, with the same keys and nonces (v1, §4.2) ---
+wrapped_password      = 019c8eee103136a4b456afa4e32e4c193d59551aeaba45200825692f0a3ef1d632a0a1a2
+                        a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b74eb1c8ba8af2e0a951f83152272be2
+                        415d04e8aba521398e504ea57fd772ac15c727520ef17307da2d30e46aa489cbc2
+wrapped_recovery      = 0143565da5ebe2270183bbf01c7a1a043e7d02499f1754aa06bccf5b6931baf061b0b1b2
+                        b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7a524048ea6764526d386e250811324
+                        774c7cce74e4eda65373b9e1af40ef4f64164365a119d9703700f65f3b3f68b222
+--- keyring ---
+wrapped_keyring       = 01eef5620f925fca8071d59da3ba98ce1864f5fe09d4859ee306373bd51cee45f2c0c1c2
+                        c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7af284a0675736c831e5f91794282e2
+                        4c3d0b218498683d73473f3563469d95fac35964203f7edc114e1e61dab4ae4b4df79f0a
+                        ce11139346827717d2a959a415d352c5a87fdd8d037f2c0cbd67747bf7245035d1ea4f26
+                        ba
+--- key conversion ---
+A ed25519_pub         = de8f149f39bde3c99971dc6141dda6afc1a185de14af7c52f702ff5aaaf51ae8
+A x_pub               = 1273951d9b85ad183f741f27ec429a1cb51ecd48da2855ef555e602414135548
+A x_priv              = c81aec9b009e8aa2275951d58dad3b43320f0cce9977bd5cbc6fe9178a84357c
+B ed25519_pub         = 3f7708d5f5cc2bc633b59d2b3a2ed92e7479220c6f08ade208bebcd8580ab93b
+B x_pub               = 1084f97dcc3125bdd2c3ccbe57dc872fe246539a43565830f47e6e78257b3a72
+B x_priv              = e84011319a84fe89c458c91bde3e134baa94041ef7c517860fd6e78cc6a1dc68
+--- envelopes ---
+psk                   = e915ca37484b64a2948b15cf7c8e8c865c38ef1a2cfbbff740e36434cfd286ac
+A prologue            = 0000001b796170737461636b2e726f746174652e656e76656c6f70652e76310000001011
+                        111111111111111111111111111111000000040000000100000004000000020000001022
+                        22222222222222222222222222222200000020de8f149f39bde3c99971dc6141dda6afc1
+                        a185de14af7c52f702ff5aaaf51ae8
+A envelope            = d89e3bad79437dbed9f843418304f460ff05c7fe81fe4a9577a804cb9367ff66da8a0b2c
+                        a183d89ddbb5dc7c469a97eb5a0b486bb1ceb57b31ce33c2c2e291d97efd037b3afe279b
+                        9d4b6ea820517903
+B envelope            = 34e42d4af5ef94a07a3a84201b889d4cd1a743cb27b11b6a10438a8feb8e58478354278e
+                        df0b518dd3db3dbd9359ac5485a4fc4dde2d99f40d3bad4262a1ec750ca2b0789c62116a
+                        35b682443e5f53c9
+--- proof by B, over the wraps at epoch 2, the keyring and both envelopes ---
+SHA-256(message)      = ff9632e3016f06a50df0ffb7bd7dcf00115c27daefb871ba8a10fae5cae45345
+proof                 = 935fb7c7c1cdbb8909b9a82285d396ddcd8bc2b612970ecaf2028070f200e9a77f6df05b
+                        22728ecc06da925fc235014ccba8347da874dc8a605d19917c186306
+```
+
+The vector for the proof of §16.7 is in `crates/yapstack-crypto/src/recovery.rs`.
