@@ -329,8 +329,22 @@ fn dev_store_path() -> PathBuf {
     DEV_STORE_DIR
         .get()
         .cloned()
-        .unwrap_or_else(std::env::temp_dir)
+        .unwrap_or_else(fallback_dir)
         .join("sync-dev-creds.json")
+}
+
+/// Where a debug build keeps credentials before [`init_credential_store`].
+#[cfg(all(debug_assertions, not(test)))]
+fn fallback_dir() -> PathBuf {
+    std::env::temp_dir()
+}
+
+/// Each test run has its own folder, so it never reads what an earlier or parallel run saved.
+#[cfg(test)]
+fn fallback_dir() -> PathBuf {
+    static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+    let dir = DIR.get_or_init(|| tempfile::tempdir().unwrap());
+    dir.path().to_path_buf()
 }
 
 /// Directory for the key-wrapped session file (T029), set from the app config dir at boot.
@@ -415,7 +429,7 @@ const TEMP_FALLBACK_ALLOWED: bool = false;
 /// `std::env::temp_dir()` is never linked into the release session path at all.
 #[cfg(any(test, debug_assertions))]
 fn temp_fallback_path() -> Result<PathBuf, String> {
-    Ok(std::env::temp_dir().join(SESSION_ENC_FILENAME))
+    Ok(fallback_dir().join(SESSION_ENC_FILENAME))
 }
 
 #[cfg(not(any(test, debug_assertions)))]
@@ -11263,10 +11277,7 @@ mod tests {
 
     /// Where those tests keep the signed-in session, instead of the owner's.
     fn use_test_store() {
-        static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
-        let dir = DIR.get_or_init(|| tempfile::tempdir().unwrap());
-        DEV_STORE_DIR.get_or_init(|| dir.path().to_path_buf());
-        assert_eq!(DEV_STORE_DIR.get().unwrap(), dir.path());
+        assert_eq!(DEV_STORE_DIR.get_or_init(fallback_dir), &fallback_dir());
     }
 
     /// One request: its head in lower case, and its body.
@@ -11762,7 +11773,27 @@ mod tests {
         }
 
         fn start(url: String) -> Device {
+            start_with(url, 0)
+        }
+
+        /// With `long` transcripts that don't compress, so a push takes few of them at a time.
+        fn start_with(url: String, long: usize) -> Device {
             let (dir, path, svc) = cutover_fixture();
+            for i in 0..long {
+                let text: String = (0..12_000)
+                    .map(|_| Uuid::new_v4().simple().to_string())
+                    .collect();
+                svc.execute(
+                    "INSERT INTO segments \
+                     (id, session_id, source, text, audio_offset_seconds, chunk_duration_seconds) \
+                     VALUES (?1, 's1', 'Mic', ?2, 0, 1)",
+                    &[
+                        serde_json::json!(format!("long{i}")),
+                        serde_json::json!(text),
+                    ],
+                )
+                .unwrap();
+            }
             // In a folder it records into, named after its session, so it is this device's own.
             let folder = dir.path().canonicalize().unwrap();
             let wav = folder.join("22222222222222222222222222222222.0.wav");
@@ -12081,6 +12112,64 @@ mod tests {
             cycle_until(&relay, "renewed twice", |r| made(r) == 2).await;
             assert_still_syncing(&relay).await;
             assert_eq!(made(&relay.lock().unwrap()), 2);
+        }
+
+        /// A first upload of hours: every token takes a few batches and runs out before the rest.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_long_first_upload_outlasts_its_tokens() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            let (url, relay) = serve(Relay {
+                renewals: Some(Renewals {
+                    refused: 8,
+                    after: 2,
+                    secs: TWENTY_MINUTES,
+                    ..Default::default()
+                }),
+                ..relay()
+            });
+            let _this = start_with(url, 40);
+            cycle_until(&relay, "past the eighth token", |r| made(r) == 9).await;
+            assert!(
+                relay.lock().unwrap().changes.len() < 40,
+                "the ninth had work left"
+            );
+            cycle_until(&relay, "uploaded", |r| r.changes.len() >= 40).await;
+            assert_still_syncing(&relay).await;
+            assert_eq!(DRAIN_PROGRESS.get().pending_entries, 0);
+            assert_eq!(made(&relay.lock().unwrap()), 9);
+        }
+
+        /// Two cycles in a row that end on a token that ran out are no error to show.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn nothing_shows_while_it_renews_again() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            let (url, relay) = serve(Relay {
+                renewals: Some(Renewals {
+                    refused: 2,
+                    secs: TWENTY_MINUTES,
+                    ..Default::default()
+                }),
+                ..relay()
+            });
+            let _this = start(url);
+            // At its own pace, so what a cycle leaves shows for the 5 s until the next one. The
+            // status only looks once the drain has renewed, so it doesn't renew itself.
+            let started = Instant::now();
+            while made(&relay.lock().unwrap()) == 0 {
+                assert!(started.elapsed() < Duration::from_secs(30), "never started");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            while made(&relay.lock().unwrap()) < 3 {
+                assert!(started.elapsed() < Duration::from_secs(30), "never renewed");
+                let session = load_session().unwrap().unwrap();
+                let status = build_status_dto(&session).await;
+                assert_eq!(status.last_error, None);
+                assert!(matches!(status.phase.as_str(), "connected" | "syncing"));
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert_still_syncing(&relay).await;
         }
 
         fn made(relay: &Relay) -> usize {
@@ -13867,7 +13956,7 @@ mod tests {
                 pre_init, post_init,
                 "pre-init temp fallback must NOT collide with the config-dir path (the mismatch)"
             );
-            assert_eq!(pre_init, std::env::temp_dir().join(SESSION_ENC_FILENAME));
+            assert_eq!(pre_init, fallback_dir().join(SESSION_ENC_FILENAME));
         }
 
         #[test]
@@ -14157,7 +14246,7 @@ mod tests {
             // The DEBUG seam retains the temp fallback (dev ergonomics + unit tests).
             assert_eq!(
                 resolve_session_enc_path_seam(None, true).unwrap(),
-                std::env::temp_dir().join(SESSION_ENC_FILENAME)
+                fallback_dir().join(SESSION_ENC_FILENAME)
             );
         }
 
