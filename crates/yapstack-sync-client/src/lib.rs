@@ -10,6 +10,7 @@ pub mod device_list;
 pub mod durable;
 pub mod identity;
 pub mod keys;
+pub mod library;
 pub mod probe;
 pub mod relay;
 pub mod secrets;

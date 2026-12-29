@@ -539,6 +539,22 @@ impl DbService {
     }
 }
 
+#[cfg(feature = "sync")]
+impl yapstack_sync_client::library::LibraryHost for DbService {
+    fn close_for_swap(&self) -> rusqlite::Result<()> {
+        DbService::close_for_swap(self)
+    }
+    fn reopen(&self) -> rusqlite::Result<()> {
+        DbService::reopen(self)
+    }
+    fn discard_pool(&self) {
+        DbService::discard_pool(self)
+    }
+    fn pause_renumbering(&self) -> std::sync::MutexGuard<'_, ()> {
+        DbService::pause_renumbering(self)
+    }
+}
+
 /// Binds a JSON value as a SQLite parameter, matching tauri-plugin-sql's binding
 /// exactly: null → NULL, string → TEXT, **any number → f64/REAL** (SQLite column
 /// affinity converts to INTEGER for integer columns, as it did under the plugin).
