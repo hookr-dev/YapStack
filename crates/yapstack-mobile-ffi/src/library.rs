@@ -88,32 +88,11 @@ impl LibraryDatabase {
     /// has its search index renumbered on a background thread afterwards.
     #[uniffi::constructor]
     pub fn open(path: String) -> Result<Arc<Self>, LibraryError> {
-        let path = Path::new(&path);
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(LibraryError::new)?;
-        }
-        #[cfg(feature = "sync")]
-        crate::convert::clear_unfinished(path);
-        let writer = Writer::open(path)?;
-        let renumber = {
-            let conn = writer.lock()?;
-            migrate(&conn, &yapstack_schema::migrations())?;
+        Self::open_with(
+            path,
             #[cfg(feature = "sync")]
-            crate::writer::create_sync_tables(&conn)?;
-            yapstack_schema::search_index::needs_renumber(&conn)?
-        };
-        let db = Arc::new(LibraryDatabase {
-            reader: RwLock::new(Library::new(path)),
-            writer,
-        });
-        if renumber {
-            let weak = Arc::downgrade(&db);
-            // Search is complete meanwhile, only slower, so the open doesn't wait.
-            let _ = std::thread::Builder::new()
-                .name("search-renumber".into())
-                .spawn(move || renumber_search(&weak));
-        }
-        Ok(db)
+            None,
+        )
     }
 
     /// Every session, newest first.
@@ -234,6 +213,42 @@ impl LibraryDatabase {
 }
 
 impl LibraryDatabase {
+    pub(crate) fn open_with(
+        path: String,
+        #[cfg(feature = "sync")] device_id: Option<String>,
+    ) -> Result<Arc<Self>, LibraryError> {
+        let path = Path::new(&path);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(LibraryError::new)?;
+        }
+        #[cfg(feature = "sync")]
+        crate::convert::clear_unfinished(path);
+        let writer = Writer::open(
+            path,
+            #[cfg(feature = "sync")]
+            device_id,
+        )?;
+        let renumber = {
+            let conn = writer.lock()?;
+            migrate(&conn, &yapstack_schema::migrations())?;
+            #[cfg(feature = "sync")]
+            crate::writer::create_sync_tables(&conn)?;
+            yapstack_schema::search_index::needs_renumber(&conn)?
+        };
+        let db = Arc::new(LibraryDatabase {
+            reader: RwLock::new(Library::new(path)),
+            writer,
+        });
+        if renumber {
+            let weak = Arc::downgrade(&db);
+            // Search is complete meanwhile, only slower, so the open doesn't wait.
+            let _ = std::thread::Builder::new()
+                .name("search-renumber".into())
+                .spawn(move || renumber_search(&weak));
+        }
+        Ok(db)
+    }
+
     /// The library to read from. Hold it for the whole of a read that takes several steps.
     pub(crate) fn reader(&self) -> RwLockReadGuard<'_, Library> {
         self.reader.read().unwrap_or_else(PoisonError::into_inner)

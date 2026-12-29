@@ -677,6 +677,17 @@ the only step that changes the live path, so there is no journal: an app killed 
 has its old library or the finished one, and the next open removes a leftover copy
 (`yapstack.db.converting`). It asks for free space first, and can be stopped between steps.
 
+**A phone's library on another phone** (`yapstack_sync::device`). A phone backup brings a
+synced library to a new phone with its site id and `client_id`, and two devices writing under
+one identity would hide each other's changes. The app therefore keeps an id that never leaves
+the phone, and the library remembers the last one it was opened with (`device_id` in
+`_yapstack_sync_meta`). Opened with a different id, it gets a new site id and `client_id`
+before its first write, its watermarks and outbox start over, and the whole library is offered
+to the relay (§6.4.1), which covers what the first phone had not sent. The account binding
+stays. The same id, or none because the app couldn't read it, changes nothing; a library with
+no id yet takes the first it is given; and a library isn't converted without one. If the app
+stops halfway, the next open starts the change again. The desktop doesn't use this.
+
 There is no reverse path: once prepared, a database stays CRR-prepared. Turning sync
 off (`sync_disable`) stops the lanes and clears `sync_enabled`; it does not touch the
 database.

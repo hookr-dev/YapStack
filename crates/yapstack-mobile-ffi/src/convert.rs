@@ -49,6 +49,18 @@ impl ConversionStop {
 
 #[uniffi::export]
 impl LibraryDatabase {
+    /// Opens the library as [`LibraryDatabase::open`] does, for a library that syncs or will.
+    /// `device_id` is an id that never leaves this phone, not even in a backup; a synced
+    /// library last opened under another id becomes a new device. Pass nothing if the id
+    /// can't be read right now, never a new one.
+    #[uniffi::constructor]
+    pub fn open_on_device(
+        path: String,
+        device_id: Option<String>,
+    ) -> Result<Arc<Self>, LibraryError> {
+        Self::open_with(path, device_id)
+    }
+
     /// Turns the library into a synced database, keeping an untouched copy of it beside the
     /// new one. `free_bytes` is the space the phone has left. The app can go on reading and
     /// saving meanwhile.
@@ -83,6 +95,12 @@ impl LibraryDatabase {
         if is_synced(&*self.writer.lock()?)? {
             return Ok(ConversionOutcome::Converted);
         }
+        // Without it, a copy of the library on another phone would pass for this one.
+        let Some(device_id) = self.writer.device_id() else {
+            return Err(LibraryError::new(
+                "This phone's id can't be read right now.",
+            ));
+        };
         let bytes = space_needed(&live);
         if free_bytes < bytes {
             return Ok(ConversionOutcome::NeedsSpace { bytes });
@@ -114,6 +132,7 @@ impl LibraryDatabase {
                         "The converted library doesn't match the original, which is unchanged.",
                     ));
                 }
+                yapstack_sync::device::record(copy.conn(), device_id)?;
                 // Now, while nothing else has it open, as the change waits for no one.
                 yapstack_schema::apply_pragmas(copy.conn())?;
             }
@@ -250,7 +269,12 @@ mod tests {
     }
 
     fn open(path: &Path) -> Arc<LibraryDatabase> {
-        LibraryDatabase::open(path.to_string_lossy().into_owned()).unwrap()
+        open_as(path, Some("phone"))
+    }
+
+    fn open_as(path: &Path, device_id: Option<&str>) -> Arc<LibraryDatabase> {
+        let path = path.to_string_lossy().into_owned();
+        LibraryDatabase::open_on_device(path, device_id.map(Into::into)).unwrap()
     }
 
     fn ids(db: &LibraryDatabase) -> Vec<String> {
@@ -474,6 +498,61 @@ mod tests {
             db.rename_session("a".into(), "Still here".into()).unwrap();
             assert_eq!(files(dir.path()), ["yapstack.db"]);
         }
+    }
+
+    #[test]
+    fn a_copy_on_another_phone_is_another_device() {
+        let site = |db: &LibraryDatabase| -> Vec<u8> {
+            db.writer
+                .lock()
+                .unwrap()
+                .query_row("SELECT crsql_site_id()", [], |r| r.get(0))
+                .unwrap()
+        };
+        let (_dir, path, db) = library(&["a"]);
+        db.convert_for_sync(ROOM, ConversionStop::new()).unwrap();
+        let first = site(&db);
+        drop(db);
+        let elsewhere = tempfile::tempdir().unwrap();
+        let copy = elsewhere.path().join("yapstack.db");
+        std::fs::copy(&path, &copy).unwrap();
+
+        for id in [Some("phone"), None, Some("phone")] {
+            assert_eq!(site(&open_as(&path, id)), first, "{id:?}");
+        }
+        let db = open_as(&copy, Some("new phone"));
+        let second = site(&db);
+        assert_ne!(second, first);
+        db.rename_session("a".into(), "Renamed there".into())
+            .unwrap();
+        let authors = |sql: &str| count(&db.writer.lock().unwrap(), sql);
+        assert_eq!(
+            authors(
+                "SELECT count(*) FROM crsql_changes \
+                 WHERE val = 'Renamed there' AND site_id = crsql_site_id()"
+            ),
+            1
+        );
+        assert_eq!(
+            authors(
+                "SELECT count(*) FROM crsql_changes \
+                 WHERE \"table\" = 'segments' AND site_id = crsql_site_id()"
+            ),
+            0
+        );
+        drop(db);
+        assert_eq!(site(&open_as(&copy, Some("new phone"))), second);
+        assert_eq!(site(&open_as(&path, Some("phone"))), first);
+    }
+
+    #[test]
+    fn a_phone_that_cannot_read_its_id_does_not_convert() {
+        let (dir, path, db) = library(&["a"]);
+        drop(db);
+        let db = open_as(&path, None);
+        assert!(db.convert_for_sync(ROOM, ConversionStop::new()).is_err());
+        assert!(!synced(&db));
+        assert_eq!(files(dir.path()), ["yapstack.db"]);
     }
 
     #[test]

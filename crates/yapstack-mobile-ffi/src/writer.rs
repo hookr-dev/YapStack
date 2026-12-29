@@ -11,7 +11,11 @@ use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 use crate::library::LibraryError;
 
-pub(crate) struct Writer(Mutex<WriterConnection>);
+pub(crate) struct Writer {
+    conn: Mutex<WriterConnection>,
+    #[cfg(feature = "sync")]
+    device_id: Option<String>,
+}
 
 pub(crate) enum WriterConnection {
     Plain(Connection),
@@ -32,12 +36,15 @@ impl Deref for WriterConnection {
 }
 
 impl WriterConnection {
-    fn open(path: &Path) -> Result<Self, LibraryError> {
+    fn open(
+        path: &Path,
+        #[cfg(feature = "sync")] device_id: Option<&str>,
+    ) -> Result<Self, LibraryError> {
         let conn = Connection::open(path)?;
         #[cfg(feature = "sync")]
         if is_synced(&conn)? {
             drop(conn);
-            let db = yapstack_sync::CrsqlDb::open(path)?;
+            let db = yapstack_sync::device::open_on_device(path, device_id)?;
             yapstack_schema::apply_pragmas(db.conn())?;
             return Ok(WriterConnection::Synced(db));
         }
@@ -47,13 +54,26 @@ impl WriterConnection {
 }
 
 impl Writer {
-    pub(crate) fn open(path: &Path) -> Result<Self, LibraryError> {
-        Ok(Writer(Mutex::new(WriterConnection::open(path)?)))
+    /// `device_id` is an id that stays on this phone, or nothing when it can't be read.
+    pub(crate) fn open(
+        path: &Path,
+        #[cfg(feature = "sync")] device_id: Option<String>,
+    ) -> Result<Self, LibraryError> {
+        let conn = WriterConnection::open(
+            path,
+            #[cfg(feature = "sync")]
+            device_id.as_deref(),
+        )?;
+        Ok(Writer {
+            conn: Mutex::new(conn),
+            #[cfg(feature = "sync")]
+            device_id,
+        })
     }
 
     /// The writer's connection, for reading and for work done before the library is in use.
     pub(crate) fn lock(&self) -> Result<MutexGuard<'_, WriterConnection>, LibraryError> {
-        self.0.lock().map_err(|_| {
+        self.conn.lock().map_err(|_| {
             LibraryError::new("The library database is unavailable after an earlier failure.")
         })
     }
@@ -103,6 +123,10 @@ impl HeldWriter<'_> {
 
 #[cfg(feature = "sync")]
 impl Writer {
+    pub(crate) fn device_id(&self) -> Option<&str> {
+        self.device_id.as_deref()
+    }
+
     /// Runs `work` while nothing else can write. If it closes the library to replace the
     /// file at `path`, the library is opened again afterwards, whatever the outcome.
     pub(crate) fn while_held<T>(
@@ -117,7 +141,7 @@ impl Writer {
         };
         let done = work(&mut held);
         if held.closed {
-            *held.conn = WriterConnection::open(path)?;
+            *held.conn = WriterConnection::open(path, self.device_id())?;
         }
         done
     }
