@@ -917,3 +917,52 @@ async fn a_restart_an_update_or_an_unreadable_id_is_still_the_same_device() {
         assert_eq!(known(&phone), before, "{id:?}");
     }
 }
+
+/// Entries staged by a recovery can hold another device's rows, which the capture never reads
+/// again. Here an earlier copy of the library syncs before they are sent.
+#[tokio::test]
+async fn staged_changes_of_a_lost_device_survive_a_counter_that_went_back() {
+    let relay = Relay::new();
+    let (gone, mut b) = (Device::new(1), Device::new(2));
+    b.publish(&relay, "b0").await;
+    let backup = b.copy(2);
+    gone.publish(&relay, "lost").await;
+    b.sync(&relay).await;
+
+    relay.restore_to(1, &[&b]).await;
+    drop(gone);
+    // Notices the restore and stages `lost`; the app quits before the next cycle sends it.
+    b.sync(&relay).await;
+    assert_eq!(outbox::pending(b.db.conn()).unwrap().entries, 1);
+
+    // The user opens a backup of the library, writes in it, then puts this one back.
+    for id in ["x1", "x2", "x3"] {
+        backup.publish(&relay, id).await;
+    }
+    b.restart();
+
+    let notes = settle(&relay, &[&b]).await;
+    assert_eq!(ids(&notes), ["b0", "lost", "x1", "x2", "x3"]);
+}
+
+/// The same regression without a recovery behind it costs no second download.
+#[tokio::test]
+async fn a_counter_that_went_back_downloads_nothing_again() {
+    let relay = Relay::new();
+    let (a, mut b) = (Device::new(1), Device::new(2));
+    b.publish(&relay, "b0").await;
+    a.publish(&relay, "a0").await;
+    b.sync(&relay).await;
+    let backup = b.copy(2);
+    for id in ["x1", "x2"] {
+        backup.publish(&relay, id).await;
+    }
+    b.write("b1", "b1");
+    outbox::enqueue_local(b.db.conn(), &cipher(), b.id, 1, 1).unwrap();
+    b.restart();
+    relay.lowest_since.store(i64::MAX, Ordering::SeqCst);
+    b.sync(&relay).await;
+    assert!(relay.lowest_since.load(Ordering::SeqCst) >= 1);
+    let notes = settle(&relay, &[&a, &b]).await;
+    assert_eq!(ids(&notes), ["a0", "b0", "b1", "x1", "x2"]);
+}
