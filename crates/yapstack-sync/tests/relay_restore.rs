@@ -3,12 +3,14 @@
 //! number, or call itself up to date while either is true.
 
 use async_trait::async_trait;
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use uuid::Uuid;
 use yapstack_common::sync::{
     CompletenessResponse, PullResponse, PushRequest, PushResponse, SyncCapabilityLevels,
 };
+use yapstack_sync::change::Changeset;
 use yapstack_sync::crypto::ChangesetCipher;
 use yapstack_sync::device::open_on_device;
 use yapstack_sync::outbox::{self, DrainReport};
@@ -51,6 +53,16 @@ impl Relay {
     }
     fn tip(&self) -> usize {
         self.inner.stored_pairs().len()
+    }
+    /// How many stored changes write the note `id`.
+    async fn times_sent(&self, id: &str) -> usize {
+        let stored = self.inner.pull(0, i64::MAX).await.unwrap().changes;
+        let rows = stored.iter().flat_map(|c| {
+            let blob = B64.decode(&c.ciphertext).unwrap();
+            let rows = cipher().decrypt(c.client_id, c.client_seq, &blob).unwrap();
+            Changeset::decode(&rows).unwrap().rows
+        });
+        rows.filter(|r| r.pk.ends_with(id.as_bytes())).count()
     }
 }
 
@@ -922,30 +934,45 @@ async fn a_restart_an_update_or_an_unreadable_id_is_still_the_same_device() {
 /// again. Here an earlier copy of the library syncs before they are sent.
 #[tokio::test]
 async fn staged_changes_of_a_lost_device_survive_a_counter_that_went_back() {
+    // With one, the counters are equal, and only the relay's refusal shows the reused number.
+    for sent_by_the_copy in [&["x1"][..], &["x1", "x2", "x3"]] {
+        staged_changes_survive(sent_by_the_copy).await;
+    }
+}
+
+async fn staged_changes_survive(sent_by_the_copy: &[&str]) {
     let relay = Relay::new();
     let (gone, mut b) = (Device::new(1), Device::new(2));
+    gone.publish(&relay, "kept").await;
     b.publish(&relay, "b0").await;
+    b.sync(&relay).await;
     let backup = b.copy(2);
     gone.publish(&relay, "lost").await;
     b.sync(&relay).await;
 
-    relay.restore_to(1, &[&b]).await;
+    relay.restore_to(2, &[&b]).await;
     drop(gone);
     // Notices the restore and stages `lost`; the app quits before the next cycle sends it.
     b.sync(&relay).await;
     assert_eq!(outbox::pending(b.db.conn()).unwrap().entries, 1);
 
     // The user opens a backup of the library, writes in it, then puts this one back.
-    for id in ["x1", "x2", "x3"] {
+    for id in sent_by_the_copy {
         backup.publish(&relay, id).await;
     }
     b.restart();
 
     let notes = settle(&relay, &[&b]).await;
-    assert_eq!(ids(&notes), ["b0", "lost", "x1", "x2", "x3"]);
+    assert_eq!(
+        ids(&notes),
+        [&["b0", "kept", "lost"], sent_by_the_copy].concat()
+    );
+    assert_eq!(relay.times_sent("lost").await, 1);
+    assert_eq!(relay.times_sent("kept").await, 1, "it was never missing");
 }
 
-/// The same regression without a recovery behind it costs no second download.
+/// The same regression with nothing staged by a recovery costs no second download, also after a
+/// recovery that is finished.
 #[tokio::test]
 async fn a_counter_that_went_back_downloads_nothing_again() {
     let relay = Relay::new();
@@ -953,6 +980,10 @@ async fn a_counter_that_went_back_downloads_nothing_again() {
     b.publish(&relay, "b0").await;
     a.publish(&relay, "a0").await;
     b.sync(&relay).await;
+    relay.restore_to(1, &[&b]).await;
+    b.sync(&relay).await;
+    b.sync(&relay).await;
+    assert_eq!(relay.tip(), 2, "sent `a0` back");
     let backup = b.copy(2);
     for id in ["x1", "x2"] {
         backup.publish(&relay, id).await;
