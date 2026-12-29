@@ -7,7 +7,6 @@ use yapstack_library::speakers::speaker_label;
 use yapstack_schema::VISIBLE_SEGMENT;
 
 use crate::library::{LibraryDatabase, LibraryError};
-use crate::write::poisoned;
 
 /// What a chat over one session reads: the transcript in the desktop's chat
 /// lines and the notes as Markdown, cut to a budget.
@@ -74,7 +73,7 @@ impl LibraryDatabase {
         budget_chars: u32,
     ) -> Result<ChatContext, LibraryError> {
         let (title, pinned, segments) = {
-            let conn = self.writer.lock().map_err(poisoned)?;
+            let conn = self.writer.lock()?;
             let (title, pinned): (String, bool) = conn
                 .query_row(
                     "SELECT title, is_pinned FROM sessions WHERE id = ?1",
@@ -143,7 +142,7 @@ impl LibraryDatabase {
     /// The conversation's rows in the desktop's order: by `created_at`, then
     /// by `sequence` within a send.
     pub fn chat_messages(&self, context_key: String) -> Result<Vec<ChatMessageRow>, LibraryError> {
-        let conn = self.writer.lock().map_err(poisoned)?;
+        let conn = self.writer.lock()?;
         let mut stmt = conn.prepare(
             "SELECT id, role, content, action, send_id, sequence FROM chat_messages \
              WHERE context_key = ?1 ORDER BY created_at ASC, COALESCE(sequence, 0) ASC",
@@ -162,37 +161,39 @@ impl LibraryDatabase {
     }
 
     pub fn insert_chat_message(&self, message: ChatMessageWrite) -> Result<(), LibraryError> {
-        let conn = self.writer.lock().map_err(poisoned)?;
-        conn.execute(
-            "INSERT INTO chat_messages (id, context_key, session_id, role, content, action, \
+        self.writer.write(|tx| {
+            tx.execute(
+                "INSERT INTO chat_messages (id, context_key, session_id, role, content, action, \
              send_id, sequence) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                message.id,
-                message.context_key,
-                message.session_id,
-                message.role,
-                message.content,
-                message.action,
-                message.send_id,
-                message.sequence,
-            ],
-        )?;
-        Ok(())
+                params![
+                    message.id,
+                    message.context_key,
+                    message.session_id,
+                    message.role,
+                    message.content,
+                    message.action,
+                    message.send_id,
+                    message.sequence,
+                ],
+            )?;
+            Ok(())
+        })
     }
 
     /// Deletes the conversation, as the desktop's Clear does. Returns how many rows went.
     pub fn clear_chat(&self, context_key: String) -> Result<u32, LibraryError> {
-        let conn = self.writer.lock().map_err(poisoned)?;
-        Ok(conn.execute(
-            "DELETE FROM chat_messages WHERE context_key = ?1",
-            [context_key],
-        )? as u32)
+        self.writer.write(|tx| {
+            Ok(tx.execute(
+                "DELETE FROM chat_messages WHERE context_key = ?1",
+                [context_key],
+            )? as u32)
+        })
     }
 
     /// The chat's own model, as the JSON model reference the desktop stores in
     /// `chat_context_settings.model_ref`, or nothing when it follows the defaults.
     pub fn chat_model_ref(&self, context_key: String) -> Result<Option<String>, LibraryError> {
-        let conn = self.writer.lock().map_err(poisoned)?;
+        let conn = self.writer.lock()?;
         Ok(conn
             .query_row(
                 "SELECT model_ref FROM chat_context_settings WHERE context_key = ?1",
@@ -210,21 +211,22 @@ impl LibraryDatabase {
         context_key: String,
         model_ref: Option<String>,
     ) -> Result<(), LibraryError> {
-        let conn = self.writer.lock().map_err(poisoned)?;
-        match model_ref {
-            Some(json) => conn.execute(
-                "INSERT INTO chat_context_settings (context_key, model_ref, updated_at) \
+        self.writer.write(|tx| {
+            match model_ref {
+                Some(json) => tx.execute(
+                    "INSERT INTO chat_context_settings (context_key, model_ref, updated_at) \
                  VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) \
                  ON CONFLICT(context_key) DO UPDATE SET \
                  model_ref = excluded.model_ref, updated_at = excluded.updated_at",
-                params![context_key, json],
-            )?,
-            None => conn.execute(
-                "DELETE FROM chat_context_settings WHERE context_key = ?1",
-                [context_key],
-            )?,
-        };
-        Ok(())
+                    params![context_key, json],
+                )?,
+                None => tx.execute(
+                    "DELETE FROM chat_context_settings WHERE context_key = ?1",
+                    [context_key],
+                )?,
+            };
+            Ok(())
+        })
     }
 }
 

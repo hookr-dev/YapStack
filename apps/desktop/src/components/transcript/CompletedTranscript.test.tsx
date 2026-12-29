@@ -312,6 +312,15 @@ describe("CompletedTranscript", () => {
     expect(show).toHaveBeenCalledWith("s1", ["duplicate:x"]);
   });
 
+  // The pane can be 112px wide; jsdom has no layout, so this checks the classes.
+  it("lets its sentence and buttons wrap in a narrow pane", async () => {
+    await open(NONE, autoHidden("copy-1", "copy-2"));
+    const sentence = within(bar()!).getByRole("status");
+    expect(sentence).toHaveClass("min-w-0");
+    expect(sentence.className).not.toMatch(/truncate|nowrap|line-clamp|min-w-[1-9]/);
+    expect(screen.getByRole("button", { name: "Show" }).parentElement).toHaveClass("flex-wrap");
+  });
+
   it("speaks of one line as one", async () => {
     await open(NONE, autoHidden("copy-1"));
     expect(bar()).toHaveTextContent("1 line copied from your speakers is hidden.");

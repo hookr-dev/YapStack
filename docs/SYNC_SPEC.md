@@ -105,7 +105,7 @@ self-contained:
 | Feature-absent behaviour | Every `sync_*` command is unregistered; the frontend detects `Command sync_status not found` by full string equality and shows a "Not in this build" placeholder, no polling |
 | Relay deploy | `deploy/docker-compose.yml`: `postgres:16`, `minio`, one-shot `minio-init`, one-shot `migrate` (owner DSN), `server` (serves as non-owner `yapstack_app`) |
 | Relay config | `yapstack-relay.toml` rendered by `entrypoint.sh` from `.env`; `[limits]` absent on self-host |
-| Client gate | `pnpm check`, `cargo clippy --workspace --all-targets --features yapstack-desktop/sync --tests -- -D warnings`, `cargo test -p yapstack-desktop --features sync` |
+| Client gate | `pnpm check`, `cargo clippy --workspace --all-targets --features yapstack-desktop/sync --tests -- -D warnings`, `cargo test -p yapstack-desktop -p yapstack-schema --features yapstack-desktop/sync` |
 | Server live tests | `DATABASE_URL=… cargo test -p yapstack-server -- --ignored` against a real Postgres (MinIO optional) |
 
 ---
@@ -122,7 +122,7 @@ apps/desktop/src/…              React front end
   components/SyncStatusGlyph.tsx  sidebar glyph + app-wide poll + approval toast
   stores/appStore.ts              syncConfig (persisted, no secrets), syncStatus, relayConn, sync://applied refresh
 apps/desktop/src-tauri/src/sync.rs   desktop integration: credential store, ceremonies, cutover, drain lanes, commands
-crates/yapstack-sync              engine: CRR schema migration, outbox, quarantine, cascade/uniqueness, audio queue + fetch, transport
+crates/yapstack-sync              engine: library conversion, CRR schema migration, outbox, quarantine, cascade/uniqueness, audio queue + fetch, transport
 crates/yapstack-crypto            RustCrypto implementation of CRYPTO_SPEC (+ KATs)
 crates/yapstack-common            wire DTOs shared by client and relay (auth.rs, sync.rs)
 crates/yapstack-entitlements      Limit types, AllowAll / StoredLimits, admin wire types
@@ -170,6 +170,12 @@ app-layer passes reinstate what was stripped after each converged merge:
   `tags.name` NOCASE, `session_audio_parts(session_id, part_index)`), resolved to a
   deterministic winner from **proven-merged** columns; losers tombstone through the CRDT.
 
+**The iPhone's library** (`yapstack-mobile-ffi`, feature `sync`; the app doesn't build it
+yet). All its writes go through one `Writer`, which uses cr-sqlite only once the library is
+synced and takes the process write turn. Deleting a session deletes its rows in every child
+table in the same transaction, so they reach other devices without waiting for `cascade_gc`.
+A migration that fails stops the open, as in an unsynced phone library.
+
 ### 4.2 Local sync bookkeeping (never synced)
 
 | Table | Holds |
@@ -192,7 +198,7 @@ changing fails, so sync never creates them while the app is in use.
 ### 4.3 Schema evolution on a CRR database
 
 Migrations (`yapstack-schema`) carry a `kind` (ADR 0006 §1). On a CRR database the runner
-(`db_service::apply_migration`) treats them as follows; on a non-CRR database every kind
+(`yapstack_schema::run_migrations`) treats them as follows; on a non-CRR database every kind
 is applied plainly.
 
 - **`Plain`**: a single `ALTER TABLE <sync_table>` is routed through `crsql_alter`;
@@ -501,6 +507,12 @@ retried. Nothing is saved and `sync_enabled` stays as it was, so a wrong list la
 until the next one: the held drain asks again every minute, even with no status poll
 running. When its sign-in can't be renewed either, the drain ends.
 
+A status poll that meets an access token that has run out renews it and asks again, with sync on
+or off, so an ordinary expiry never shows. A refused renewal reports `auth_expired`; a refusal of
+the renewed token, or a Relay that doesn't answer, is an error. The poll and the drain hold the
+same token when it runs out, so each first tries the saved one, which the other may have renewed,
+and renews only if that is refused too. A refused saved token never ends the sign-in by itself.
+
 Once its access token has run out, a removed device can't read the list. The relay then
 refuses its renewal with the code `device_removed` in the 401 of `POST /auth/refresh`. It
 checks the refresh token's signature first, so only someone holding a refresh token issued to
@@ -567,11 +579,9 @@ What this costs:
   then on, showing the copy, or renewing with what it returned, ends the sign-in.
 - One use that is never followed by a renewal isn't noticed. It gives that device's access to
   the relay until the access token runs out: 15 minutes from the renewal, plus the 60 seconds
-  allowed for clock differences. Two things last longer, as with any access token. An audio
-  link issued before then works for its own 15 minutes. A change stream (`/sync/stream`)
-  opened before then stays open, even after a sign-out, until the device is removed or the
-  connection ends; it carries change numbers and their timing, not content. All content is
-  still encrypted.
+  allowed for clock differences. A change stream (`/sync/stream`) opened with it ends then too.
+  An audio or snapshot link issued before then works for its own 15 minutes, as with any access
+  token. All content is still encrypted.
 - If the copy was of the current token and was renewed first, the device's next renewal is
   answered like a retry, so the sign-in ends one renewal later than before, or not at all if
   the copy is never renewed again.
@@ -964,7 +974,7 @@ device. A permanently dead device leaves an interrupted row, reclaimable via the
 | `GET /sync/pull?since&limit` | access JWT of an active device | dense pages bounded by rows and bytes (always at least one change; `has_more` and `next_seq` follow the page actually sent), never gated by entitlements; records `X-YapStack-Sync-Capability` (absent = 0) on the caller's device row; 426 `update_required` below the floor; every page carries `required_sync_capability` and `requested_sync_capability` |
 | `PUT /sync/capability` | access JWT of an active device | raise the floor to `required_sync_capability` under the floor row `FOR UPDATE`: 200 with the levels when every non-revoked device seen in 30 days reports at least that level, else 409 `sync_capability_blocked` listing them (and `requested` rises) |
 | `GET /sync/completeness` | access JWT of an active device | `max`, `count`, `contiguous`, per-client tails |
-| `GET /sync/stream` | access JWT of an active device | SSE `wakeup` events carrying only the seq; ends when the device is removed, or when the client falls so far behind that it may have missed that |
+| `GET /sync/stream` | access JWT of an active device | SSE `wakeup` events carrying only the seq; ends when the device is removed, when the client falls so far behind that it may have missed that, or when the access token that opened it is no longer accepted (its `exp` plus 60 s, checked at least every 15 s). A sign-out ends it no sooner, as for every route that takes an access token. The client reconnects with its renewed token, and its poll finds what changed in between |
 | `POST /audio/presign?sha256&size&part_id&session_id` | access JWT | dedup + refcount + existence-checked presigned PUT |
 | `GET /audio/part/{part_id}` | access JWT of an active device | 302 to a presigned GET; settles a pending replacement first (§7.2) |
 | `POST /snapshot/presign`, `GET /snapshot` | access JWT of an active device | snapshot bootstrap seam (no client caller); same capability read gate as pull; presign refuses content (`X-YapStack-Snapshot-Capability`) above the floor |
@@ -1334,7 +1344,7 @@ onboarding completes.
 | I20 | One status derivation with the stated precedence; "Up to date" only when nothing is pending, behind, quarantined, failing or unreachable | `syncDisplay.test.ts`, `SyncStatusGlyph.test.tsx` |
 | I21 | Failing drain cycles surface after two in a row and clear on success; a rejected refresh expires the session without a hot loop | `sync.rs` unit tests (`fail_surface_step`, `classify_refresh_status`) |
 | I22 | The boot sweep never finalises or deletes a foreign recording | `db.rs` sweep matrix tests, `NoteDetailView.test.tsx` |
-| I23 | A device that is pending, revoked or not named by its sign-in cannot write, read content or learn how much there is; a removal ends its open stream (§9.1, CRYPTO_SPEC §7.5 step 3) | `auth_flow::pending_caller_cannot_push_or_presign_active_can`, `read_access_flow.rs` |
+| I23 | A device that is pending, revoked or not named by its sign-in cannot write, read content or learn how much there is; a removal ends its open stream, and so does its access token running out (§9.1, CRYPTO_SPEC §7.5 step 3) | `auth_flow::pending_caller_cannot_push_or_presign_active_can`, `read_access_flow.rs`, `stream_flow.rs`, `sync_e2e` `stream-expiry` |
 | I24 | A recovery sign-in enrols the device and lets it re-bootstrap the roster exactly once; the grant never lands on another account's device (§15.A) | `auth_flow::recovery_enrols_device_and_lets_it_rebootstrap_roster_once`, `recovery_cannot_arm_a_grant_on_another_accounts_device` |
 | I25 | A password change needs an active device plus the current `auth_key` or a fresh recovery waiver, keeps `salt_enc`, and revokes every other device's refresh families (§15.C) | `auth_flow::change_password_requires_reauth_or_fresh_recovery_and_keeps_salt` |
 | I26 | Removing a device revokes its access, requires re-authentication, and re-enrols it pending with no grant; the removed device is told so and refuses to enable (§15.D) | `auth_flow::device_removal_revokes_access_and_requires_reapproval`, `device_removal_reauth_and_revoked_row_edges`, `SyncTab.test.tsx` ("a removed device is told so…"), `sync::tests::removed_device`; after its sign-in runs out: `decline_flow::a_declined_device_loses_its_sign_in_and_is_told_why`, `device_list_tests::a_removed_device_says_so_after_a_restart_with_an_expired_sign_in`, `a_renewal_refused_after_removal_while_asleep_says_removed`, `an_ordinary_expiry_still_says_sign_in_again` |
