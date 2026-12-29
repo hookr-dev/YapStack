@@ -449,7 +449,7 @@ impl HttpTransport {
     }
 
     /// Current access token, cloned for one request. Never logged.
-    fn bearer(&self) -> String {
+    pub fn bearer(&self) -> String {
         self.bearer
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -469,14 +469,6 @@ impl HttpTransport {
     /// between cycles. Never logs the token.
     pub fn set_bearer(&self, bearer: &str) {
         *self.bearer.write().unwrap_or_else(|e| e.into_inner()) = bearer.to_string();
-    }
-
-    /// The access token in use.
-    pub fn bearer(&self) -> String {
-        self.bearer
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
     }
 }
 
