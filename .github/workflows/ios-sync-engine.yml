@@ -6,6 +6,9 @@ name: iOS sync engine
 # crate alone proves little: a cr-sqlite archive for the wrong platform only
 # fails when something links it.
 #
+# It also links the shared sync client (crates/yapstack-sync-client) for both and runs its
+# tests on the Simulator.
+#
 # ios.yml builds the engine into the iPhone app but doesn't run a sync; this does,
 # without building the app. Advisory: not in ci-ok's needs.
 
@@ -13,6 +16,7 @@ on:
   pull_request:
     paths: &paths
       - crates/yapstack-sync/**
+      - crates/yapstack-sync-client/**
       - crates/yapstack-crypto/**
       - crates/yapstack-common/**
       - vendor/cr-sqlite/**
@@ -65,6 +69,11 @@ jobs:
             --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
           test="$(jq -r 'select(.executable) | .executable | select(contains("/aarch64-apple-ios-sim/"))' "$RUNNER_TEMP/build.json")"
           echo "TEST=$test" >> "$GITHUB_ENV"
+          cargo test -p yapstack-sync-client --lib --no-run \
+            --target aarch64-apple-ios --target aarch64-apple-ios-sim \
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/client.json"
+          client="$(jq -r 'select(.executable) | .executable | select(contains("/aarch64-apple-ios-sim/"))' "$RUNNER_TEMP/client.json")"
+          echo "CLIENT_TEST=$client" >> "$GITHUB_ENV"
 
       - name: Run on the Simulator
         # Standalone: a command-line program needs no booted device.
@@ -77,3 +86,4 @@ jobs:
             exit 1
           fi
           xcrun simctl spawn --standalone "$udid" "$TEST"
+          xcrun simctl spawn --standalone "$udid" "$CLIENT_TEST"

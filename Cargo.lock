@@ -8786,6 +8786,7 @@ dependencies = [
  "yapstack-polish",
  "yapstack-schema",
  "yapstack-sync",
+ "yapstack-sync-client",
  "yapstack-transcription",
  "zeroize",
 ]
@@ -8935,6 +8936,26 @@ dependencies = [
  "yapstack-crypto",
  "yapstack-library",
  "yapstack-schema",
+]
+
+[[package]]
+name = "yapstack-sync-client"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "data-encoding",
+ "ed25519-dalek",
+ "rand 0.8.5",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "specta",
+ "tokio",
+ "uuid",
+ "yapstack-common",
+ "yapstack-crypto",
+ "yapstack-sync",
 ]
 
 [[package]]

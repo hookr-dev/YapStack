@@ -855,7 +855,7 @@ user (posture: nothing auto-routes or falls back).
 | `audio_cache_stats` | — | `AudioCacheStatsDto` | size of the fetched-audio cache |
 | `audio_cache_clear` | — | `AudioCacheStatsDto` | clears it, skipping in-flight parts |
 
-### Sync DTOs (`sync.rs`, camelCase over IPC)
+### Sync DTOs (`sync.rs` and `crates/yapstack-sync-client/src/types.rs`, camelCase over IPC)
 ```rust
 // sync_recovery_code.rs. Enums are tagged objects: { reason }, { kind }, { outcome }.
 pub struct RecoveryCodeStatusDto {

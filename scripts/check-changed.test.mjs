@@ -31,10 +31,11 @@ test("a desktop frontend change selects the frontend but not Rust", () => {
   assert.equal(scopes("apps/desktop/src/App.tsx"), "rust=false\nfrontend=true\n");
 });
 
-test("data shared by the Rust and interface tests selects both", () => {
+test("files the Rust and interface tests both read select both", () => {
   for (const file of [
     "crates/yapstack-library/vectors/speaker_labels.json",
     "crates/yapstack-schema/vectors/device_types.json",
+    "crates/yapstack-sync-client/src/relay.rs",
   ]) {
     assert.equal(scopes(file), "rust=true\nfrontend=true\n");
   }
