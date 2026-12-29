@@ -388,44 +388,191 @@ pub(crate) mod tests {
         );
     }
 
+    fn message(session_id: &str) -> crate::chat::ChatMessageWrite {
+        crate::chat::ChatMessageWrite {
+            id: "m".into(),
+            context_key: session_id.into(),
+            session_id: Some(session_id.into()),
+            role: "user".into(),
+            content: "Hi".into(),
+            action: None,
+            send_id: "send".into(),
+            sequence: 0,
+        }
+    }
+
+    fn dictation(output: &str) -> crate::dictations::DictationEntry {
+        crate::dictations::DictationEntry {
+            id: "d".into(),
+            slot_id: "1".into(),
+            slot_name: "Default".into(),
+            input_text: "um hi".into(),
+            output_text: output.into(),
+            ai_enabled: false,
+            ai_prompt: None,
+            created_at: 1_796_392_800,
+            duration_seconds: None,
+        }
+    }
+
+    type Write<'a> = (&'a str, Box<dyn Fn() + Send + Sync + 'a>, &'a [&'a str]);
+
+    /// Every way the app writes, in an order that gives each something to change, with the
+    /// synced tables it changes.
+    fn every_write(db: &LibraryDatabase) -> Vec<Write<'_>> {
+        let note = |text: &'static str| {
+            move || {
+                db.save_note_markdown("a".into(), text.into(), true)
+                    .unwrap();
+            }
+        };
+        vec![
+            (
+                "insert_recorded_session",
+                Box::new(|| assert!(db.insert_recorded_session(recording("a")).unwrap())),
+                &["segments", "sessions"],
+            ),
+            (
+                "create_typed_note",
+                Box::new(|| {
+                    db.create_typed_note("Note".into()).unwrap();
+                }),
+                &["sessions"],
+            ),
+            (
+                "rename_session",
+                Box::new(|| db.rename_session("a".into(), "T".into()).unwrap()),
+                &["sessions"],
+            ),
+            (
+                "set_pinned",
+                Box::new(|| db.set_pinned("a".into(), true).unwrap()),
+                &["sessions"],
+            ),
+            ("a first note", Box::new(note("One")), &["notes"]),
+            (
+                "a changed note",
+                Box::new(note("Two")),
+                &["note_versions", "notes"],
+            ),
+            ("an unchanged note", Box::new(note("Two")), &[]),
+            (
+                "insert_chat_message",
+                Box::new(|| db.insert_chat_message(message("a")).unwrap()),
+                &["chat_messages"],
+            ),
+            (
+                "clear_chat",
+                Box::new(|| assert_eq!(db.clear_chat("a".into()).unwrap(), 1)),
+                &["chat_messages"],
+            ),
+            (
+                // Which model a chat uses stays on the device.
+                "set_chat_model_ref",
+                Box::new(|| {
+                    db.set_chat_model_ref("a".into(), Some("{}".into()))
+                        .unwrap()
+                }),
+                &[],
+            ),
+            (
+                "insert_dictation",
+                Box::new(|| assert!(db.insert_dictation(dictation("hi")).unwrap())),
+                &["dictation_history"],
+            ),
+            (
+                "a rewritten dictation",
+                Box::new(|| assert!(!db.insert_dictation(dictation("Hi.")).unwrap())),
+                &["dictation_history"],
+            ),
+            (
+                "delete_dictation",
+                Box::new(|| assert!(db.delete_dictation("d".into()).unwrap())),
+                &["dictation_history"],
+            ),
+            (
+                "delete_session",
+                Box::new(|| assert!(db.delete_session("a".into()).unwrap())),
+                &["note_versions", "notes", "segments", "sessions"],
+            ),
+        ]
+    }
+
     #[test]
     fn every_kind_of_write_is_noted_for_sync() {
         let (_dir, db) = open_temp();
-        let noted = |write: &dyn Fn()| {
+        for (name, write, tables) in every_write(&db) {
             let version = count(&db.writer.lock().unwrap(), "SELECT crsql_db_version()");
             write();
-            changed_tables(&db.writer.lock().unwrap(), version)
+            let changed = changed_tables(&db.writer.lock().unwrap(), version);
+            assert_eq!(changed, tables, "{name}");
+        }
+    }
+
+    #[test]
+    fn every_kind_of_write_waits_for_its_turn() {
+        let (_dir, db) = open_temp();
+        for (name, write, _) in every_write(&db) {
+            let turn = yapstack_common::write_turnstile::WriteTurnstile::process().acquire();
+            std::thread::scope(|threads| {
+                let (done, finished) = std::sync::mpsc::channel();
+                threads.spawn(move || {
+                    write();
+                    let _ = done.send(());
+                });
+                // It can't finish while the turn is held, however long this waits.
+                let early = finished.recv_timeout(std::time::Duration::from_millis(100));
+                drop(turn);
+                assert!(early.is_err(), "{name} didn't wait");
+            });
+        }
+    }
+
+    #[test]
+    fn a_synced_library_opens_with_the_tables_sync_keeps() {
+        let (_dir, db) = open_temp();
+        let conn = db.writer.lock().unwrap();
+        let tables = || -> Vec<String> {
+            conn.prepare("SELECT name FROM sqlite_master WHERE name LIKE '\\_yapstack%' ESCAPE '\\' ORDER BY 1")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
         };
-        assert_eq!(
-            noted(&|| assert!(db.insert_recorded_session(recording("a")).unwrap())),
-            ["segments", "sessions"]
-        );
-        assert_eq!(
-            noted(&|| db.rename_session("a".into(), "T".into()).unwrap()),
-            ["sessions"]
-        );
-        assert_eq!(
-            noted(&|| db.set_pinned("a".into(), true).unwrap()),
-            ["sessions"]
-        );
-        for (text, tables) in [
-            ("One", vec!["notes"]),
-            ("Two", vec!["note_versions", "notes"]),
-            ("Two", vec![]),
-        ] {
+        let opened = tables();
+        assert!(opened.contains(&"_yapstack_outbox".to_owned()));
+        yapstack_sync::schema::ensure_local_tables(&conn).unwrap();
+        assert_eq!(opened, tables());
+    }
+
+    #[test]
+    fn nothing_is_saved_for_a_session_that_is_gone() {
+        let (_synced_dir, synced) = open_temp();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("yapstack.db");
+        let plain = LibraryDatabase::open(path.to_string_lossy().into_owned()).unwrap();
+        for db in [synced, plain] {
+            db.insert_recorded_session(recording("a")).unwrap();
+            db.delete_session("a".into()).unwrap();
+            for refused in [
+                db.save_note_markdown("a".into(), "One".into(), true)
+                    .map(|_| ()),
+                db.insert_chat_message(message("a")),
+            ] {
+                assert_eq!(
+                    refused.unwrap_err().to_string(),
+                    "This session isn't in the library."
+                );
+            }
+            let conn = db.writer.lock().unwrap();
             assert_eq!(
-                noted(&|| {
-                    db.save_note_markdown("a".into(), text.into(), true)
-                        .unwrap();
-                }),
-                tables
+                count(
+                    &conn,
+                    "SELECT (SELECT count(*) FROM notes) + (SELECT count(*) FROM chat_messages)"
+                ),
+                0
             );
         }
-        assert_eq!(
-            noted(&|| {
-                db.create_typed_note("Note".into()).unwrap();
-            }),
-            ["sessions"]
-        );
     }
 }
