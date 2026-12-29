@@ -614,6 +614,7 @@ async fn a_removal_waits_for_a_read_in_progress() {
         tenant_id: a.tenant,
         client_id: Some(d.id),
         sign_in: None,
+        expires_at: i64::MAX,
     };
     // Stamp first, so the held read below doesn't lock the row by stamping it.
     let resp = get(&app, "/sync/pull?since=0", &d.token).await;

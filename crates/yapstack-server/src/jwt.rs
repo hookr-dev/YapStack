@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub const ACCESS_TTL_SECS: i64 = 15 * 60;
+/// How long after its expiry a token is still accepted, for clocks that differ.
+pub const LEEWAY_SECS: i64 = 60;
 pub const REFRESH_TTL_SECS: i64 = 30 * 24 * 60 * 60;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,6 +47,18 @@ pub struct RefreshClaims {
     pub typ: String,             // "refresh"
     pub iat: i64,
     pub exp: i64,
+}
+
+/// Seconds for which a token that runs out at `exp` is still accepted. Negative once it isn't.
+#[must_use]
+pub fn accepted_for(exp: i64) -> i64 {
+    exp.saturating_add(LEEWAY_SECS) - Utc::now().timestamp()
+}
+
+fn validation() -> Validation {
+    let mut validation = Validation::default();
+    validation.leeway = LEEWAY_SECS as u64;
+    validation
 }
 
 #[derive(Clone)]
@@ -145,7 +159,7 @@ impl JwtKeys {
     /// # Errors
     /// Returns a `jsonwebtoken` error on any validation failure.
     pub fn verify_access(&self, token: &str) -> Result<AccessClaims, jsonwebtoken::errors::Error> {
-        let data = decode::<AccessClaims>(token, &self.dec, &Validation::default())?;
+        let data = decode::<AccessClaims>(token, &self.dec, &validation())?;
         if data.claims.typ != "access" {
             return Err(jsonwebtoken::errors::ErrorKind::InvalidToken.into());
         }
@@ -160,7 +174,7 @@ impl JwtKeys {
         &self,
         token: &str,
     ) -> Result<RefreshClaims, jsonwebtoken::errors::Error> {
-        let data = decode::<RefreshClaims>(token, &self.dec, &Validation::default())?;
+        let data = decode::<RefreshClaims>(token, &self.dec, &validation())?;
         if data.claims.typ != "refresh" {
             return Err(jsonwebtoken::errors::ErrorKind::InvalidToken.into());
         }
