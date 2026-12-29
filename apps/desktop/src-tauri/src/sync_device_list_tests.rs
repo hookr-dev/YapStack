@@ -1016,6 +1016,12 @@ fn saved_key(url: &str) -> (Option<String>, u32) {
     (a.list_key, a.epoch)
 }
 
+/// What the app does with the store when it starts. Tests keep theirs in the temporary folder.
+fn start_again() {
+    reset_cache_for_test();
+    init_credential_store(&std::env::temp_dir());
+}
+
 async fn sign_in_or_recover(url: &str, way: &str) -> Result<SyncStatusDto, String> {
     match way {
         "sign in" => sign_in(url).await,
@@ -1138,16 +1144,17 @@ async fn an_anchor_from_an_earlier_version_gets_its_key() {
         let json = serde_json::to_string(&earlier).unwrap();
         assert!(!json.contains("list_key"));
         let other_account = anchor(88, SALT, &known);
+        let other_spelling = earlier_name(&url.replace("127.0.0.1", "127.0.0.1."), EMAIL);
         store_under(&saved_list::anchor_account_name(&url, EMAIL), &earlier);
-        store_under(&earlier_name(&format!("{url}."), EMAIL), &other_account);
+        store_under(&other_spelling, &other_account);
         if signed_in_at_start {
-            saved_list::fill_list_key().unwrap();
+            start_again();
             assert_eq!(saved_key(&url), (key_of(&KEY), 2));
-            let other = store_get(&earlier_name(&format!("{url}."), EMAIL)).unwrap();
+            let other = store_get(&other_spelling).unwrap();
             assert!(!other.unwrap().contains("list_key"), "of another account");
         }
         clear_session().unwrap();
-        saved_list::fill_list_key().unwrap();
+        start_again();
         let result = sign_in(&url).await;
         if signed_in_at_start {
             assert_eq!(
@@ -1234,7 +1241,7 @@ async fn a_stop_between_the_session_and_the_anchor_leaves_a_working_account() {
         store_session(&s).unwrap();
 
         // The next start.
-        saved_list::fill_list_key().unwrap();
+        start_again();
         sync_approve_device(device_fingerprint(3))
             .await
             .expect(case);
