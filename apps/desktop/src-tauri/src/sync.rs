@@ -11195,6 +11195,8 @@ mod tests {
             changes: Vec<serde_json::Value>,
             asked: Vec<String>,
             open_streams: usize,
+            /// The access token it takes. A stream opened with another one ends.
+            token: &'static str,
         }
 
         type Shared = Arc<Mutex<Relay>>;
@@ -11216,7 +11218,7 @@ mod tests {
                 let max = self.changes.len();
                 let body = match path {
                     "/auth/refresh" => json!({
-                        "access_token": "access",
+                        "access_token": self.token,
                         "refresh_token": "refresh",
                         "tenant_id": Uuid::nil(),
                     }),
@@ -11269,15 +11271,30 @@ mod tests {
                     let path = head.split([' ', '?']).nth(1).unwrap().to_string();
                     let mut relay = shared.lock().unwrap();
                     relay.asked.push(path.clone());
+                    let token = relay.token;
+                    let expired = path != "/auth/refresh"
+                        && !head.contains(&format!("authorization: bearer {token}\r\n"));
+                    if expired {
+                        drop(relay);
+                        write_reply(sock.get_mut(), "401 Unauthorized", "{}");
+                        continue;
+                    }
                     if path == "/sync/stream" && !relay.refuses_reads && !relay.signed_out {
-                        // Stays open until the app hangs up.
+                        // Stays open until the app hangs up or the token changes.
                         relay.open_streams += 1;
                         let shared = shared.clone();
                         std::thread::spawn(move || {
                             let _ = sock.get_mut().write_all(
                                 b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n",
                             );
-                            let _ = sock.read(&mut [0; 1]);
+                            let wait = Some(Duration::from_millis(50));
+                            sock.get_mut().set_read_timeout(wait).unwrap();
+                            while shared.lock().unwrap().token == token
+                                && sock.read(&mut [0; 1]).is_err_and(|e| {
+                                    use std::io::ErrorKind::{TimedOut, WouldBlock};
+                                    matches!(e.kind(), TimedOut | WouldBlock)
+                                })
+                            {}
                             shared.lock().unwrap().open_streams -= 1;
                         });
                         continue;
@@ -11398,7 +11415,51 @@ mod tests {
                 changes: Vec::new(),
                 asked: Vec::new(),
                 open_streams: 0,
+                token: "access",
             }
+        }
+
+        /// The relay ends a stream with the access token that opened it (SYNC_SPEC §9.1).
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_stream_that_ends_with_its_token_comes_back_quietly() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            let (url, relay) = serve(relay());
+            let mut this = start(url);
+            cycle_until(&relay, "listening", |r| r.open_streams == 1).await;
+
+            {
+                let mut relay = relay.lock().unwrap();
+                relay.token = "renewed";
+                relay.asked.clear();
+            }
+            // Nothing hurries the drain here: it finds out at its own pace.
+            let started = Instant::now();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            while relay.lock().unwrap().open_streams == 0 {
+                assert!(started.elapsed() < Duration::from_secs(20), "never back");
+                let session = load_session().unwrap().unwrap();
+                let status = build_status_dto(&session).await;
+                assert_eq!(
+                    (status.phase.as_str(), status.last_error),
+                    ("connected", None)
+                );
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            // Long enough to see a loop.
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let asked = relay.lock().unwrap().asked.clone();
+            let times = |path: &str| asked.iter().filter(|p| *p == path).count();
+            assert_eq!(times("/auth/refresh"), 1);
+            assert!(times("/sync/stream") <= 4, "{asked:?}");
+            assert!(
+                times("/sync/pull") >= 2,
+                "it pulls after renewing: {asked:?}"
+            );
+            assert_eq!(relay.lock().unwrap().open_streams, 1);
+
+            this.drain.stop();
+            clear_session().unwrap();
         }
 
         #[tokio::test(flavor = "multi_thread")]
