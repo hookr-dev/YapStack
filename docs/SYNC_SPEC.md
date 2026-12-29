@@ -175,7 +175,7 @@ app-layer passes reinstate what was stripped after each converged merge:
 |---|---|
 | `_yapstack_sync_meta` | `client_id` (unused in production; the keychain identity wins), `pull_watermark`, `push_watermark`, `client_seq`, `seq_reconciled`, `bound_tenant_id` |
 | `_yapstack_sync_prep` | `schema_version` marker that the live DB has been CRR-prepared |
-| `_yapstack_outbox` | encrypted, chunked local changesets awaiting ack |
+| `_yapstack_outbox` | encrypted, chunked local changesets awaiting ack; an entry is deleted once acked (§6.3) |
 | `_yapstack_held_rows` | keys of local rows with a value too big to push (§6.3) |
 | `_yapstack_pending_changes` | schema-gap quarantine (decrypted rows for tables that aren't a CRR here yet, or for unknown columns; clock intact) |
 | `_yapstack_crypto_quarantine` | undecryptable pulled changesets (ciphertext, durable, retryable), keyed by `changeset_seq` plus the author's `(client_id, client_seq)` |
@@ -686,6 +686,15 @@ pk)` group), encrypts each chunk with a fresh data key wrapped under the vault k
 versions), and stages it in the outbox. A chunk also ends wherever the rows' sync
 capability level changes, so each entry carries one level (§9.3). That cut can fall inside
 one local transaction, so its level-0 half can ship while its gated half is held.
+
+The changes are read 16 MiB at a time, so the first capture of a large library doesn't hold it
+all in memory. A piece can end inside a `db_version`: the watermark passes a version only once
+all of it is captured, and a change made between two pieces gets a higher version, so a later
+piece returns it. At the end the watermark moves to just below the library's current
+`db_version`, past other devices' changes, so a device that only downloads doesn't read its
+history again every cycle. The current version itself is read again, because `crsql_commit_alter`
+stamps the values it backfills with it.
+
 `push_outbox` ships batches under a 1.5 MB
 wire budget; a bigger entry goes alone, up to the 5 MiB the relay accepts. A row with a
 value over that is held back whole (`held.rs`): peers keep its last version that fitted,
@@ -694,7 +703,11 @@ deleted. An entry over the limit left by an older build is taken out of the outb
 row held the same way. `(client_id, client_seq)` is the idempotency key; the relay returns dense
 commit-ordered `changeset_seq`s and rejects a reused `client_seq` with **different**
 content (counter regression after a restore) with 409, on which the client reseeds its
-counter from the relay's per-client tail. A batch above level 0 goes through the
+counter from the relay's per-client tail. An acked entry is deleted in the transaction that notes its
+place on the relay (`_yapstack_unreturned_acks`), and entries that earlier versions kept are
+deleted a few at a time. Nothing needs one after its ack: relay recovery (§6.4.1), a reseed and a
+new relay all read the rows from the library and send them under new `client_seq`s, and the
+counter is in `_yapstack_sync_meta`. A batch above level 0 goes through the
 capability gate first (`push_gated`, §9.3): the raise backoff, then proof the relay
 enforces the gate, then the floor. The proof is checked per batch, not per request: a relay
 swapped at the same address without the client ever finding it unreachable is not caught
@@ -1500,6 +1513,7 @@ bump. The AAD binding is not relaxed.
 | Failure surfacing threshold | 2 consecutive cycles | `sync.rs` |
 | Status poll (glyph) / approval poll | 5 s (2 s active) / 3 s | `SyncStatusGlyph.tsx`, `SyncSetupWizard.tsx` |
 | Outbox chunk | 5 000 rows or 512 KiB plaintext, row-atomic | `outbox.rs` |
+| Changes one capture reads at a time | 16 MiB (no query covers more than about 200 000 rows) | `outbox.rs`, `change.rs` |
 | Push wire budget (several entries) / relay max batch | 1.5 MB / 1 000 changes, 5 MiB raw | `outbox.rs`, `yapstack-common` |
 | Pull page | 500 (relay default 500, max 2 000), and at most 8 MiB raw unless a single change is larger | `outbox.rs`, `pull.rs`, `yapstack-common` |
 | Access / refresh token TTL | 15 min / 30 days | `jwt.rs` |
