@@ -664,6 +664,70 @@ async fn an_unconfirmed_code_is_not_forgotten_when_another_is_made() {
     );
 }
 
+/// An old card is dismissed after a new code became active here.
+#[tokio::test]
+async fn dismissing_an_old_notice_does_not_undo_the_new_code() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let relay = device();
+    codes(&relay, |c| c.replaced_by(2));
+    assert!(notice().await.is_some());
+    new_code().await;
+    assert_eq!(activate().await, RecoveryCodeOutcome::Active);
+    dismiss_notice(1).unwrap();
+    assert_eq!((last_code().await, notice().await), (None, None));
+}
+
+/// The person was told what became of the first code while the second waited. Dropping the
+/// second doesn't bring the first back as one that was never sent.
+#[tokio::test]
+async fn dropping_a_code_does_not_bring_back_a_settled_one() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    for (replaced, refused) in [(false, false), (false, true), (true, false)] {
+        let relay = device();
+        new_code().await;
+        codes(&relay, |c| c.puts = vec![Put::ReplyLost; 3]);
+        assert_eq!(activate().await, unknown(Stop::Unreachable));
+        if replaced {
+            // The first never counted: another device took its version.
+            codes(&relay, |c| {
+                c.version = 0;
+                c.replaced_by(2);
+            });
+        }
+        new_code().await;
+        assert!(notice().await.is_some());
+        dismiss_notice(1).unwrap();
+        if refused {
+            codes(&relay, |c| {
+                c.puts = vec![Put::Refused(409, "key_epoch_stale")]
+            });
+            assert!(matches!(
+                activate().await,
+                RecoveryCodeOutcome::NotActive { .. }
+            ));
+        } else {
+            cancel();
+        }
+        assert_eq!((last_code().await, notice().await), (None, None));
+    }
+}
+
+/// A relay was restored while a later code was unconfirmed. The next active code settles that.
+#[tokio::test]
+async fn an_active_code_settles_every_earlier_one() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let relay = device();
+    codes(&relay, |c| c.replaced_by(2));
+    codes(&relay, |c| c.replaced_by(2));
+    new_code().await;
+    codes(&relay, |c| c.puts = vec![Put::NotHandled; 3]);
+    assert_eq!(activate().await, unknown(Stop::Unreachable));
+    codes(&relay, |c| c.version = 0);
+    new_code().await;
+    assert_eq!(activate().await, RecoveryCodeOutcome::Active);
+    assert_eq!((last_code().await, notice().await), (None, None));
+}
+
 /// Two codes were sent under one version. The relay's answer names the one that counts.
 #[tokio::test]
 async fn of_two_codes_sent_under_one_version_it_names_the_right_one() {
