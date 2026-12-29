@@ -8848,9 +8848,11 @@ dependencies = [
  "thiserror 2.0.21",
  "uniffi",
  "uuid",
+ "yapstack-common",
  "yapstack-library",
  "yapstack-polish",
  "yapstack-schema",
+ "yapstack-sync",
 ]
 
 [[package]]
