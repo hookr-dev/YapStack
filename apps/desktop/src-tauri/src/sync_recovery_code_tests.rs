@@ -1072,6 +1072,7 @@ async fn a_new_code_recovers_against_a_real_relay() {
         drop_waiting_code();
         let _ = clear_session();
         store_delete(KEYCHAIN_ACCOUNT_IDENTITY, DELETE_REASON_SIGN_OUT).unwrap();
+        reset_cache_for_test();
     };
     reader(None);
     new_computer();
@@ -1083,7 +1084,8 @@ async fn a_new_code_recovers_against_a_real_relay() {
     .await
     .unwrap()
     .recovery_code;
-    let vault_key = load_session().unwrap().unwrap().vault_key().unwrap();
+    let original = load_session().unwrap().unwrap();
+    let vault_key = original.vault_key().unwrap();
 
     assert_eq!(refused(Some("not it")).await, Stop::WrongPassword);
     let code = new_code().await;
@@ -1101,6 +1103,7 @@ async fn a_new_code_recovers_against_a_real_relay() {
         .await
         .expect("the new code recovers");
     let recovered = load_session().unwrap().unwrap();
+    assert_ne!(recovered.client_id, original.client_id, "a new device");
     assert_eq!(recovered.vault_key().unwrap(), vault_key);
     sync_change_password(None, "a new password".into())
         .await

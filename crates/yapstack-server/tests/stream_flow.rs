@@ -10,9 +10,11 @@
 //! ```
 //!
 //! The SSE stream had ZERO client callers until the desktop SSE lane landed; these tests are
-//! the server-side proof of its two load-bearing guarantees:
+//! the server-side proof of its load-bearing guarantees:
 //!   1. AUTH — the stream requires the same bearer as `/sync/pull` (no bearer → 401);
 //!   2. TENANT SCOPING — a push as tenant A wakes ONLY tenant A's subscriber, never B's.
+//!
+//! A stream also ends with the token that opened it.
 //!
 //! The wake is exercised end-to-end: two subscribers on real sockets, a push through a clone
 //! of the SAME router (so the shared `SseHub` in `AppState` fans out), and a raw read of the
@@ -28,7 +30,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tower::ServiceExt;
 use uuid::Uuid;
-use yapstack_server::{build_router, AppState, Config};
+use yapstack_server::{build_router, jwt, AppState, Config};
 
 // --------------------------------------------------------------------- harness
 
@@ -270,4 +272,124 @@ async fn push_wakes_only_the_pushing_tenant() {
         wake_b, None,
         "tenant B must NOT receive tenant A's wakeup (cross-tenant leak)"
     );
+}
+
+/// The same sign-in's access token, accepted for `secs` more seconds.
+fn accepted_for(state: &AppState, token: &str, secs: i64) -> String {
+    let mut claims = state.jwt.verify_access(token).unwrap();
+    claims.exp = chrono::Utc::now().timestamp() - jwt::LEEWAY_SECS + secs;
+    let key = jsonwebtoken::EncodingKey::from_secret(b"test-secret");
+    jsonwebtoken::encode(&jsonwebtoken::Header::default(), &claims, &key).unwrap()
+}
+
+async fn push(app: &axum::Router, token: &str, client_id: Uuid, client_seq: i64) {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/sync/push")
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::from(push_body(client_id, client_seq).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+}
+
+async fn get(app: &axum::Router, uri: &str, token: &str) -> axum::response::Response {
+    let request = Request::builder()
+        .uri(uri)
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    app.clone().oneshot(request).await.unwrap()
+}
+
+/// A stream ends once its token is refused elsewhere, not before, and only that one. A change
+/// made before the app is back is there when it pulls, and the new stream hears the next one.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn a_stream_ends_with_its_token_and_no_change_is_lost() {
+    let state = setup().await;
+    let app = build_router(state.clone());
+    let addr = serve(app.clone()).await;
+    let (token, _tenant, client) = signup(&app).await;
+    let short = accepted_for(&state, &token, 4);
+
+    let mut ending = subscribe(addr, &short).await;
+    let mut other = subscribe(addr, &token).await;
+    push(&app, &token, client, 1).await;
+    assert_eq!(read_wake(&mut other, Duration::from_secs(3)).await, Some(1));
+    assert_eq!(
+        read_wake(&mut ending, Duration::from_secs(2)).await,
+        Some(1)
+    );
+
+    // With nothing else going on. `read` returning 0 is the relay closing the stream.
+    let ended = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut chunk = [0u8; 512];
+        let mut last = Vec::new();
+        while !last.ends_with(b"0\r\n\r\n") {
+            let n = ending.read(&mut chunk).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            last.extend_from_slice(&chunk[..n]);
+        }
+    });
+    ended.await.expect("the stream outlived its token");
+    let refused = get(&app, "/sync/stream", &short).await;
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+
+    push(&app, &token, client, 2).await;
+    assert_eq!(read_wake(&mut other, Duration::from_secs(3)).await, Some(2));
+    let mut renewed = subscribe(addr, &token).await;
+    let pulled = body_json(get(&app, "/sync/pull?since=1", &token).await).await;
+    assert_eq!(pulled["changes"].as_array().unwrap().len(), 1);
+    push(&app, &token, client, 3).await;
+    assert_eq!(read_wake(&mut other, Duration::from_secs(3)).await, Some(3));
+    assert_eq!(
+        read_wake(&mut renewed, Duration::from_secs(3)).await,
+        Some(3)
+    );
+}
+
+/// Constant traffic doesn't keep a stream open past its token.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn a_busy_stream_ends_with_its_token() {
+    let state = setup().await;
+    let app = build_router(state.clone());
+    let addr = serve(app.clone()).await;
+    let (token, tenant, _client) = signup(&app).await;
+    let mut ending = subscribe(addr, &accepted_for(&state, &token, 4)).await;
+    let mut other = subscribe(addr, &token).await;
+
+    let traffic = tokio::spawn(async move {
+        for seq in 1..=i64::MAX {
+            state.sse.wake(tenant, seq);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    let opened = tokio::time::Instant::now();
+    while read_wake(&mut ending, Duration::from_secs(3))
+        .await
+        .is_some()
+    {
+        assert!(opened.elapsed().as_secs() < 10, "it outlived its token");
+        // Read as well, so that it can't end for falling behind.
+        assert!(read_wake(&mut other, Duration::from_secs(3))
+            .await
+            .is_some());
+    }
+    assert!(opened.elapsed().as_secs() >= 3, "it ended early");
+    for _ in 0..50 {
+        assert!(read_wake(&mut other, Duration::from_secs(3))
+            .await
+            .is_some());
+    }
+    traffic.abort();
 }

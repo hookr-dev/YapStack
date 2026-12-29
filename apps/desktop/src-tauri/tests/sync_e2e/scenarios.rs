@@ -20,7 +20,9 @@ pub const ALL: &[(&str, Scenario)] = &[
     ("storage-down", storage_down),
     ("removed-device", removed_device),
     ("expired-approval", expired_approval),
+    ("quiet-renewal", quiet_renewal),
     ("lost-renewal", lost_renewal),
+    ("stream-expiry", stream_expiry),
     ("password-change", password_change),
     ("recovery-code", recovery_code),
     ("relay-restored", relay_restored),
@@ -714,6 +716,68 @@ fn expired_approval(w: &mut World, r: &mut Report) -> Result<(), String> {
     result
 }
 
+/// A sign-in token runs out while the app is in use, as it does every 15 minutes. Nothing shows.
+fn quiet_renewal(w: &mut World, r: &mut Report) -> Result<(), String> {
+    let url = w.own()?.url.clone();
+    let mut account = w.account(&url);
+    let result = (|| {
+        let a = w.first_device("first", &mut account)?;
+        let b = w.device("second")?;
+        w.join(b, a, &account)?;
+        w.write_note(a, "before")?;
+        w.settle(&url, &account, &[a, b], SOON)?;
+
+        // Every renewal leaves a new token at the relay.
+        let tokens = |w: &mut World| -> Result<Vec<i64>, String> {
+            [a, b]
+                .map(|dev| {
+                    let client = w.on(dev).client_id()?;
+                    w.own()?.number(&format!(
+                        "SELECT count(*) FROM refresh_tokens WHERE client_id = '{client}'"
+                    ))
+                })
+                .into_iter()
+                .collect()
+        };
+        let before = tokens(w)?;
+        let spent = [w.on(a).bearer()?, w.on(b).bearer()?];
+        expire_tokens(w, "+20m", &[a, b])?;
+        let mut shown = None;
+        let until = std::time::Instant::now() + Duration::from_secs(12);
+        while std::time::Instant::now() < until {
+            for dev in [a, b] {
+                let status = w.on(dev).status()?;
+                if status["phase"] == json!("auth_expired") || !status["lastError"].is_null() {
+                    shown.get_or_insert(status);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        r.check(
+            ensure(shown.is_none(), || format!("{shown:?}")),
+            "neither app shows a problem",
+        );
+        let renewed = [w.on(a).bearer()?, w.on(b).bearer()?];
+        r.check(
+            ensure(spent[0] != renewed[0] && spent[1] != renewed[1], || {
+                "a token is still the old one".into()
+            }),
+            "both have renewed",
+        );
+        let made: Vec<i64> = tokens(w)?.iter().zip(&before).map(|(n, b)| n - b).collect();
+        r.check(
+            ensure(made == [1, 1], || format!("{made:?} renewals")),
+            "each renewed once",
+        );
+        let after = w.write_note(b, "after")?;
+        w.settle(&url, &account, &[a, b], SOON)?;
+        r.check(has(w, a, &after, "after"), "and they still sync");
+        Ok(())
+    })();
+    w.own()?.set_clock("+0")?;
+    result
+}
+
 /// The relay renews a device's sign-in, but the reply never arrives and the device sleeps for
 /// hours. The app keeps running throughout.
 fn lost_renewal(w: &mut World, r: &mut Report) -> Result<(), String> {
@@ -759,6 +823,87 @@ fn lost_renewal(w: &mut World, r: &mut Report) -> Result<(), String> {
     })();
     w.own()?.set_clock("+0")?;
     result
+}
+
+/// The relay ends a change stream with the access token that opened it. The apps come back by
+/// themselves and miss nothing written around that moment.
+fn stream_expiry(w: &mut World, r: &mut Report) -> Result<(), String> {
+    let url = w.own()?.url.clone();
+    let mut account = w.account(&url);
+    let result = (|| {
+        let a = w.first_device("first", &mut account)?;
+        let b = w.device("second")?;
+        w.join(b, a, &account)?;
+        w.write_note(a, "before the streams end")?;
+        w.settle(&url, &account, &[a, b], SOON)?;
+
+        // A stream of our own, opened with the second device's token.
+        let ended = watch_stream(&url, &w.on(b).bearer()?)?;
+        std::thread::sleep(Duration::from_secs(3));
+        r.check(
+            ensure(!ended.is_finished(), || "it ended at once".into()),
+            "a stream stays open while its token is good",
+        );
+        let first = w.write_note(a, "written just before")?;
+        let spent = [w.on(a).bearer()?, w.on(b).bearer()?];
+        expire_tokens(w, "+20m", &[a, b])?;
+        let second = w.write_note(b, "written just after")?;
+
+        let mut trouble = None;
+        w.wait("the stream has ended", SOON, |w| {
+            for (dev, spent) in [a, b].into_iter().zip(&spent) {
+                // For up to five seconds, until the app renews, its status can show the
+                // refusal of the old token. That has nothing to do with the stream.
+                let renewed = w.on(dev).bearer()? != *spent;
+                let status = w.on(dev).status()?;
+                let signed_out = status["phase"] == json!("auth_expired");
+                if signed_out || (renewed && !status["lastError"].is_null()) {
+                    trouble.get_or_insert(status);
+                }
+            }
+            Ok(ended.is_finished())
+        })?;
+        r.check(Ok(()), "it ends when the token has run out");
+        w.settle(&url, &account, &[a, b], SOON)?;
+        r.check(
+            has(w, b, &first, "written just before").and(has(w, a, &second, "written just after")),
+            "what was written around that moment arrives",
+        );
+        r.check(
+            ensure(trouble.is_none(), || format!("{trouble:?}")),
+            "neither app shows a problem once it has renewed",
+        );
+        Ok(())
+    })();
+    w.own()?.set_clock("+0")?;
+    result
+}
+
+/// Open the relay's change stream and read it until the relay ends it.
+fn watch_stream(url: &str, bearer: &str) -> Result<std::thread::JoinHandle<()>, String> {
+    let request = reqwest::Client::new()
+        .get(format!("{url}/sync/stream"))
+        .bearer_auth(bearer);
+    let (opened, open) = std::sync::mpsc::channel();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let watching = std::thread::spawn(move || {
+        runtime.block_on(async {
+            match request.send().await.and_then(|r| r.error_for_status()) {
+                Ok(mut reply) => {
+                    let _ = opened.send(Ok(()));
+                    while let Ok(Some(_)) = reply.chunk().await {}
+                }
+                Err(e) => {
+                    let _ = opened.send(Err(e.to_string()));
+                }
+            }
+        });
+    });
+    open.recv().map_err(|e| e.to_string())??;
+    Ok(watching)
 }
 
 /// A new password signs every other device out, and they come back with it.

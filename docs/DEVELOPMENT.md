@@ -169,7 +169,7 @@ The `tauri.conf.json` has `externalBin` configured to bundle `binaries/yapstack-
 
 ## Building the iOS Rust library
 
-`crates/yapstack-mobile-ffi` exports Rust crates to the iOS app through UniFFI. Cargo features choose what a build carries: `polish` (only `yapstack-polish`, for the keyboard extension) and `full` (for the app: polish plus `yapstack-schema`, `yapstack-library` and the library writes, so the phone keeps its library in the desktop's `yapstack.db` schema). Neither build links sync, crypto or cr-sqlite yet, and the keyboard's never will; check with `cargo tree -e normal -p yapstack-mobile-ffi --features polish`.
+`crates/yapstack-mobile-ffi` exports Rust crates to the iOS app through UniFFI. Cargo features choose what a build carries: `polish` (only `yapstack-polish`, for the keyboard extension) and `full` (for the app: polish plus `yapstack-schema`, `yapstack-library` and the library writes, so the phone keeps its library in the desktop's `yapstack.db` schema). A third, `sync`, adds cr-sqlite so `full` can also write a library turned into a synced database; the app doesn't build it yet. The keyboard's build never links sync, crypto or cr-sqlite; check with `cargo tree -e normal -p yapstack-mobile-ffi --features polish`.
 
 ```bash
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim

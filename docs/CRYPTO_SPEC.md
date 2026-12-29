@@ -419,10 +419,10 @@ after computing `verifier` — it is never persisted.
 > What it costs: a copy of a spent token stays usable while the device is idle, as a copy of
 > the current one already is, where before showing it ended the sign-in. The device's next
 > renewal ends that. One use that is never followed by a renewal isn't noticed. It gives
-> access to the relay as that device until the access token runs out, about 15 minutes, and an
-> audio link or change stream opened in that time can outlast it. It never gives the vault
-> key, so the content stays encrypted. Two renewals in a row can't both lose their replies.
-> SYNC_SPEC §5.8 has the details.
+> access to the relay as that device until the access token runs out, about 15 minutes. A
+> change stream opened with it ends then too; an audio or snapshot link issued in that time can
+> outlast it. It never gives the vault key, so the content stays encrypted. Two renewals in a
+> row can't both lose their replies. SYNC_SPEC §5.8 has the details.
 
 ### 3.3 OPAQUE — documented upgrade path (NOT v1)
 
@@ -2363,8 +2363,8 @@ Phones follow only after key rotation and a replaceable recovery code (PD8, §16
 > **Status: owner-ratified 2026-12-28, after independent review. Only part of A14 is built:** the
 > relay routes `POST /auth/password/check` and `GET` and `PUT /auth/recovery-code`, migration 0020,
 > and the desktop commands of §16.7, for epoch 0 and v1 wraps. The screen is SYNC_SPEC §10.1.
-> **Awaiting the owner's approval** with the pull request that builds it: `wrap_hash` (§16.6), and in
-> §16.7 "What the app may say" and the two sentences marked there.
+> `wrap_hash` (§16.6), and in §16.7 "What the app may say" and what counts as a change, were
+> owner-ratified 2026-12-29.
 > A13 (rotation) amends §4.2 to §4.4, §7.4 and §7.5. A14 (recovery code) amends §6.3 and §15.10.
 > Until a part is built, the apps and the relay behave as those sections described before.
 > Decisions are KD1 to KD10, claims KC1 to KC18.
@@ -2550,7 +2550,7 @@ per-(tenant, IP) limit.
 | Route | Rules |
 |---|---|
 | `POST /auth/password/check` | `{auth_key}` → `{wrapped_vault_key_password}`, or 403 `wrong_password`. The app goes on only if the wrap opens to the key it holds. If not, this device isn't on the account's key, and sync stops as in §16.5. Used before a removal, a rotation, a password change that takes the current password and, where PD1 falls back to the password, a new recovery code |
-| `GET /auth/recovery-code` | `{version, wrap_hash, saved, changed_at, changed_by}`, where `wrap_hash` is `SHA-256(wrapped_vault_key_recovery)` (awaiting approval) |
+| `GET /auth/recovery-code` | `{version, wrap_hash, saved, changed_at, changed_by}`, where `wrap_hash` is `SHA-256(wrapped_vault_key_recovery)` |
 | `PUT /auth/recovery-code` | §16.7 |
 | `POST /auth/recovery-code/saved` | `{version}`: the user confirmed the code. 409 `recovery_code_changed` if it isn't the current one |
 | `GET /account/keys?after=<epoch>` | `{vault_key_epoch, device_list, signature, wrapped_keyring, envelopes}`, read in one transaction. `envelopes` are the caller's own, `{from_epoch, to_epoch, envelope}`, with `to_epoch > after`, ascending |
@@ -2639,7 +2639,7 @@ The relay locks the user row, then the device row. It requires the stored epoch 
 grant and password waiver. The current version with the same wrap and a matching `recovery_auth_key`
 succeeds and changes nothing, so a lost reply can be retried. The old code works until the commit.
 
-**What the app may say** (awaiting approval). It says that a code works, or doesn't, only when the
+**What the app may say.** It says that a code works, or doesn't, only when the
 relay's answer proves it. It records that a code was sent before it sends it, and keeps the record
 until an answer settles it. `GET` and `PUT` return `wrap_hash`, the hash the proof signs, which names
 the code: two codes can have one version, when two requests race or a relay is restored. A sent code
@@ -2657,7 +2657,7 @@ device. The old code **and** any copy of the old wrap, such as a relay backup, s
 inside (§6.3). Until a rotation that is the current key, so every note, new ones too. A rotation
 ends that for new content only.
 
-Awaiting approval: a code other than the last one a device knew is a change, also when its version
+A code other than the last one a device knew is a change, also when its version
 is lower or the same, as after a relay is restored from a backup. A device that joins the account
 starts from the code it finds.
 
