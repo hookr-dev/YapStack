@@ -195,12 +195,12 @@ describe("adding a device with a code", () => {
     renderList();
     const sheet = await openSheet();
     await userEvent.click(await within(sheet).findByRole("button", { name: "Make a code" }));
-    const finger = await within(sheet).findByRole("button", { name: "Use your fingerprint" });
+    const finger = await within(sheet).findByRole("button", { name: "Use Touch ID" });
     await userEvent.click(within(sheet).getByRole("button", { name: "Use your account password instead" }));
     expect(within(sheet).getByLabelText("Your account password")).toBeInTheDocument();
     expect(finger).not.toBeInTheDocument();
-    await userEvent.click(within(sheet).getByRole("button", { name: "Use your fingerprint instead" }));
-    await userEvent.click(within(sheet).getByRole("button", { name: "Use your fingerprint" }));
+    await userEvent.click(within(sheet).getByRole("button", { name: "Use Touch ID instead" }));
+    await userEvent.click(within(sheet).getByRole("button", { name: "Use Touch ID" }));
     expect(invokeMock).toHaveBeenCalledWith("sync_pair_add_with_biometrics");
   });
 

@@ -84,6 +84,7 @@ pnpm check
 
 - Each state is a row in `apps/desktop/src/dev/gallery/states.tsx`, and its anchor id (`#bubble-error`) is stable. A state renders alone at `?window=gallery&state=<id>&theme=<light|dark>`, so its store and events can't leak into another state's.
 - `dev/gallery/ipc.ts` stands in for the Tauri runtime with `@tauri-apps/api/mocks`. Events round-trip in-page, `db_select` list queries read from the fixture library, a state's `commands` answer other commands by name, and every other command resolves to null.
+- A state only reached by clicking has a `drive` that clicks its way there after mounting. The frame counts as ready once it's done.
 - `dev/gallery/library.ts` is the seeded library: sessions, segments, notes and dictations, timestamped relative to now.
 - The gallery is DEV-only. `main.tsx` imports it behind `import.meta.env.DEV`, so `vite build` drops it.
 - When you add a component state, add a row. `dev/gallery/gallery.test.tsx` mounts every row, so a state that stops rendering fails `pnpm check`.

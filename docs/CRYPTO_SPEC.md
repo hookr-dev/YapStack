@@ -2363,8 +2363,8 @@ Phones follow only after key rotation and a replaceable recovery code (PD8, §16
 
 > **Status: owner-ratified 2026-12-28, after independent review. Of A14, this is built:** the
 > relay routes `POST /auth/password/check` and `GET` and `PUT /auth/recovery-code`, migration 0020,
-> and the desktop commands of §16.7, for epoch 0 and v1 wraps. There is no screen yet. Of A13, only
-> step 1 of the build order is built: the key check of §16.2 without the keyring, `next_epoch`
+> and the desktop commands of §16.7, for epoch 0 and v1 wraps. The screen is SYNC_SPEC §10.1. Of
+> A13, only step 1 of the build order is built: the key check of §16.2 without the keyring, `next_epoch`
 > (§16.9), and the fixed epoch of `PUT /devices/roster` (§16.6). No key changes yet.
 > `wrap_hash` (§16.6), and in §16.7 "What the app may say" and what counts as a change, were
 > owner-ratified 2026-12-29.
