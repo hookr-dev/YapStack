@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use yapstack_library::markdown::markdown_to_note_html;
 
 use crate::library::{LibraryDatabase, LibraryError};
@@ -112,6 +112,7 @@ impl LibraryDatabase {
         keep_previous_version: bool,
     ) -> Result<bool, LibraryError> {
         self.writer.write(|tx| {
+            require_session(tx, &session_id)?;
             let offsets: HashMap<String, f64> = {
                 let mut stmt = tx.prepare(
                     "SELECT id, audio_offset_seconds FROM segments WHERE session_id = ?1",
@@ -184,6 +185,18 @@ impl LibraryDatabase {
             Ok(tx.execute("DELETE FROM sessions WHERE id = ?1", [&session_id])? > 0)
         })
     }
+}
+
+/// Refuses what is about to be saved for a session that is gone, which would otherwise look
+/// saved and then disappear. A synced library has no foreign key to do it.
+pub(crate) fn require_session(conn: &Connection, id: &str) -> Result<(), LibraryError> {
+    conn.query_row("SELECT 1 FROM sessions WHERE id = ?1", [id], |_| Ok(()))
+        .optional()?
+        .ok_or_else(session_missing)
+}
+
+pub(crate) fn session_missing() -> LibraryError {
+    LibraryError::new("This session isn't in the library.")
 }
 
 /// The tables whose rows belong to one session.

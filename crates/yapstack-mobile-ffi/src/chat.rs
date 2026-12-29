@@ -7,6 +7,7 @@ use yapstack_library::speakers::speaker_label;
 use yapstack_schema::VISIBLE_SEGMENT;
 
 use crate::library::{LibraryDatabase, LibraryError};
+use crate::write::{require_session, session_missing};
 
 /// What a chat over one session reads: the transcript in the desktop's chat
 /// lines and the notes as Markdown, cut to a budget.
@@ -81,7 +82,7 @@ impl LibraryDatabase {
                     |r| Ok((r.get(0)?, r.get::<_, i64>(1)? == 1)),
                 )
                 .optional()?
-                .ok_or_else(|| LibraryError::new("This session isn't in the library."))?;
+                .ok_or_else(session_missing)?;
             // The desktop's AI gate: hidden and deleted segments never reach a model.
             let mut stmt = conn.prepare(&format!(
                 "SELECT id, source, speaker_id, text, audio_offset_seconds, chunk_duration_seconds \
@@ -162,6 +163,9 @@ impl LibraryDatabase {
 
     pub fn insert_chat_message(&self, message: ChatMessageWrite) -> Result<(), LibraryError> {
         self.writer.write(|tx| {
+            if let Some(session_id) = &message.session_id {
+                require_session(tx, session_id)?;
+            }
             tx.execute(
                 "INSERT INTO chat_messages (id, context_key, session_id, role, content, action, \
              send_id, sequence) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
