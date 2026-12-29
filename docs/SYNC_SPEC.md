@@ -65,10 +65,10 @@
 | Turn sync **off** while staying signed in (and back on, resuming in place) | Shipped | `sync_disable`, Sync page "Turn off" |
 | Change password (from Account, or offered right after a recovery sign-in) | Shipped | `sync_change_password`, CRYPTO_SPEC §4.3 + A9 |
 | Remove another device from the account (it loses relay access; rejoining needs approval) | Shipped | `sync_remove_device`, device Details |
-| Regenerate the recovery code; rotate the vault key | **Not built** | — |
-| Add a device by scanning a code or pasting a one-time link | **Not merged**; desktop drafts #342, #347, #349 and #350; relay drafts #332 and #338 | CRYPTO_SPEC §15 (A11) |
-| Decline a join request (today it can only be ignored) | **Not merged**; desktop draft #341, relay draft #323 | CRYPTO_SPEC §15.10 (A11) |
-| Notice on other devices that a device was added | **Not merged**; desktop draft #341 | CRYPTO_SPEC §15.9 (A11) |
+| Regenerate the recovery code; rotate the vault key | **Not built**; design ratified 2026-12-28 | CRYPTO_SPEC §16 (A13, A14) |
+| Add a device by scanning a code or pasting a one-time link | Shipped (alpha.15), computers only | `PairDevice`, `sync_pairing.rs`, CRYPTO_SPEC §15 (A11) |
+| Decline a join request | Shipped (alpha.15) | `DeviceApprovalDialog`, CRYPTO_SPEC §15.10 (A11) |
+| Notice on other devices that a device was added | Shipped (alpha.15) | `sync_device_notices.rs`, CRYPTO_SPEC §15.9 (A11) |
 | Sync settings or AI connection keys across devices | **Not built**; not planned (§4.5, §15.H) | — |
 | Share a note by private link | **Not built**; tables only | — |
 | Bootstrap a large library from a snapshot instead of replaying history | **Not available in the app**; server routes + engine seam exist (§14 D10), design proposed (§15.F) | — |
@@ -402,7 +402,7 @@ transparently (re-checking the salt), and retries a 401 once before reporting
 - The waiting device notices it is listed as approved (`isSelfApproved`) on its next poll
   and advances.
 
-**Declining (relay side; no app offers it yet).** `POST /devices/decline` lets an active
+**Declining.** `POST /devices/decline` lets an active
 device turn a waiting one down, without a password. The relay sets the row to `revoked` with
 `declined_at` and ends its sign-ins. The signed roster doesn't change. A device whose
 recovery grant (§5.5) hasn't run out can't be declined (409 `recovering`): whoever has the
@@ -419,8 +419,8 @@ of `POST /auth/refresh`. Asking again is a new password sign-in: the same row be
 `pending`. Recovery gets its grant as usual. A trigger clears `declined_at` in any statement
 that moves the row out of `revoked`, and a constraint keeps it off every other row.
 
-A second ceremony that uses a one-time code is proposed in CRYPTO_SPEC §15 (A11, draft). It
-would add relay routes next to these and leave this ceremony in place.
+A second ceremony, which uses a one-time code, is specified in CRYPTO_SPEC §15 (A11). Its relay
+routes sit next to these, and this ceremony stays.
 
 ### 5.5 Recovery
 
@@ -1384,7 +1384,7 @@ points to §15. Nothing in this table is still open.
 | D10 | `self-hosting.md`, SYNC_REMEDIATION §6b: snapshot seed/join "designed and partially built, not available" | Server `POST /snapshot/presign` + `GET /snapshot`, engine `snapshot.rs`/`reconcile.rs`, transport methods; no Tauri command | **Done (78e0bf3):** `reconcile.rs` and its tests deleted; `resite_as_fresh_peer` moved to `snapshot.rs` (the shared-ancestry test needs it); snapshot seam kept for compaction (§15.F) |
 | D11 | CRYPTO_SPEC §7.5 step 3: a pending device "may pull/read" | The client refused `sync_enable` while pending; the relay gated only `PUT /devices/roster` — push, pull and audio were open to a pending token | **Done (78e0bf3, I23):** `devices::require_active_caller` gates push and audio presign (later also snapshot presign and password change); pull and audio GET stay open. `sync_enable` refuses a pending, removed or unlisted device with an honest message |
 | D12 | CRYPTO_SPEC §4.3 password change (LOCKED flow) | No endpoint, no command, no UI | **Done (7820584, A9, I25):** `PUT /auth/password`, `sync_change_password`, Account row + post-recovery offer (§5.6) |
-| D13 | CRYPTO_SPEC §4.4 vault-key rotation, §6.3 recovery-code revocation | Epoch is always 0; nothing rotates or re-wraps | Not built, deferred (§17); the anti-rollback plumbing (epoch in AADs, roster, session store) is in place |
+| D13 | CRYPTO_SPEC §4.4 vault-key rotation, §6.3 recovery-code revocation | Epoch is always 0; nothing rotates or re-wraps | Not built. The design was ratified on 2026-12-28 (CRYPTO_SPEC §16, A13 and A14); the anti-rollback plumbing (epoch in AADs, roster, session store) is in place |
 | D14 | CRYPTO_SPEC §7.5: recovery re-establishes the device | `sync_recover` sent no device identity; the token had no `client_id`; the device was neither enrolled nor able to write the roster | **Done (23202d2, A7, I24):** recovery enrols the device and may re-bootstrap the roster once (§5.5) |
 | D15 | CRYPTO_SPEC §10: vault key and device key live in the OS keychain | Identity in the keychain; the session (vault key + tokens) sealed in `sync-session.enc` under a keychain-held wrapping key in release; plaintext dev file in debug | **Done (c86d4eb):** CRYPTO_SPEC §10 amended (A8) to describe the sealed session store; recorded in §5.1 |
 | D16 | CRYPTO_SPEC §7.3 roster entries: `client_id, ed25519_pub, label, added_at` | Same; `platform` is device-index metadata, **not** in the signed roster | Accurate; `platform` is advisory like `label` |
@@ -1415,17 +1415,16 @@ sign-in now enrols the device and lets it admit itself to the roster once, under
 conditions, via a server-side one-shot `recovery_grant_at`. Independently reviewed
 before landing (findings folded in: tenant-scoped grant, 15-min TTL, no third-party
 promotion, old-relay handling, anchor fingerprint check). Vault-key rotation on
-recovery stays deferred with §4.4. See §5.5 and §9.1.
+recovery stays deferred with §4.4 (design: CRYPTO_SPEC §16). See §5.5 and §9.1.
 
 **B. Server-side gating of pending devices — DONE (pass, 78e0bf3; I23).**
 The relay rejects `POST /sync/push` and `POST /audio/presign` when the token's
 `client_id` row is `pending`; `GET /sync/pull` and `GET /audio/part/{id}` stay open per
 §7.5 step 3. The later slices put `POST /snapshot/presign` and `PUT /auth/password`
 behind the same gate. A stolen password alone can no longer write to the relay.
-*Changed by the owner on 2026-12-13, not built yet:* a device can't download notes until it
-is approved. The relay will also refuse reads from devices that are not active, which
-reverses the part of this decision that leaves pull open (CRYPTO_SPEC §15, PD2). This part
-is accepted on its own and is built first, as a separate pull request. Decided the
+*Changed by the owner on 2026-12-13, built:* a device can't download notes until it
+is approved. The relay also refuses reads from devices that are not active, which
+reverses the part of this decision that leaves pull open (CRYPTO_SPEC §15, PD2). Decided the
 same day: a paired computer needs no password of its own when the existing one confirms with
 a fingerprint, a face or the account password (PD1), and pairing for computers may ship
 before key rotation and a replaceable recovery code, while phones wait for both (PD8).
