@@ -675,7 +675,11 @@ holds back writes and reads, closes the library, keeps an untouched copy of it a
 `yapstack.db.before-sync`, and renames the converted copy over the live file. That rename is
 the only step that changes the live path, so there is no journal: an app killed at any moment
 has its old library or the finished one, and the next open removes a leftover copy
-(`yapstack.db.converting`). It asks for free space first, and can be stopped between steps.
+(`yapstack.db.converting`). If the library can't be opened again right after the rename, the
+conversion has still finished, and the next read or save opens it. It can be stopped between
+steps, and first asks for free space of six times the library: the shorter the items, the more
+a library grows, up to 4.2 times with only dictations, and the untouched copy comes on top. If
+space runs out all the same, the error says so.
 
 **A phone's library on another phone** (`yapstack_sync::device`). A phone backup brings a
 synced library to a new phone with its site id and `client_id`, and two devices writing under

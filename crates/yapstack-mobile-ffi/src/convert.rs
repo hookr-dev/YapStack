@@ -14,7 +14,7 @@ use yapstack_sync::conversion::{
 };
 
 use crate::library::{LibraryDatabase, LibraryError};
-use crate::writer::is_synced;
+use crate::writer::{create_sync_tables, is_synced};
 
 /// How often to start over when the app saves something while the copy is being made.
 const ATTEMPTS: usize = 3;
@@ -64,6 +64,14 @@ impl LibraryDatabase {
     /// Turns the library into a synced database, keeping an untouched copy of it beside the
     /// new one. `free_bytes` is the space the phone has left. The app can go on reading and
     /// saving meanwhile.
+    ///
+    /// Two rules for the caller:
+    /// - Never call this on the main thread. It takes seconds.
+    /// - Never call this, or save, from a callback that runs while writes are held. The turn to
+    ///   write isn't given twice, so it would wait forever.
+    ///
+    /// `Converted` stands even if the library couldn't be opened again just afterwards. The next
+    /// read or save opens it, or says why it can't.
     pub fn convert_for_sync(
         &self,
         free_bytes: u64,
@@ -106,17 +114,29 @@ impl LibraryDatabase {
             return Ok(ConversionOutcome::NeedsSpace { bytes });
         }
         let staging = Staging::new(&live);
+        self.convert_through(&staging, &live, device_id, stop, at)
+            .map_err(|e| explain(e, staging.room(), bytes))
+    }
+
+    fn convert_through(
+        &self,
+        staging: &Staging,
+        live: &Path,
+        device_id: &str,
+        stop: &ConversionStop,
+        at: &dyn Fn(Step),
+    ) -> Result<ConversionOutcome, LibraryError> {
         for _ in 0..ATTEMPTS {
             staging.clear();
             // Its data version changes when any other connection saves.
-            let watch = Connection::open_with_flags(&live, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let watch = Connection::open_with_flags(live, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             let before = data_version(&watch)?;
             let stopped = || stop.0.load(Ordering::Relaxed);
 
             if stopped() {
                 return Ok(ConversionOutcome::Stopped);
             }
-            let copied = copy_library(&live, &staging.0).map_err(LibraryError::new)?;
+            let copied = copy_library(live, &staging.0).map_err(LibraryError::new)?;
             at(Step::Copied);
             if stopped() {
                 return Ok(ConversionOutcome::Stopped);
@@ -133,6 +153,7 @@ impl LibraryDatabase {
                     ));
                 }
                 yapstack_sync::device::record(copy.conn(), device_id)?;
+                create_sync_tables(copy.conn())?;
                 // Now, while nothing else has it open, as the change waits for no one.
                 yapstack_schema::apply_pragmas(copy.conn())?;
             }
@@ -145,7 +166,7 @@ impl LibraryDatabase {
                 .map_err(LibraryError::new)?;
             at(Step::Converted);
 
-            let swapped = self.writer.while_held(&live, |writer| {
+            let swapped = self.writer.while_held(|writer| {
                 if stopped() {
                     return Ok(Some(ConversionOutcome::Stopped));
                 }
@@ -156,15 +177,21 @@ impl LibraryDatabase {
                 let _no_readers = self.keep_readers_out();
                 drop(watch);
                 writer.close()?;
-                if sidecar(&live, "-wal").exists() {
+                if sidecar(live, "-wal").exists() {
                     return Err(LibraryError::new("The library is still in use."));
                 }
-                let kept = kept_copy(&live);
+                let kept = kept_copy(live);
                 remove_db_files(&kept);
-                std::fs::copy(&live, &kept).map_err(LibraryError::new)?;
-                at(Step::CopyKept);
-                std::fs::rename(&staging.0, &live).map_err(LibraryError::new)?;
-                sync_folder(&live);
+                std::fs::copy(live, &kept)
+                    .and_then(|_| {
+                        at(Step::CopyKept);
+                        std::fs::rename(&staging.0, live)
+                    })
+                    .map_err(|e| {
+                        remove_db_files(&kept); // the library itself is still there
+                        LibraryError::new(e)
+                    })?;
+                sync_folder(live);
                 Ok(Some(ConversionOutcome::Converted))
             })?;
             if let Some(outcome) = swapped {
@@ -188,11 +215,51 @@ fn contents(tables: RowHashes) -> BTreeMap<String, Vec<u64>> {
         .collect()
 }
 
-/// Free space for the conversion at its fullest: the converted copy (a large library grows
-/// 2.5 times) with its journal, the untouched copy, and the live file taking in its log.
+/// Free space for the conversion at its fullest: the converted copy with its journal, the
+/// untouched copy, and the live file taking in its log. The shorter a library's items, the more
+/// it grows: 2.5 times with ordinary recordings, 4.2 times with only dictations.
 fn space_needed(live: &Path) -> u64 {
-    let size = |path: &Path| std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    4 * size(live) + size(&sidecar(live, "-wal")) + EMPTY_LIBRARY
+    6 * size(live) + size(&sidecar(live, "-wal")) + EMPTY_LIBRARY
+}
+
+/// Says so when the conversion failed for want of space, which SQLite and cr-sqlite often
+/// report as something else. `room` is what the conversion had to work with.
+fn explain(error: LibraryError, room: Option<u64>, needed: u64) -> LibraryError {
+    match room {
+        Some(room) if room < needed => LibraryError::new(format!(
+            "There is no space left to convert the library: {error}"
+        )),
+        _ => error,
+    }
+}
+
+/// The space left for this app on the volume `folder` is on.
+fn free_space(folder: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let folder = std::ffi::CString::new(folder.as_os_str().as_bytes()).ok()?;
+        let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+        // SAFETY: `folder` ends in a NUL, and `stats` is read only if the call filled it.
+        let stats = unsafe {
+            if libc::statvfs(folder.as_ptr(), stats.as_mut_ptr()) != 0 {
+                return None;
+            }
+            stats.assume_init()
+        };
+        // The fields' widths differ between systems.
+        #[allow(clippy::unnecessary_cast)]
+        Some((stats.f_bavail as u64).saturating_mul(stats.f_frsize as u64))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = folder;
+        None
+    }
+}
+
+fn size(file: &Path) -> u64 {
+    std::fs::metadata(file).map(|m| m.len()).unwrap_or(0)
 }
 
 /// Room for the tables and indexes that sync adds even to an empty library.
@@ -209,6 +276,12 @@ impl Staging {
     fn clear(&self) {
         remove_db_files(&self.0);
         let _ = std::fs::remove_file(sidecar(&self.0, "-journal"));
+    }
+
+    /// The space there is for the conversion, with what the copy takes up now.
+    fn room(&self) -> Option<u64> {
+        let used = ["", "-wal", "-journal"].map(|suffix| size(&sidecar(&self.0, suffix)));
+        Some(free_space(self.0.parent()?)? + used.iter().sum::<u64>())
     }
 }
 
@@ -316,6 +389,13 @@ mod tests {
         );
         assert_eq!(rows(&kept_copy(&path)), before);
         assert!(!is_synced(&Connection::open(kept_copy(&path)).unwrap()).unwrap());
+        assert_eq!(
+            count(
+                &db.writer.lock().unwrap(),
+                "SELECT count(*) FROM _yapstack_outbox"
+            ),
+            0
+        );
 
         // The same open library goes on working, and its changes are noted for sync.
         db.rename_session("a".into(), "Renamed".into()).unwrap();
@@ -603,37 +683,107 @@ mod tests {
         });
     }
 
-    /// Prints what a conversion costs on a large library: 200 sessions with 90,000 segments,
-    /// 200 notes and 3,000 dictations. Run in release with `--ignored --nocapture`.
+    /// A folder where SQLite wants its log keeps the library from opening, as a full disk does.
+    #[test]
+    fn a_library_that_cannot_reopen_opens_on_its_next_use() {
+        for renamed in [true, false] {
+            let (dir, path, db) = library(&["a"]);
+            let (log, moved) = (sidecar(&path, "-wal"), dir.path().join("moved"));
+            let outcome = db.convert(ROOM, &ConversionStop::default(), &|at| {
+                if at == Step::CopyKept {
+                    std::fs::create_dir(&log).unwrap();
+                    if !renamed {
+                        std::fs::remove_file(staging_path(&path)).unwrap();
+                    }
+                }
+            });
+            match outcome {
+                Ok(outcome) => assert_eq!((outcome, renamed), (ConversionOutcome::Converted, true)),
+                Err(_) => assert!(!renamed),
+            }
+            for _ in 0..2 {
+                let LibraryError::Failed { message } =
+                    db.rename_session("a".into(), "Lost".into()).unwrap_err();
+                assert!(message.contains("unable to open"), "{message}");
+            }
+
+            std::fs::rename(&log, &moved).unwrap();
+            db.insert_recorded_session(recording("b")).unwrap();
+            assert_eq!(ids(&db), ["a", "b"]);
+            assert_eq!(synced(&db), renamed);
+            assert_eq!(kept_copy(&path).exists(), renamed);
+            assert_eq!(
+                db.convert_for_sync(ROOM, ConversionStop::new()).unwrap(),
+                ConversionOutcome::Converted
+            );
+            assert_eq!(ids(&open(&path)), ["a", "b"]);
+        }
+    }
+
+    #[test]
+    fn only_a_want_of_space_is_called_that() {
+        let explained = |room| {
+            let LibraryError::Failed { message } =
+                explain(LibraryError::new("SQL logic error"), room, 100);
+            message
+        };
+        // The app looks for "no space left".
+        assert_eq!(
+            explained(Some(99)),
+            "There is no space left to convert the library: SQL logic error"
+        );
+        assert_eq!(explained(Some(100)), "SQL logic error");
+        assert_eq!(explained(None), "SQL logic error");
+
+        let (_dir, path, _db) = library(&["a"]);
+        let staging = Staging::new(&path);
+        let free = staging.room().unwrap();
+        assert!(free > 0);
+        std::fs::write(&staging.0, vec![7; 50_000_000]).unwrap();
+        // The copy counts as space the conversion had. Other programs may use some meanwhile.
+        assert!(staging.room().unwrap() + 40_000_000 > free);
+    }
+
+    /// Prints what a conversion costs, and checks that it asks for enough space, on a large
+    /// library of ordinary recordings (200 sessions with 90,000 segments) and on the kinds that
+    /// grow most. Run in release with `--ignored --nocapture`.
     #[test]
     #[ignore = "a measurement"]
-    fn measure_a_large_library() {
+    fn measure_large_libraries() {
+        let sentence = "Then we looked at the plan and agreed to come back to it next week, once \
+                        the numbers from the other team are in.";
+        for (name, sessions, each, text, dictations) in [
+            ("ordinary", 200, 450, sentence, 3_000),
+            ("one-word segments", 200, 450, "ok", 0),
+            ("one-word recordings", 60_000, 1, "ok", 0),
+            ("only dictations", 0, 1, "", 150_000),
+        ] {
+            println!("{name}");
+            measure(sessions, each, text, dictations);
+        }
+    }
+
+    fn measure(sessions: u32, each: u32, text: &str, dictations: u32) {
         let (_dir, path, db) = library(&[]);
         db.writer
             .write(|tx| {
-                tx.execute_batch(
-                    "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 199) \
+                tx.execute_batch(&format!(
+                    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT {sessions}) \
                      INSERT INTO sessions (id, title, source, status, session_type) \
                      SELECT 's' || i, 'Session ' || i, 'MicOnly', 'completed', 'transcription' FROM n; \
-                     WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 89999) \
+                     WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT {each}) \
                      INSERT INTO segments (id, session_id, source, text, audio_offset_seconds, \
                        chunk_duration_seconds, confidence, chunk_index) \
-                     SELECT lower(hex(randomblob(16))), 's' || (i / 450), 'Mic', \
-                       'Then we looked at item ' || i || ' of the plan and agreed to come back to \
-                        it next week, once the numbers from the other team are in.', \
-                       (i % 450) * 8.0, 8.0, 1.0, i % 450 FROM n; \
-                     INSERT INTO notes (id, session_id, content) \
-                     SELECT 'n' || id, id, '<p>' || hex(randomblob(1000)) || '</p>' FROM sessions; \
-                     WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 2999) \
+                     SELECT lower(hex(randomblob(16))), sessions.id, 'Mic', '{text} ' || i, \
+                       i * 8.0, 8.0, 1.0, i FROM sessions, n; \
+                     WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT {dictations}) \
                      INSERT INTO dictation_history (id, slot_id, slot_name, input_text, \
                        output_text, output_action) \
-                     SELECT 'd' || i, '1', 'Default', 'a short dictated message ' || i, \
-                       'A short dictated message, number ' || i, 'paste' FROM n;",
-                )?;
+                     SELECT 'd' || i, '1', 'Default', 'hi ' || i, 'Hi ' || i, 'paste' FROM n;"
+                ))?;
                 Ok(())
             })
             .unwrap();
-        let size = |path: &Path| std::fs::metadata(path).unwrap().len() as f64 / 1e6;
         let on_disk = || -> u64 {
             std::fs::read_dir(path.parent().unwrap())
                 .unwrap()
@@ -641,6 +791,12 @@ mod tests {
                 .map(|m| m.len())
                 .sum()
         };
+        // Its log counted as part of the library would hide some of the growth.
+        db.writer
+            .lock()
+            .unwrap()
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .unwrap();
         // Everything in the library's folder at its fullest, the kept copy counted in full.
         let (before, peak, done) = (on_disk(), AtomicU64::new(0), AtomicBool::new(false));
         let needed = space_needed(&path);
@@ -652,29 +808,25 @@ mod tests {
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }
             });
-            let outcome = db.convert(ROOM, &ConversionStop::default(), &|at| {
-                println!(
-                    "{at:?} after {:.2?}, copy {:.0} MB",
-                    started.elapsed(),
-                    size(&staging_path(&path))
-                );
+            // The kept copy and the converted one are both there only for a moment.
+            let outcome = db.convert(ROOM, &ConversionStop::default(), &|_| {
+                peak.fetch_max(on_disk(), Ordering::Relaxed);
             });
             done.store(true, Ordering::Relaxed);
             outcome.unwrap()
         });
-        println!("{outcome:?} after {:.2?}", started.elapsed());
-        println!(
-            "library {:.0} MB, was {:.0} MB",
-            size(&path),
-            size(&kept_copy(&path))
-        );
+        let megabytes = |bytes: u64| bytes as f64 / 1e6;
         let extra = peak.into_inner() - before;
         println!(
-            "at most {:.0} MB more on disk, asks for {:.0} MB",
-            extra as f64 / 1e6,
-            needed as f64 / 1e6
+            "  {:.2?}: {:.1} MB became {:.1} MB, at most {:.1} MB more on disk, asks for {:.1} MB",
+            started.elapsed(),
+            megabytes(size(&kept_copy(&path))),
+            megabytes(size(&path)),
+            megabytes(extra),
+            megabytes(needed)
         );
         assert_eq!(outcome, ConversionOutcome::Converted);
-        assert!(extra < needed);
+        // The fixed part is for small libraries and doesn't count here.
+        assert!(extra < needed - EMPTY_LIBRARY);
     }
 }

@@ -5,6 +5,8 @@
 
 use std::ops::Deref;
 use std::path::Path;
+#[cfg(feature = "sync")]
+use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 
 use rusqlite::{Connection, Transaction, TransactionBehavior};
@@ -14,6 +16,8 @@ use crate::library::LibraryError;
 pub(crate) struct Writer {
     conn: Mutex<WriterConnection>,
     #[cfg(feature = "sync")]
+    path: PathBuf,
+    #[cfg(feature = "sync")]
     device_id: Option<String>,
 }
 
@@ -21,6 +25,9 @@ pub(crate) enum WriterConnection {
     Plain(Connection),
     #[cfg(feature = "sync")]
     Synced(yapstack_sync::CrsqlDb),
+    /// The library's file is closed, to be replaced. This is an empty database in memory.
+    #[cfg(feature = "sync")]
+    Closed(Connection),
 }
 
 impl Deref for WriterConnection {
@@ -31,6 +38,8 @@ impl Deref for WriterConnection {
             WriterConnection::Plain(conn) => conn,
             #[cfg(feature = "sync")]
             WriterConnection::Synced(db) => db.conn(),
+            #[cfg(feature = "sync")]
+            WriterConnection::Closed(conn) => conn,
         }
     }
 }
@@ -51,6 +60,13 @@ impl WriterConnection {
         yapstack_schema::apply_pragmas(&conn)?;
         Ok(WriterConnection::Plain(conn))
     }
+
+    /// Closes the library's file. The next [`Writer::lock`] opens it again.
+    #[cfg(feature = "sync")]
+    pub(crate) fn close(&mut self) -> Result<(), LibraryError> {
+        *self = WriterConnection::Closed(Connection::open_in_memory()?);
+        Ok(())
+    }
 }
 
 impl Writer {
@@ -67,15 +83,23 @@ impl Writer {
         Ok(Writer {
             conn: Mutex::new(conn),
             #[cfg(feature = "sync")]
+            path: path.to_path_buf(),
+            #[cfg(feature = "sync")]
             device_id,
         })
     }
 
     /// The writer's connection, for reading and for work done before the library is in use.
     pub(crate) fn lock(&self) -> Result<MutexGuard<'_, WriterConnection>, LibraryError> {
-        self.conn.lock().map_err(|_| {
+        #[cfg_attr(not(feature = "sync"), allow(unused_mut))]
+        let mut conn = self.conn.lock().map_err(|_| {
             LibraryError::new("The library database is unavailable after an earlier failure.")
-        })
+        })?;
+        #[cfg(feature = "sync")]
+        if matches!(*conn, WriterConnection::Closed(_)) {
+            *conn = WriterConnection::open(&self.path, self.device_id())?;
+        }
+        Ok(conn)
     }
 
     /// Runs `work` with this process's turn to write, for work with transactions of its own.
@@ -104,45 +128,22 @@ impl Writer {
     }
 }
 
-/// The writer inside [`Writer::while_held`].
-#[cfg(feature = "sync")]
-pub(crate) struct HeldWriter<'a> {
-    conn: MutexGuard<'a, WriterConnection>,
-    closed: bool,
-}
-
-#[cfg(feature = "sync")]
-impl HeldWriter<'_> {
-    /// Closes the library's file until the work is done.
-    pub(crate) fn close(&mut self) -> Result<(), LibraryError> {
-        *self.conn = WriterConnection::Plain(Connection::open_in_memory()?);
-        self.closed = true;
-        Ok(())
-    }
-}
-
 #[cfg(feature = "sync")]
 impl Writer {
     pub(crate) fn device_id(&self) -> Option<&str> {
         self.device_id.as_deref()
     }
 
-    /// Runs `work` while nothing else can write. If it closes the library to replace the
-    /// file at `path`, the library is opened again afterwards, whatever the outcome.
+    /// Runs `work` while nothing else can write. If it closes the library to replace the file,
+    /// the library is opened again afterwards. Should that fail, the next use tries again, and
+    /// the result here is still that of `work`.
     pub(crate) fn while_held<T>(
         &self,
-        path: &Path,
-        work: impl FnOnce(&mut HeldWriter) -> Result<T, LibraryError>,
+        work: impl FnOnce(&mut WriterConnection) -> Result<T, LibraryError>,
     ) -> Result<T, LibraryError> {
         let _turn = yapstack_common::write_turnstile::WriteTurnstile::process().acquire();
-        let mut held = HeldWriter {
-            conn: self.lock()?,
-            closed: false,
-        };
-        let done = work(&mut held);
-        if held.closed {
-            *held.conn = WriterConnection::open(path, self.device_id())?;
-        }
+        let done = work(&mut *self.lock()?);
+        drop(self.lock());
         done
     }
 }

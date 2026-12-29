@@ -854,6 +854,46 @@ async fn a_restored_library_opened_and_cut_short_is_finished_at_the_next_open() 
     assert_eq!(ids(&notes), ["sent", "unsent"]);
 }
 
+/// The new phone's id is saved last. Saved any earlier, a stop would leave a library that passes
+/// for the new phone's own but still writes as the old one.
+#[tokio::test]
+async fn a_restored_library_stopped_at_any_step_does_not_keep_the_old_identity() {
+    let stop_at_meta = |key: &str| {
+        format!(
+            "BEFORE INSERT ON _yapstack_sync_meta WHEN NEW.key = '{key}' \
+             BEGIN SELECT RAISE(ABORT, 'stopped'); END"
+        )
+    };
+    for stop in [
+        "BEFORE UPDATE ON crsql_site_id BEGIN SELECT RAISE(ABORT, 'stopped'); END".to_owned(),
+        stop_at_meta("pull_watermark"),
+        stop_at_meta("device_id"),
+    ] {
+        let relay = Relay::new();
+        let old = Device::new(1).on_device(Some("old phone"));
+        old.publish(&relay, "sent").await;
+        old.write("unsent", "unsent");
+
+        let mut new = old.copy(2);
+        let trigger = format!("CREATE TRIGGER stop {stop}");
+        new.db.conn().execute_batch(&trigger).unwrap();
+        let path = new.dir.path().join("library.db");
+        new.db = CrsqlDb::open_in_memory().unwrap();
+        let Err(e) = open_on_device(&path, Some("new phone")) else {
+            panic!("not stopped: {stop}");
+        };
+        assert!(e.to_string().contains("stopped"), "{stop}: {e}");
+
+        new.restart();
+        new.db.conn().execute_batch("DROP TRIGGER stop").unwrap();
+        let new = new.on_device(Some("new phone"));
+        assert_ne!(new.site(), old.site(), "{stop}");
+        drop(old);
+        let notes = settle(&relay, &[&new]).await;
+        assert_eq!(ids(&notes), ["sent", "unsent"], "{stop}");
+    }
+}
+
 #[tokio::test]
 async fn a_restart_an_update_or_an_unreadable_id_is_still_the_same_device() {
     let relay = Relay::new();
