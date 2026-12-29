@@ -1016,10 +1016,10 @@ fn saved_key(url: &str) -> (Option<String>, u32) {
     (a.list_key, a.epoch)
 }
 
-/// What the app does with the store when it starts. Tests keep theirs in the temporary folder.
+/// What the app does with the store when it starts.
 fn start_again() {
     reset_cache_for_test();
-    init_credential_store(&std::env::temp_dir());
+    settle_store_at_start();
 }
 
 async fn sign_in_or_recover(url: &str, way: &str) -> Result<SyncStatusDto, String> {

@@ -1497,6 +1497,11 @@ pub fn init_credential_store(config_dir: &Path) {
         let _ = DEV_STORE_DIR.set(config_dir.to_path_buf());
     }
     ensure_cache_loaded();
+    settle_store_at_start();
+}
+
+/// Finish what an earlier run or version left half done in the credential store.
+fn settle_store_at_start() {
     #[cfg(not(debug_assertions))]
     {
         let _guard = session_store_lock()
