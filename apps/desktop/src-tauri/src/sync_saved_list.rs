@@ -661,7 +661,9 @@ pub(super) fn accept_refused_list(bring_back_removed: bool) -> Result<(), String
 
 /// Store a new sign-in, with the verified list it came with, unless that list is older than
 /// or different from what this install saved for the same account, has another key, or brings
-/// back a device a saved list lost. Nothing is stored then, and the restore prompt can take exactly that list.
+/// back a device a saved list lost. Nothing is stored then, and the restore prompt can take
+/// exactly that list.
+///
 /// The caller has checked that the list is signed for `session.tenant_id`, so an anchor of an
 /// account that was on this address before the relay was set up again does not count. The
 /// first list of an account names no tenant (`first_list`), so then every anchor counts.

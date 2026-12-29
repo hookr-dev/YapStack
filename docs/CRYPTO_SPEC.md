@@ -1648,8 +1648,7 @@ that is signed out, exactly as before.
   anchor, so that it compares with the anchor as it was and not with its own write. The tenant
   and salt must equal those of a saved anchor for this address and email, if there is one,
   the vault key must be its key (§16.2), and the list must not be older than it or
-  different from it at the same counter. A higher epoch is normal after a key rotation while
-  N was away. An
+  different from it at the same counter. An
   older app can have moved the anchor forward in between, for example by signing in and out
   after "Not now". If a check fails, N drops the record and ends its sign-in. A saved anchor
   for another tenant also stops it: "This device knows another account at this address." It

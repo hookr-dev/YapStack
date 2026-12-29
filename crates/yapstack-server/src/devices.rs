@@ -647,7 +647,7 @@ pub async fn put_roster(
     };
 
     // A list changes who is on the account, never its vault key (§16.6). Checked before the
-    // counter, so that a device with another key learns that rather than to read the list again.
+    // counter: a device with an older key must learn that, not just that its list is old.
     if req.vault_key_epoch != stored_epoch {
         return Err(AppError::KeyEpochStale);
     }
