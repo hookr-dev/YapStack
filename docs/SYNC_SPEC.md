@@ -566,11 +566,9 @@ What this costs:
   then on, showing the copy, or renewing with what it returned, ends the sign-in.
 - One use that is never followed by a renewal isn't noticed. It gives that device's access to
   the relay until the access token runs out: 15 minutes from the renewal, plus the 60 seconds
-  allowed for clock differences. Two things last longer, as with any access token. An audio
-  link issued before then works for its own 15 minutes. A change stream (`/sync/stream`)
-  opened before then stays open, even after a sign-out, until the device is removed or the
-  connection ends; it carries change numbers and their timing, not content. All content is
-  still encrypted.
+  allowed for clock differences. A change stream (`/sync/stream`) opened with it ends then too.
+  An audio or snapshot link issued before then works for its own 15 minutes, as with any access
+  token. All content is still encrypted.
 - If the copy was of the current token and was renewed first, the device's next renewal is
   answered like a retry, so the sign-in ends one renewal later than before, or not at all if
   the copy is never renewed again.
@@ -960,7 +958,7 @@ device. A permanently dead device leaves an interrupted row, reclaimable via the
 | `GET /sync/pull?since&limit` | access JWT of an active device | dense pages bounded by rows and bytes (always at least one change; `has_more` and `next_seq` follow the page actually sent), never gated by entitlements; records `X-YapStack-Sync-Capability` (absent = 0) on the caller's device row; 426 `update_required` below the floor; every page carries `required_sync_capability` and `requested_sync_capability` |
 | `PUT /sync/capability` | access JWT of an active device | raise the floor to `required_sync_capability` under the floor row `FOR UPDATE`: 200 with the levels when every non-revoked device seen in 30 days reports at least that level, else 409 `sync_capability_blocked` listing them (and `requested` rises) |
 | `GET /sync/completeness` | access JWT of an active device | `max`, `count`, `contiguous`, per-client tails |
-| `GET /sync/stream` | access JWT of an active device | SSE `wakeup` events carrying only the seq; ends when the device is removed, or when the client falls so far behind that it may have missed that |
+| `GET /sync/stream` | access JWT of an active device | SSE `wakeup` events carrying only the seq; ends when the device is removed, when the client falls so far behind that it may have missed that, or when the access token that opened it is no longer accepted (its `exp` plus 60 s, checked at least every 15 s). A sign-out ends it no sooner, as for every route that takes an access token. The client reconnects with its renewed token, and its poll finds what changed in between |
 | `POST /audio/presign?sha256&size&part_id&session_id` | access JWT | dedup + refcount + existence-checked presigned PUT |
 | `GET /audio/part/{part_id}` | access JWT of an active device | 302 to a presigned GET; settles a pending replacement first (§7.2) |
 | `POST /snapshot/presign`, `GET /snapshot` | access JWT of an active device | snapshot bootstrap seam (no client caller); same capability read gate as pull; presign refuses content (`X-YapStack-Snapshot-Capability`) above the floor |
@@ -1328,7 +1326,7 @@ onboarding completes.
 | I20 | One status derivation with the stated precedence; "Up to date" only when nothing is pending, behind, quarantined, failing or unreachable | `syncDisplay.test.ts`, `SyncStatusGlyph.test.tsx` |
 | I21 | Failing drain cycles surface after two in a row and clear on success; a rejected refresh expires the session without a hot loop | `sync.rs` unit tests (`fail_surface_step`, `classify_refresh_status`) |
 | I22 | The boot sweep never finalises or deletes a foreign recording | `db.rs` sweep matrix tests, `NoteDetailView.test.tsx` |
-| I23 | A device that is pending, revoked or not named by its sign-in cannot write, read content or learn how much there is; a removal ends its open stream (§9.1, CRYPTO_SPEC §7.5 step 3) | `auth_flow::pending_caller_cannot_push_or_presign_active_can`, `read_access_flow.rs` |
+| I23 | A device that is pending, revoked or not named by its sign-in cannot write, read content or learn how much there is; a removal ends its open stream, and so does its access token running out (§9.1, CRYPTO_SPEC §7.5 step 3) | `auth_flow::pending_caller_cannot_push_or_presign_active_can`, `read_access_flow.rs`, `stream_flow.rs`, `sync_e2e` `stream-expiry` |
 | I24 | A recovery sign-in enrols the device and lets it re-bootstrap the roster exactly once; the grant never lands on another account's device (§15.A) | `auth_flow::recovery_enrols_device_and_lets_it_rebootstrap_roster_once`, `recovery_cannot_arm_a_grant_on_another_accounts_device` |
 | I25 | A password change needs an active device plus the current `auth_key` or a fresh recovery waiver, keeps `salt_enc`, and revokes every other device's refresh families (§15.C) | `auth_flow::change_password_requires_reauth_or_fresh_recovery_and_keeps_salt` |
 | I26 | Removing a device revokes its access, requires re-authentication, and re-enrols it pending with no grant; the removed device is told so and refuses to enable (§15.D) | `auth_flow::device_removal_revokes_access_and_requires_reapproval`, `device_removal_reauth_and_revoked_row_edges`, `SyncTab.test.tsx` ("a removed device is told so…"), `sync::tests::removed_device`; after its sign-in runs out: `decline_flow::a_declined_device_loses_its_sign_in_and_is_told_why`, `device_list_tests::a_removed_device_says_so_after_a_restart_with_an_expired_sign_in`, `a_renewal_refused_after_removal_while_asleep_says_removed`, `an_ordinary_expiry_still_says_sign_in_again` |

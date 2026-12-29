@@ -9,8 +9,13 @@
 //!
 //! Active devices only (CRYPTO_SPEC §7.5 step 3): checked when the stream opens, and a stream ends
 //! when its device is removed, also when nothing else is happening.
+//!
+//! It also ends when the access token that opened it is no longer accepted, so it lets a caller
+//! in no longer than any other route does. The app then reconnects with its renewed token, and
+//! its poll finds whatever changed in between.
 
 use std::convert::Infallible;
+use std::time::Duration;
 
 use axum::extract::State;
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -21,6 +26,10 @@ use crate::error::AppError;
 use crate::extract::AuthTenant;
 use crate::sse::StreamEvent;
 use crate::state::AppState;
+
+/// How often an open stream looks at the clock again. A timer for the whole time left would be
+/// late when the relay's computer sleeps or its clock is set.
+const RECHECK: Duration = Duration::from_secs(15);
 
 pub async fn stream(
     State(st): State<AppState>,
@@ -34,7 +43,14 @@ pub async fn stream(
 
     let s = futures_util::stream::unfold(rx, move |mut rx| async move {
         loop {
-            match rx.recv().await {
+            let Ok(left) = u64::try_from(crate::jwt::accepted_for(auth.expires_at)) else {
+                return None;
+            };
+            let recheck = RECHECK.min(Duration::from_secs(left + 1));
+            let Ok(heard) = tokio::time::timeout(recheck, rx.recv()).await else {
+                continue;
+            };
+            match heard {
                 Ok(StreamEvent::Changeset(seq)) => {
                     // Wakeup hint only. The client MUST pull to learn the real state.
                     let ev = Event::default().event("wakeup").data(seq.to_string());
