@@ -114,29 +114,18 @@ impl LibraryDatabase {
             return Ok(ConversionOutcome::NeedsSpace { bytes });
         }
         let staging = Staging::new(&live);
-        self.convert_through(&staging, &live, device_id, stop, at)
-            .map_err(|e| explain(e, staging.room(), bytes))
-    }
-
-    fn convert_through(
-        &self,
-        staging: &Staging,
-        live: &Path,
-        device_id: &str,
-        stop: &ConversionStop,
-        at: &dyn Fn(Step),
-    ) -> Result<ConversionOutcome, LibraryError> {
         for _ in 0..ATTEMPTS {
             staging.clear();
             // Its data version changes when any other connection saves.
-            let watch = Connection::open_with_flags(live, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let watch = Connection::open_with_flags(&live, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             let before = data_version(&watch)?;
             let stopped = || stop.0.load(Ordering::Relaxed);
 
             if stopped() {
                 return Ok(ConversionOutcome::Stopped);
             }
-            let copied = copy_library(live, &staging.0).map_err(LibraryError::new)?;
+            let copied = copy_library(&live, &staging.0)
+                .map_err(|e| explain(LibraryError::new(e), staging.room(), room_to_copy(&live)))?;
             at(Step::Copied);
             if stopped() {
                 return Ok(ConversionOutcome::Stopped);
@@ -144,26 +133,15 @@ impl LibraryDatabase {
             if data_version(&watch)? != before {
                 continue;
             }
-            {
-                let copy = yapstack_sync::CrsqlDb::open(&staging.0)?;
-                convert_library(copy.conn()).map_err(LibraryError::new)?;
-                if contents(row_hashes(copy.conn(), "main")?) != contents(copied) {
-                    return Err(LibraryError::new(
-                        "The converted library doesn't match the original, which is unchanged.",
-                    ));
-                }
-                yapstack_sync::device::record(copy.conn(), device_id)?;
-                create_sync_tables(copy.conn())?;
-                // Now, while nothing else has it open, as the change waits for no one.
-                yapstack_schema::apply_pragmas(copy.conn())?;
+            let matches = convert_copy(&staging.0, copied, device_id)
+                .map_err(|e| explain(e, staging.room(), room_to_convert(&live)))?;
+            if !matches {
+                return Err(LibraryError::new(MISMATCH));
             }
             // Closing the copy moved its last changes into the file itself.
             if sidecar(&staging.0, "-wal").exists() {
                 return Err(LibraryError::new("The converted library is still in use."));
             }
-            File::open(&staging.0)
-                .and_then(|file| file.sync_all())
-                .map_err(LibraryError::new)?;
             at(Step::Converted);
 
             let swapped = self.writer.while_held(|writer| {
@@ -177,21 +155,21 @@ impl LibraryDatabase {
                 let _no_readers = self.keep_readers_out();
                 drop(watch);
                 writer.close()?;
-                if sidecar(live, "-wal").exists() {
+                if sidecar(&live, "-wal").exists() {
                     return Err(LibraryError::new("The library is still in use."));
                 }
-                let kept = kept_copy(live);
+                let kept = kept_copy(&live);
                 remove_db_files(&kept);
-                std::fs::copy(live, &kept)
+                std::fs::copy(&live, &kept)
                     .and_then(|_| {
                         at(Step::CopyKept);
-                        std::fs::rename(&staging.0, live)
+                        std::fs::rename(&staging.0, &live)
                     })
                     .map_err(|e| {
                         remove_db_files(&kept); // the library itself is still there
-                        LibraryError::new(e)
+                        explain(LibraryError::new(e), None, 0)
                     })?;
-                sync_folder(live);
+                sync_folder(&live);
                 Ok(Some(ConversionOutcome::Converted))
             })?;
             if let Some(outcome) = swapped {
@@ -200,6 +178,26 @@ impl LibraryDatabase {
         }
         Ok(ConversionOutcome::Busy)
     }
+}
+
+const MISMATCH: &str = "The converted library doesn't match the original, which is unchanged.";
+
+/// Converts the copy at `staging` and closes it. False if its rows are no longer those `copied`.
+fn convert_copy(staging: &Path, copied: RowHashes, device_id: &str) -> Result<bool, LibraryError> {
+    let copy = yapstack_sync::CrsqlDb::open(staging)?;
+    convert_library(copy.conn()).map_err(LibraryError::new)?;
+    if contents(row_hashes(copy.conn(), "main")?) != contents(copied) {
+        return Ok(false);
+    }
+    yapstack_sync::device::record(copy.conn(), device_id)?;
+    create_sync_tables(copy.conn())?;
+    // Now, while nothing else has it open, as the change waits for no one.
+    yapstack_schema::apply_pragmas(copy.conn())?;
+    drop(copy);
+    File::open(staging)
+        .and_then(|file| file.sync_all())
+        .map_err(LibraryError::new)?;
+    Ok(true)
 }
 
 /// The rows of each table without SQLite's own row numbers, which the conversion gives out
@@ -222,15 +220,37 @@ fn space_needed(live: &Path) -> u64 {
     6 * size(live) + size(&sidecar(live, "-wal")) + EMPTY_LIBRARY
 }
 
-/// Says so when the conversion failed for want of space, which SQLite and cr-sqlite often
-/// report as something else. `room` is what the conversion had to work with.
+/// What making the plain copy takes, with some room to spare.
+fn room_to_copy(live: &Path) -> u64 {
+    size(live) + EMPTY_LIBRARY
+}
+
+/// What the copy and its journal can grow to while it is converted.
+fn room_to_convert(live: &Path) -> u64 {
+    5 * size(live) + EMPTY_LIBRARY
+}
+
+/// Says so when a step failed for want of space. SQLite and the system have their own words for
+/// that. Often the failure arrives as something vaguer, which counts only if the step had less
+/// `room` than it `needed`. Any other error stays as it is.
 fn explain(error: LibraryError, room: Option<u64>, needed: u64) -> LibraryError {
-    match room {
-        Some(room) if room < needed => LibraryError::new(format!(
-            "There is no space left to convert the library: {error}"
-        )),
-        _ => error,
+    let text = error.to_string();
+    let says = |words: &[&str]| words.iter().any(|words| text.contains(words));
+    let short = room.is_some_and(|room| room < needed);
+    if says(&["database or disk is full", "No space left on device"])
+        || short
+            && says(&[
+                "SQL logic error",
+                "unable to open database",
+                "disk I/O error",
+                "sqlite3_crsqlite_init failed",
+            ])
+    {
+        return LibraryError::new(format!(
+            "There is no space left to convert the library: {text}"
+        ));
     }
+    error
 }
 
 /// The space left for this app on the volume `folder` is on.
@@ -265,12 +285,16 @@ fn size(file: &Path) -> u64 {
 /// Room for the tables and indexes that sync adds even to an empty library.
 const EMPTY_LIBRARY: u64 = 10_000_000;
 
-/// The copy being converted. Dropped, it leaves no files behind.
+/// The copy being converted. Dropped, it leaves no files behind, only their folder.
 struct Staging(PathBuf);
 
 impl Staging {
     fn new(live: &Path) -> Self {
-        Staging(staging_path(live))
+        let staging = staging_path(live);
+        if let Some(folder) = staging.parent() {
+            let _ = std::fs::create_dir(folder); // usually there; if it can't be made, the copy fails
+        }
+        Staging(staging)
     }
 
     fn clear(&self) {
@@ -281,7 +305,9 @@ impl Staging {
     /// The space there is for the conversion, with what the copy takes up now.
     fn room(&self) -> Option<u64> {
         let used = ["", "-wal", "-journal"].map(|suffix| size(&sidecar(&self.0, suffix)));
-        Some(free_space(self.0.parent()?)? + used.iter().sum::<u64>())
+        // Asked of the library's folder, as a full disk may have no room for the copy's.
+        let library = self.0.parent()?.parent()?;
+        Some(free_space(library)? + used.iter().sum::<u64>())
     }
 }
 
@@ -291,13 +317,19 @@ impl Drop for Staging {
     }
 }
 
+/// In a folder of its own, which the app keeps out of backups. Marking the copy itself would
+/// leave the library marked once the copy takes its place.
 fn staging_path(live: &Path) -> PathBuf {
-    sidecar(live, ".converting")
+    sidecar(live, ".converting").join("yapstack.db")
 }
 
 /// Removes what a conversion left behind when the app was stopped.
 pub(crate) fn clear_unfinished(live: &Path) {
-    drop(Staging::new(live));
+    let folder = sidecar(live, ".converting");
+    if folder.exists() {
+        drop(Staging::new(live));
+        let _ = std::fs::remove_dir(folder);
+    }
 }
 
 /// The library as it was before it was converted.
@@ -360,9 +392,13 @@ mod tests {
         is_synced(&db.writer.lock().unwrap()).unwrap()
     }
 
+    /// The files in `dir`, and any that a conversion left in its folder.
     fn files(dir: &Path) -> Vec<String> {
+        let converting = std::fs::read_dir(dir.join("yapstack.db.converting"));
         let mut names: Vec<_> = std::fs::read_dir(dir)
             .unwrap()
+            .chain(converting.into_iter().flatten())
+            .filter(|file| file.as_ref().unwrap().file_type().unwrap().is_file())
             .map(|f| f.unwrap().file_name().into_string().unwrap())
             .filter(|name| !name.ends_with("-wal") && !name.ends_with("-shm"))
             .collect();
@@ -502,9 +538,15 @@ mod tests {
             let left = tempfile::tempdir().unwrap();
             db.convert(ROOM, &ConversionStop::default(), &|at| {
                 if at == step {
-                    for file in std::fs::read_dir(dir.path()).unwrap() {
-                        let file = file.unwrap();
-                        std::fs::copy(file.path(), left.path().join(file.file_name())).unwrap();
+                    std::fs::create_dir(left.path().join("yapstack.db.converting")).unwrap();
+                    for folder in ["", "yapstack.db.converting"] {
+                        for file in std::fs::read_dir(dir.path().join(folder)).unwrap() {
+                            let file = file.unwrap();
+                            if file.file_type().unwrap().is_file() {
+                                let to = left.path().join(folder).join(file.file_name());
+                                std::fs::copy(file.path(), to).unwrap();
+                            }
+                        }
                     }
                 }
             })
@@ -513,13 +555,31 @@ mod tests {
             assert!(staging_path(&left_path).exists(), "{step:?}");
 
             let db = open(&left_path);
-            assert!(!staging_path(&left_path).exists(), "{step:?}");
+            assert!(!staging_path(&left_path).parent().unwrap().exists());
             assert!(!synced(&db));
             db.insert_recorded_session(recording("c")).unwrap();
             db.convert_for_sync(ROOM, ConversionStop::new()).unwrap();
             assert_eq!(ids(&db), ["a", "b", "c"], "{step:?}");
             assert_eq!(ids(&open(&kept_copy(&left_path))), ["a", "b", "c"]);
         }
+    }
+
+    #[test]
+    fn a_copy_that_does_not_match_is_not_used() {
+        let (dir, _, db) = library(&["a"]);
+        let error = db
+            .convert(ROOM, &ConversionStop::default(), &|at| {
+                if at == Step::Copied {
+                    Connection::open(staging_path(&dir.path().join("yapstack.db")))
+                        .and_then(|copy| copy.execute("UPDATE sessions SET title = 'Altered'", []))
+                        .unwrap();
+                }
+            })
+            .unwrap_err();
+        assert_eq!(error.to_string(), MISMATCH);
+        assert!(!synced(&db));
+        assert_eq!(db.sessions().unwrap()[0].title, "Planning");
+        assert_eq!(files(dir.path()), ["yapstack.db"]);
     }
 
     #[test]
@@ -722,18 +782,31 @@ mod tests {
 
     #[test]
     fn only_a_want_of_space_is_called_that() {
-        let explained = |room| {
-            let LibraryError::Failed { message } =
-                explain(LibraryError::new("SQL logic error"), room, 100);
-            message
-        };
+        let explained = |text: &str, room| explain(LibraryError::new(text), room, 100).to_string();
         // The app looks for "no space left".
-        assert_eq!(
-            explained(Some(99)),
-            "There is no space left to convert the library: SQL logic error"
-        );
-        assert_eq!(explained(Some(100)), "SQL logic error");
-        assert_eq!(explained(None), "SQL logic error");
+        let no_space =
+            |text: &str| format!("There is no space left to convert the library: {text}");
+        for sure in [
+            "database or disk is full",
+            "No space left on device (os error 28)",
+        ] {
+            for room in [Some(0), Some(100), None] {
+                assert_eq!(explained(sure, room), no_space(sure));
+            }
+        }
+        for vague in [
+            "SQL logic error",
+            "unable to open database file",
+            "disk I/O error",
+            "sqlite3_crsqlite_init failed (rc=1)",
+        ] {
+            assert_eq!(explained(vague, Some(99)), no_space(vague));
+            assert_eq!(explained(vague, Some(100)), vague);
+            assert_eq!(explained(vague, None), vague);
+        }
+        for other in [MISMATCH, "database is locked", "no such table: notes"] {
+            assert_eq!(explained(other, Some(0)), other);
+        }
 
         let (_dir, path, _db) = library(&["a"]);
         let staging = Staging::new(&path);
@@ -742,6 +815,9 @@ mod tests {
         std::fs::write(&staging.0, vec![7; 50_000_000]).unwrap();
         // The copy counts as space the conversion had. Other programs may use some meanwhile.
         assert!(staging.room().unwrap() + 40_000_000 > free);
+        staging.clear();
+        std::fs::remove_dir(staging.0.parent().unwrap()).unwrap();
+        assert!(staging.room().is_some());
     }
 
     /// Prints what a conversion costs, and checks that it asks for enough space, on a large
@@ -785,9 +861,12 @@ mod tests {
             })
             .unwrap();
         let on_disk = || -> u64 {
-            std::fs::read_dir(path.parent().unwrap())
-                .unwrap()
+            [path.parent(), staging_path(&path).parent()]
+                .into_iter()
+                .filter_map(|folder| std::fs::read_dir(folder?).ok())
+                .flatten()
                 .filter_map(|file| file.ok()?.metadata().ok())
+                .filter(|m| m.is_file())
                 .map(|m| m.len())
                 .sum()
         };

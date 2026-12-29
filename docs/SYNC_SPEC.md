@@ -666,20 +666,22 @@ account hasn't changed since the request (`start_unless_stopped`). Signing out a
 sync off take the same lock, stop the lanes, then write the session (`stop_sync`), so they win
 over an enable that is still preparing the library.
 
-**The iPhone's conversion** (`LibraryDatabase::convert_for_sync`; nothing calls it yet). The
-phone makes and converts the copy with the same code (`yapstack_sync::conversion`), but swaps
-the files its own way, since only this app opens them. It compares every converted row with
-the row it was copied from, by content: rebuilding a table renumbers its rows. If anything was saved after the copy was begun, it starts over,
-and gives up as "busy" after three tries, so a save never waits for the conversion. It then
-holds back writes and reads, closes the library, keeps an untouched copy of it as
-`yapstack.db.before-sync`, and renames the converted copy over the live file. That rename is
-the only step that changes the live path, so there is no journal: an app killed at any moment
-has its old library or the finished one, and the next open removes a leftover copy
-(`yapstack.db.converting`). If the library can't be opened again right after the rename, the
-conversion has still finished, and the next read or save opens it. It can be stopped between
-steps, and first asks for free space of six times the library: the shorter the items, the more
-a library grows, up to 4.2 times with only dictations, and the untouched copy comes on top. If
-space runs out all the same, the error says so.
+**The iPhone's conversion** (`LibraryDatabase::convert_for_sync`; nothing calls it yet).
+The phone makes and converts the copy with the same code (`yapstack_sync::conversion`),
+but swaps the files its own way, since only this app opens them. It compares every
+converted row with the row it was copied from, by content: rebuilding a table renumbers
+its rows. If anything was saved after the copy was begun, it starts over, and gives up
+as "busy" after three tries, so a save never waits for the conversion. It then holds
+back writes and reads, closes the library, keeps an untouched copy of it as
+`yapstack.db.before-sync`, and renames the converted copy over the live file. That
+rename is the only step that changes the live path, so there is no journal: an app
+killed at any moment has its old library or the finished one, and the next open removes
+a leftover copy (in the folder `yapstack.db.converting`, which the app keeps out of
+backups). If the library can't be opened again right after the rename, the conversion
+has still finished, and the next read or save opens it. It can be stopped between steps,
+and first asks for free space of six times the library: the shorter the items, the more
+a library grows, up to 4.2 times with only dictations, and the untouched copy comes on
+top. If space runs out all the same, the error says so.
 
 **A phone's library on another phone** (`yapstack_sync::device`). A phone backup brings a
 synced library to a new phone with its site id and `client_id`, and two devices writing under

@@ -42,13 +42,14 @@ struct LibrarySyncTests {
         #expect(try await launch().convertForSync() == .converted)
     }
 
-    @Test func onlyTheEarlierCopyStaysOutOfBackups() async throws {
+    @Test func onlyTheLibraryItselfIsBackedUp() async throws {
         let library = try launch()
         #expect(try await library.convertForSync() == .converted)
         func isExcluded(_ url: URL) throws -> Bool? {
             try URL(filePath: url.path).resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup
         }
         #expect(try isExcluded(library.earlierCopyURL) == true)
+        #expect(try isExcluded(library.convertingFolderURL) == true)
         #expect(try isExcluded(databaseURL) == false)
 
         // The app was stopped before it could say so.
@@ -56,8 +57,23 @@ struct LibrarySyncTests {
         var values = URLResourceValues()
         values.isExcludedFromBackup = false
         try url.setResourceValues(values)
+        let leftover = library.convertingFolderURL.appending(path: "yapstack.db")
+        try Data("unfinished".utf8).write(to: leftover)
         _ = try launch()
         #expect(try isExcluded(library.earlierCopyURL) == true)
+        #expect(!FileManager.default.fileExists(atPath: library.convertingFolderURL.path))
+    }
+
+    @Test func theCopyIsOutOfBackupsBeforeItIsMade() async throws {
+        let library = try launch()
+        let conversion = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await library.convertForSync()
+        }
+        #expect(try await conversion.value == .stopped)
+        let folder = URL(filePath: library.convertingFolderURL.path)
+        #expect(try folder.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
     }
 
     @Test func cancellingLeavesTheLibraryAsItWas() async throws {

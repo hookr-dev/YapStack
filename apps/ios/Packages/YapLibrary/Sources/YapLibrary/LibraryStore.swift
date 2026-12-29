@@ -21,7 +21,7 @@ public final class LibraryStore: Sendable {
         self.databaseURL = databaseURL
         self.recordings = recordings
         kinds = RecordingKinds(directory: recordings.directory)
-        keepEarlierCopyOutOfBackups()
+        keepCopiesOutOfBackups()
     }
 
     // MARK: Reads

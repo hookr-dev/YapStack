@@ -6,6 +6,7 @@ A capture app for meetings and voice notes. v1 records on the iPhone, transcribe
 
 ```bash
 brew install xcodegen
+rustup toolchain install nightly-2023-10-05 --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim   # cr-sqlite's, for the full build
 scripts/build-ios-ffi.sh        # from the repo root; YapPolish's Rust library (the keyboard's)
 scripts/build-ios-ffi.sh full   # YapLibrary's (the app's)
 cd apps/ios

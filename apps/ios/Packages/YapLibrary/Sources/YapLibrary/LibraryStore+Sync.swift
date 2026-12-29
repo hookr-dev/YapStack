@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 
 extension LibraryStore {
     /// Turns the library into a synced database (docs/SYNC_SPEC.md §6.1). It takes seconds for a
@@ -9,6 +10,10 @@ extension LibraryStore {
         let folder = databaseURL.deletingLastPathComponent()
         let free = try folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
             .volumeAvailableCapacityForImportantUsage ?? 0
+        // Made here, so that it is out of backups before anything is in it. If it can't be made, the
+        // conversion reports why.
+        try? FileManager.default.createDirectory(at: convertingFolderURL, withIntermediateDirectories: true)
+        keepCopiesOutOfBackups()
         let stop = ConversionStop()
         let outcome = try await withTaskCancellationHandler {
             try await Task.detached(priority: .utility) {
@@ -17,7 +22,7 @@ extension LibraryStore {
         } onCancel: {
             stop.stop()
         }
-        keepEarlierCopyOutOfBackups()
+        keepCopiesOutOfBackups()
         return outcome
     }
 
@@ -26,13 +31,26 @@ extension LibraryStore {
         databaseURL.deletingLastPathComponent().appending(path: databaseURL.lastPathComponent + ".before-sync")
     }
 
+    /// Where the copy is converted. The folder stays out of backups, not the copy: that becomes
+    /// the library, and would take the mark along.
+    var convertingFolderURL: URL {
+        databaseURL.deletingLastPathComponent()
+            .appending(path: databaseURL.lastPathComponent + ".converting", directoryHint: .isDirectory)
+    }
+
     /// iCloud needs only the library itself. Done at each launch too, in case the app was stopped
-    /// right after a conversion.
-    func keepEarlierCopyOutOfBackups() {
-        var url = earlierCopyURL
-        guard FileManager.default.fileExists(atPath: url.path) else { return }
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try? url.setResourceValues(values)
+    /// during a conversion or right after it.
+    func keepCopiesOutOfBackups() {
+        for var url in [earlierCopyURL, convertingFolderURL] where FileManager.default.fileExists(atPath: url.path) {
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            do {
+                try url.setResourceValues(values)
+            } catch {
+                Logger(subsystem: "dev.yapstack.app", category: "library").error(
+                    "Couldn't keep \(url.lastPathComponent, privacy: .public) out of backups: \(error, privacy: .public)"
+                )
+            }
+        }
     }
 }
