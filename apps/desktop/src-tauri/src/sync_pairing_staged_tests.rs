@@ -601,8 +601,8 @@ async fn yes_moves_the_anchor_forward() {
     let own = sha256_fingerprint(&public_key(&N_SEED));
     assert!(anchor.members.unwrap().iter().any(|m| m.fingerprint == own));
     // New to the account: the recovery code it finds is not announced as a change.
-    let known = device_notices::account_entry("recovery-code-known-v1:", &url, EMAIL);
-    assert_eq!(store_get(&known).unwrap().as_deref(), Some("joined"));
+    let known = device_notices::account_entry("recovery-code-v1:", &url, EMAIL);
+    assert!(store_get(&known).unwrap().unwrap().contains("Joined"));
     drop(relay);
     finish();
 }

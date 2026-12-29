@@ -2313,7 +2313,7 @@ per-(tenant, IP) limit.
 | Route | Rules |
 |---|---|
 | `POST /auth/password/check` | `{auth_key}` → `{wrapped_vault_key_password}`, or 403 `wrong_password`. The app goes on only if the wrap opens to the key it holds. Used where PD1 falls back to the password |
-| `GET /auth/recovery-code` | `{version, saved, changed_at, changed_by}` |
+| `GET /auth/recovery-code` | `{version, wrap_hash, saved, changed_at, changed_by}`, where `wrap_hash` is `SHA-256(wrapped_vault_key_recovery)` |
 | `PUT /auth/recovery-code` | §16.7 |
 
 `/sync/info` gains `recovery_code: 1`. An app that doesn't see it doesn't offer the action.
@@ -2348,9 +2348,10 @@ succeeds and changes nothing, so a lost reply can be retried. The old code works
 
 **What the app may say.** It says that a code works, or doesn't, only when the relay's answer
 proves it. It records that a code was sent before it sends it, and keeps the record until an
-answer settles it: a success that names this version and this device, or a version that shows
-another code took its place. Until then the user keeps both codes. The version doesn't name the
-code, so if two codes were sent under one version, only an answer to the request itself settles it.
+answer settles it. `GET` and `PUT` return `wrap_hash`, the hash the proof signs, and that names the
+code: two codes can have one version, when two requests race or a relay is restored. A sent code
+that isn't the current one is settled once its version is taken. Until then the user keeps both
+codes. `wrap_hash` can't test a guess at a code, because the wrap has a random nonce.
 
 **Password and code both lost, one device left.** Replace the code there, sign in with it on the
 same device (A7), and set a new password within the 15 minutes A9 allows. A device without a
@@ -2359,7 +2360,8 @@ fingerprint or face check still can't, as PD1 intends.
 **Limits.** The relay sees only the device's signature, not the identity check. So a changed app or
 malware on an active device can replace the code and then the password, and lock the user out. It
 already has the vault key. Other devices MUST therefore show that the code was changed, and on which
-device. A version lower than the last one a device knew, as after a relay is restored from a backup,
-is a change too. A device that joins the account starts from the version it finds. The old code
+device. A code other than the last one a device knew is a change, also when its version is lower or
+the same, as after a relay is restored from a backup. A device that joins the account starts from the
+code it finds. The old code
 **and** any copy of the old wrap, such as a relay backup, still open the key inside (§6.3). It is
 the current key, so they open every note, new ones too.

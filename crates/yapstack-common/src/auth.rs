@@ -246,11 +246,15 @@ pub struct PasswordCheckResponse {
 }
 
 /// `GET /auth/recovery-code`, and the answer to `PUT /auth/recovery-code`: which recovery code
-/// counts now. It says nothing about the code itself.
+/// counts now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecoveryCodeInfo {
     /// 0 for the code from sign-up, one more for each replacement.
     pub version: u64,
+    /// base64 of SHA-256 over the stored wrap, which the proof of §16.7 signs too. It names the
+    /// code, where a version doesn't: two devices, or a restored relay, can reach the same one.
+    /// It can't be used to test a guess at the code, because the wrap has a random nonce.
+    pub wrap_hash: String,
     /// False only while a code made by a vault-key rotation hasn't been confirmed.
     pub saved: bool,
     /// RFC 3339. `None` for the code from sign-up.

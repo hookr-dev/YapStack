@@ -868,12 +868,13 @@ pub struct RecoveryCodeStatusDto {
 }
 pub enum LastRecoveryCode {            // plain strings
     NeverSent,                         // it isn't active
-    Unconfirmed,                       // sent, no answer settled it: keep it and the one before it
+    Unconfirmed,                       // it or one before it was sent, unsettled: keep them all
 }
 pub enum RecoveryCodeNotice {          // shown until dismissed
     ChangedElsewhere { device: Option<String>, version: u32 },
     WentBack { version: u32 },         // the relay has an earlier code again, e.g. after a restore
     LastCodeActive { version: u32 },   // the last code shown here counts, though no answer arrived
+    EarlierCodeActive { version: u32 }, // one shown before the last one counts, though no answer arrived
     LastCodeNotActive { version: u32 },
 }
 pub enum RecoveryCodeOutcome {
