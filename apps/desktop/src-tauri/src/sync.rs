@@ -4519,9 +4519,9 @@ async fn renew() -> Result<(String, Lifetime), RefreshFailure> {
 }
 
 /// One `POST /auth/refresh`: the access token, how long it lasts, and whether it had already run
-/// out when the relay sent it. The ROTATED pair (new access + new refresh) is persisted to the store AND the
-/// in-memory cache BEFORE it returns: rotation spends the old refresh token, so losing the new
-/// one could lock the account out. NEVER logs any token.
+/// out when the relay sent it. The ROTATED pair (new access + new refresh) is persisted to the
+/// store AND the in-memory cache BEFORE it returns: rotation spends the old refresh token, so
+/// losing the new one could lock the account out. NEVER logs any token.
 async fn renew_once() -> Result<(String, Lifetime, bool), RefreshFailure> {
     const TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
     let session = load_session()
