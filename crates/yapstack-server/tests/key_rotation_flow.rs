@@ -33,7 +33,8 @@ use yapstack_crypto::rotation::{
 };
 use yapstack_crypto::{kdf, sign};
 use yapstack_server::sse::StreamEvent;
-use yapstack_server::sync::{capability, pull};
+use yapstack_server::sync::capability::{self, FloorLock};
+use yapstack_server::sync::pull;
 use yapstack_server::{build_router, db, AppState, Config};
 
 const SALT: [u8; 16] = [0x22; 16];
@@ -1321,6 +1322,43 @@ async fn a_sign_in_overtaken_by_a_rotation_gets_the_new_key() {
     assert_eq!(code(&recovered), (401, "unauthorized"));
 }
 
+/// A password change that commits while a rotation waits: the rotation still has the old
+/// password, and its wrap for it must not replace the new one.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn a_rotation_overtaken_by_a_password_change_is_refused() {
+    let r = relay().await;
+    let (a, first, second) = two_devices(&r).await;
+    let new_password = json!({
+        "auth_key": B64.encode([5; 32]), "current_auth_key": password_keys().0,
+        "wrapped_vault_key_password": B64.encode([6; WRAP_BYTES]), "vault_key_epoch": 0
+    });
+    let body = rotation(&a, &first, 0, 2, &[&first, &second]).body();
+    let mut held = r.owner.begin().await.unwrap();
+    let pid = hold_user(&mut held, &a).await;
+    let (changed, rotated, ()) = tokio::join!(
+        r.call("PUT", "/auth/password", &first.token, &[], &new_password),
+        async {
+            wait_for_queue(&r.owner, pid, 1).await;
+            r.rotate(&first, &body).await
+        },
+        async {
+            wait_for_queue(&r.owner, pid, 2).await;
+            held.commit().await.unwrap();
+        }
+    );
+    assert_eq!(changed.0, StatusCode::OK, "{}", changed.1);
+    assert_eq!(code(&rotated), (403, "wrong_password"));
+    let mut now = identity(&r, &a, &first).await;
+    now["auth_key"] = new_password["auth_key"].clone();
+    let (status, v) = r.call("POST", "/auth/login/finish", "", &[], &now).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(
+        v["wrapped_vault_key_password"],
+        new_password["wrapped_vault_key_password"]
+    );
+}
+
 /// §16.11: what alpha.14 and alpha.15, which send no level with these requests, get after the
 /// key change. A floor of 1 refuses them nothing.
 #[tokio::test]
@@ -1486,13 +1524,17 @@ async fn a_phone_waits_for_an_older_apps_pull_and_then_counts_it() {
         .fetch_one(&mut *reader)
         .await
         .unwrap();
-    let levels = capability::gate_read(&mut reader, a.tenant, Some(second.id), 1)
+    // The first thing a pull locks. The admission has to wait here, before it takes the devices.
+    capability::lock_floor(&mut reader, a.tenant, FloorLock::Share)
         .await
         .unwrap();
-    assert_eq!(levels.required_sync_capability, 0);
     let body = upload(&list(&a, 0, 2, &[&first, &second, &phone]));
     let (said, ()) = tokio::join!(put(&r, &first, LEVEL_2, &body), async {
         wait_for_queue(&r.owner, pid, 1).await;
+        let levels = capability::gate_read(&mut reader, a.tenant, Some(second.id), 1)
+            .await
+            .unwrap();
+        assert_eq!(levels.required_sync_capability, 0);
         pull::read_changes(&mut reader, a.tenant, 0, 10)
             .await
             .unwrap();
