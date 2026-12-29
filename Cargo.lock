@@ -8958,6 +8958,7 @@ dependencies = [
  "uuid",
  "yapstack-common",
  "yapstack-crypto",
+ "yapstack-schema",
  "yapstack-sync",
 ]
 

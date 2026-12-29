@@ -15,6 +15,7 @@ test-support = []
 [dependencies]
 yapstack-common = { path = "../yapstack-common" }
 yapstack-crypto = { path = "../yapstack-crypto" }
+yapstack-schema = { path = "../yapstack-schema" }
 yapstack-sync = { path = "../yapstack-sync" }
 base64 = { workspace = true }
 data-encoding = "2"
