@@ -145,9 +145,10 @@ impl AudioRingBuffer {
     pub fn info(&self) -> RingBufferInfo;
 
     // Producer API (zero-alloc, non-blocking — safe for audio callbacks)
-    pub fn write(&self, data: &[f32]);
-    pub fn write_i16(&self, data: &[i16]);   // converts via stack scratch buffer
-    pub fn write_u16(&self, data: &[u16]);   // converts via stack scratch buffer
+    // Each returns the position of the first sample written.
+    pub fn write(&self, data: &[f32]) -> usize;
+    pub fn write_i16(&self, data: &[i16]) -> usize;   // converts via stack scratch buffer
+    pub fn write_u16(&self, data: &[u16]) -> usize;   // converts via stack scratch buffer
 
     // Consumer API (allocates Vec<f32>)
     pub fn snapshot(&self, duration_seconds: f32) -> Vec<f32>;
@@ -155,6 +156,9 @@ impl AudioRingBuffer {
     pub fn snapshot_all(&self) -> Vec<f32>;
     pub fn snapshot_since(&self, since_pos: usize) -> Vec<f32>;  // clamped to capacity
     pub fn snapshot_range(&self, from_pos: usize, until_pos: usize) -> AudioRangeSnapshot;  // bounded, reports overrun
+
+    // When the held audio was captured, for matching_stretch()
+    pub fn capture_times(&self) -> CaptureTimes;
 
     // Energy (zero-allocation RMS computation directly on ring buffer)
     pub fn rms_energy_since(&self, since_pos: usize, max_samples: usize) -> Option<f32>;
@@ -180,6 +184,14 @@ pub struct AudioRangeSnapshot {
     pub overrun: bool,
 }
 ```
+
+### Capture times (`capture_times.rs`)
+
+`matching_stretch(from, range, to)` takes two buffers' `capture_times()` and returns the positions, on whole frames, that `to` captured while `from` captured `range`, with how far off the timestamps' jitter may put them. It returns `NoMatch::Interrupted` when the stretch crosses a gap, restart or clock jump, and `NoMatch::NoTimes` when either side has no usable times for it. Delays the device doesn't report are not in the uncertainty.
+
+### Echo estimate (`echo_estimate.rs`)
+
+`check_for_echo(mic, mic_rate, system)` takes mono samples of the same stretch of time and says whether the system audio is in the mic, how late and how loud. Offline only: it allocates and runs FFTs. `MicInSystemAudio` means the system track carries the user's own voice, so the mic must be left alone. `NoneDetected` doesn't prove there is no echo.
 
 ### AudioManager (`manager.rs`)
 

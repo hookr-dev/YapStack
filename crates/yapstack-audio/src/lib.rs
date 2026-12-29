@@ -1,5 +1,7 @@
 pub mod capture;
+pub mod capture_times;
 pub mod device;
+pub mod echo_estimate;
 pub mod error;
 pub mod export;
 pub mod levels;
