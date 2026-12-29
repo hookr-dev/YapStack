@@ -145,6 +145,8 @@ async-trait = { workspace = true }
 tauri = { version = "2", features = ["test"] }
 tempfile = { workspace = true }
 toml = "0.9"
+# The in-memory secret store and sample sign-in. Only here, so that no built app has them.
+yapstack-sync-client = { path = "../../../crates/yapstack-sync-client", features = ["test-support"] }
 
 [target."cfg(target_os = \"windows\")".dependencies]
 # Windows credential shim (R5). `keyring` 3.x's Windows backend hardcodes

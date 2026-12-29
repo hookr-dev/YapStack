@@ -4,3 +4,5 @@ crates/yapstack-mcp/skill/*.md text eol=lf
 # scripts, so both stay the same on a Windows checkout.
 *.sql text eol=lf
 *.sh text eol=lf
+# Files saved by earlier versions, tested byte for byte.
+crates/yapstack-sync-client/fixtures/** -text

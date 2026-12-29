@@ -5,7 +5,12 @@ version = "0.1.0"
 edition = "2021"
 license.workspace = true
 repository.workspace = true
-description = "The sync client the YapStack apps share: the session type, requests to a relay and checks on its answers, key wrapping, and the signed device list."
+description = "The sync client the YapStack apps share: the session type and its sealed file, the device identity, requests to a relay and checks on its answers, key wrapping, and the signed device list."
+
+[features]
+# The in-memory store and sample sign-in, for the tests of this crate and the apps. Only ever
+# turned on in an app's `[dev-dependencies]`, so that no built app has them.
+test-support = []
 
 [dependencies]
 yapstack-common = { path = "../yapstack-common" }
@@ -20,8 +25,10 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 # The command types the desktop exports to TypeScript. The same version as the desktop.
 specta = { version = "=2.0.0-rc.22", features = ["derive"] }
+tracing = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
 ed25519-dalek = "2"
+tempfile = { workspace = true }
 tokio = { workspace = true, features = ["net", "time"] }
