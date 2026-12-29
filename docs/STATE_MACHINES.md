@@ -70,7 +70,7 @@ The renderer listens for `transcription-engine-dropped`, but nothing in Rust emi
   - Rows with a schema gap or a crypto failure go to quarantine, never to the live tables.
   - An interrupted upload restarts from `Pending`.
   - The renderer debounces `sync://applied` with a max wait and never writes sync state.
-- **Tests.** Rust: the `tests` modules in `src-tauri/src/sync.rs` and `crates/yapstack-sync/src/`, plus `crates/yapstack-sync/tests/` and `crates/yapstack-server/tests/`. Vitest: `stores/*Sync*.test.ts`, `stores/probeRelay.test.ts`, `lib/sync*.test.ts`, `components/Sync*.test.tsx`, `components/sync/*.test.tsx`.
+- **Tests.** Rust: the `tests` modules in `src-tauri/src/sync.rs`, `crates/yapstack-sync-client/src/` and `crates/yapstack-sync/src/`, plus `crates/yapstack-sync/tests/` and `crates/yapstack-server/tests/`. Vitest: `stores/*Sync*.test.ts`, `stores/probeRelay.test.ts`, `lib/sync*.test.ts`, `components/Sync*.test.tsx`, `components/sync/*.test.tsx`.
 
 ## Update install
 

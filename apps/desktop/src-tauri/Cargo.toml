@@ -75,6 +75,7 @@ memory-stats = "1"
 # desktop debug build never pulls these, so it is unaffected by either hazard —
 # this is the deliberate isolation of the panic=abort/eh_personality shadow.
 yapstack-sync = { path = "../../../crates/yapstack-sync", optional = true }
+yapstack-sync-client = { path = "../../../crates/yapstack-sync-client", optional = true }
 yapstack-crypto = { path = "../../../crates/yapstack-crypto", optional = true }
 keyring = { version = "3", features = ["apple-native", "windows-native"], optional = true }
 rand = { version = "0.8", optional = true }
@@ -102,6 +103,7 @@ whoami = { version = "1", optional = true }
 # Off by default. See the sync deps block above and src/sync.rs for why.
 sync = [
     "dep:yapstack-sync",
+    "dep:yapstack-sync-client",
     "yapstack-schema/sync",
     "dep:yapstack-crypto",
     "dep:keyring",

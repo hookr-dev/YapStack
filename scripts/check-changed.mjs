@@ -150,7 +150,7 @@ if (rustFiles.length > 0) {
   });
   if (!crates || crates.includes("yapstack-desktop")) {
     plan.at(-1).note =
-      "The desktop crate is in scope; CI also runs `cargo test -p yapstack-desktop -p yapstack-schema --features yapstack-desktop/sync`. Run it locally if you touched sync integration or migrations.";
+      "The desktop crate is in scope; CI also runs `cargo test -p yapstack-desktop -p yapstack-schema -p yapstack-sync-client --features yapstack-desktop/sync`. Run it locally if you touched sync integration or migrations.";
   }
 }
 

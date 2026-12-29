@@ -190,14 +190,14 @@ jobs:
           cargo build -p yapstack-mcp
           cp target/debug/yapstack-mcp apps/desktop/src-tauri/binaries/yapstack-mcp-aarch64-apple-darwin
 
-      - name: Clippy (desktop and schema, sync)
-        run: cargo clippy -p yapstack-desktop -p yapstack-schema --features yapstack-desktop/sync --all-targets -- -D warnings
+      - name: Clippy (desktop, schema and sync client, sync)
+        run: cargo clippy -p yapstack-desktop -p yapstack-schema -p yapstack-sync-client --features yapstack-desktop/sync --all-targets -- -D warnings
 
       - name: Clippy (iPhone library, sync)
         run: cargo clippy -p yapstack-mobile-ffi --features sync --all-targets -- -D warnings
 
-      - name: Run tests (desktop and schema, sync)
-        run: cargo test -p yapstack-desktop -p yapstack-schema --features yapstack-desktop/sync
+      - name: Run tests (desktop, schema and sync client, sync)
+        run: cargo test -p yapstack-desktop -p yapstack-schema -p yapstack-sync-client --features yapstack-desktop/sync
 
       - name: Run tests (iPhone library, sync)
         # The same tests as the Rust (macos-latest) job, on a library turned into a synced one.
@@ -373,6 +373,12 @@ jobs:
         env:
           RUSTFLAGS: "-Clink-arg=/FORCE:MULTIPLE"
           # Gives test binaries the manifest they need to load. See the script.
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER: pwsh -NoProfile -File ${{ github.workspace }}\scripts\windows-test-runner.ps1
+
+      - name: Run the sync client's tests
+        run: cargo test -p yapstack-sync-client
+        env:
+          RUSTFLAGS: "-Clink-arg=/FORCE:MULTIPLE"
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER: pwsh -NoProfile -File ${{ github.workspace }}\scripts\windows-test-runner.ps1
 
   frontend:

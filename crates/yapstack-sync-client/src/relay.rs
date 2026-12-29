@@ -1,0 +1,322 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Requests to the relay, and what its answers mean.
+
+use std::time::Duration;
+
+use yapstack_common::auth::{
+    DevicesResponse, RefreshRequest, RosterFetchResponse, RosterUploadRequest, RosterUploadResponse,
+};
+
+use crate::types::Session;
+
+/// Why a token refresh failed — the distinction that decides whether the drain SIGNS OUT or
+/// merely RETRIES. Conflating these is the R3 HIGH bug: a spent refresh token (crash-window
+/// lockout) must sign out, but a momentary relay outage must NOT.
+#[derive(Debug)]
+pub enum RefreshFailure {
+    /// The relay REJECTED the refresh token (HTTP 401) — or there is no refresh token to
+    /// present. This is TERMINAL for the session: rotation already spent the old token, and
+    /// the relay's reuse detection (server `auth.rs` `refresh()`: a rotated/revoked token
+    /// re-presented → the WHOLE token family is revoked → 401) means no retry can ever
+    /// recover it. Only a fresh sign-in does. Carries no token material.
+    Rejected(String),
+    /// The relay was UNREACHABLE (reqwest `is_connect()` / `is_timeout()`). The refresh token
+    /// is STILL VALID — this is a connectivity blip, not auth expiry. Retry next cycle; NEVER
+    /// sign out. Surfaced as the amber "can't reach relay" state.
+    Network(String),
+    /// Any other transient failure (5xx, body decode, a local store error). The refresh token
+    /// is presumed still valid; retry next cycle. Surfaced as the "sync error" state.
+    Transient(String),
+}
+
+/// The client for requests the sync loop, Turn off sync and the status poll wait on: the
+/// transport's connect and read limits, so a relay that stops answering can't hold them.
+fn relay_client() -> reqwest::Client {
+    yapstack_sync::transport::client_with_limits(relay_limits())
+}
+
+#[cfg(not(test))]
+fn relay_limits() -> yapstack_sync::transport::Timeouts {
+    yapstack_sync::transport::Timeouts::default()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Shorter limits for a test on this thread.
+    static TEST_RELAY_LIMITS: std::cell::Cell<Option<yapstack_sync::transport::Timeouts>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn relay_limits() -> yapstack_sync::transport::Timeouts {
+    TEST_RELAY_LIMITS
+        .with(std::cell::Cell::get)
+        .unwrap_or_default()
+}
+
+/// The SSE wakeup stream, limited: a stream gone silent (no keep-alive within the read limit)
+/// ends, and the lane reconnects instead of waiting on it forever.
+pub async fn subscribe_wakeups(
+    server_url: &str,
+    bearer: &str,
+    on_wake: impl FnMut(i64),
+) -> Result<(), yapstack_sync::SyncError> {
+    yapstack_sync::transport::stream_wakeups(&relay_client(), server_url, bearer, on_wake).await
+}
+
+/// Send `POST /auth/refresh`, limited so a relay that stops answering doesn't hold the drain.
+/// `timeout` also bounds the whole request, since everyone who needs a fresh token waits on it.
+pub async fn post_refresh(
+    url: &str,
+    refresh_token: String,
+    timeout: Duration,
+) -> Result<reqwest::Response, RefreshFailure> {
+    relay_client()
+        .post(url)
+        .timeout(timeout)
+        .json(&RefreshRequest { refresh_token })
+        .send()
+        .await
+        // A connect/timeout failure means the relay is unreachable — NOT that the token is
+        // bad; the classification mirrors the T025 probe / transport layer (no string parse).
+        .map_err(|e| {
+            if e.is_connect() || e.is_timeout() {
+                RefreshFailure::Network(e.to_string())
+            } else {
+                RefreshFailure::Transient(e.to_string())
+            }
+        })
+}
+
+/// Classify a refresh response STATUS into the terminal-vs-transient decision (pure, so the
+/// "401 ⇒ sign out, 5xx ⇒ retry" rule is unit-tested without a live relay). `None` means the
+/// status is a success the caller should decode. A 401 is the relay rejecting the refresh
+/// token (reuse-detection family revocation on a spent token) → [`RefreshFailure::Rejected`];
+/// any other non-2xx is a server-side transient → [`RefreshFailure::Transient`].
+pub fn classify_refresh_status(status: reqwest::StatusCode) -> Option<RefreshFailure> {
+    if status.is_success() {
+        None
+    } else if status == reqwest::StatusCode::UNAUTHORIZED {
+        Some(RefreshFailure::Rejected(
+            "relay rejected the refresh token (401)".to_string(),
+        ))
+    } else {
+        Some(RefreshFailure::Transient(format!(
+            "relay error {}",
+            status.as_u16()
+        )))
+    }
+}
+
+/// Canonicalize a relay base URL: lowercase the case-insensitive scheme + authority (RFC 3986)
+/// and strip any trailing slash, leaving the case-sensitive path verbatim. This is the SINGLE
+/// URL-normalization site — reused for request routing AND (via `anchor_account_name`) for the
+/// per-account keychain anchor key, so https://SYNC.example.com and https://sync.example.com
+/// resolve to ONE identity instead of silently splitting into two TOFU baselines.
+pub fn base_url(url: &str) -> String {
+    let trimmed = url.trim().trim_end_matches('/');
+    match trimmed.find("://") {
+        Some(sep) => {
+            let scheme = &trimmed[..sep];
+            let rest = &trimmed[sep + 3..];
+            let (authority, path) = match rest.find('/') {
+                Some(p) => (&rest[..p], &rest[p..]),
+                None => (rest, ""),
+            };
+            format!(
+                "{}://{}{}",
+                scheme.to_ascii_lowercase(),
+                authority.to_ascii_lowercase(),
+                path
+            )
+        }
+        None => trimmed.to_ascii_lowercase(),
+    }
+}
+
+/// Send a request and decode JSON, surfacing a relay error body VERBATIM on non-2xx
+/// (never auto-routed or masked — the user fixes a broken connection, per privacy posture).
+pub async fn send_json<Resp: serde::de::DeserializeOwned>(
+    rb: reqwest::RequestBuilder,
+) -> Result<Resp, String> {
+    let resp = rb.send().await.map_err(|e| e.to_string())?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("relay error {}: {}", status.as_u16(), body.trim()));
+    }
+    resp.json::<Resp>().await.map_err(|e| e.to_string())
+}
+
+/// `GET /devices` with the session bearer (§7.5 step 3).
+pub async fn http_get_devices(session: &Session) -> Result<DevicesResponse, String> {
+    let url = format!("{}/devices", base_url(&session.server_url));
+    // Limited: Turn off sync and the status poll wait on this.
+    send_json(relay_client().get(&url).bearer_auth(&session.bearer)).await
+}
+
+/// `GET /devices/roster` with the session bearer (§7.5) — the authoritative signed roster
+/// and its anti-rollback watermarks, used to re-anchor the counter before an approval.
+pub async fn http_get_roster(session: &Session) -> Result<RosterFetchResponse, String> {
+    let url = format!("{}/devices/roster", base_url(&session.server_url));
+    send_json(
+        reqwest::Client::new()
+            .get(&url)
+            .timeout(Duration::from_secs(30))
+            .bearer_auth(&session.bearer),
+    )
+    .await
+}
+
+/// Outcome of a `PUT /devices/roster` attempt. `Conflict` is the §7.4 anti-rollback 409
+/// (our counter was not newer than the stored one) — a re-anchor-and-retry signal, not a
+/// hard error.
+pub enum RosterPutOutcome {
+    Ok(RosterUploadResponse),
+    Conflict,
+}
+
+/// `PUT /devices/roster`, distinguishing the anti-rollback 409 from other failures so the
+/// caller can re-anchor and retry ONCE. Non-2xx-non-409 bodies are surfaced verbatim
+/// (never auto-routed or masked, per privacy posture).
+pub async fn http_put_roster(
+    session: &Session,
+    req: &RosterUploadRequest,
+) -> Result<RosterPutOutcome, String> {
+    let url = format!("{}/devices/roster", base_url(&session.server_url));
+    let resp = reqwest::Client::new()
+        .put(&url)
+        .bearer_auth(&session.bearer)
+        .json(req)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::CONFLICT {
+        // An approval that names a declined request is refused with its own code (§15.10).
+        // Retrying can't change that.
+        let body = resp.text().await.unwrap_or_default();
+        if refused_as_declined(&body) {
+            return Err(DECLINED_ON_ANOTHER_DEVICE.to_string());
+        }
+        return Ok(RosterPutOutcome::Conflict);
+    }
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("relay error {}: {}", status.as_u16(), body.trim()));
+    }
+    let parsed = resp
+        .json::<RosterUploadResponse>()
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(RosterPutOutcome::Ok(parsed))
+}
+
+/// What an approval of a declined request says.
+pub const DECLINED_ON_ANOTHER_DEVICE: &str =
+    "It was declined on another device. To join, it has to ask again.";
+
+/// The `code` of a relay refusal's body, if it has one.
+pub fn refusal_code(body: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()?
+        .get("code")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// Whether a relay refusal says the request was declined.
+pub fn refused_as_declined(body: &str) -> bool {
+    refusal_code(body).as_deref() == Some("device_declined")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    /// A relay that accepts and never answers holds none of the requests that use
+    /// `relay_client`: the token refresh (retry next cycle, never a sign-out), the device list
+    /// that Turn off sync and the status poll wait on, and the SSE stream.
+    #[test]
+    fn a_silent_relay_holds_none_of_the_loops_requests() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let held: Vec<_> = listener.incoming().collect();
+            drop(held);
+        });
+        TEST_RELAY_LIMITS.with(|l| {
+            l.set(Some(yapstack_sync::transport::Timeouts {
+                connect: Duration::from_millis(500),
+                read: Duration::from_millis(400),
+                upload_idle: Duration::from_millis(400),
+            }));
+        });
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let limit = Duration::from_secs(20);
+        let started = std::time::Instant::now();
+        rt.block_on(async {
+            let url = format!("{base}/auth/refresh");
+            let refresh = tokio::time::timeout(
+                limit,
+                post_refresh(&url, "a-refresh-token".into(), Duration::from_secs(60)),
+            )
+            .await
+            .expect("the refresh waited without a limit");
+            assert!(matches!(refresh, Err(RefreshFailure::Network(_))));
+
+            let session = Session {
+                server_url: base.clone(),
+                email: "a@b.com".into(),
+                vault_key_b64: String::new(),
+                epoch: 0,
+                tenant_id: Uuid::nil(),
+                bearer: "t".into(),
+                refresh_token: None,
+                device_fingerprint: None,
+                sync_enabled: true,
+                client_id: Uuid::nil(),
+                device_sk_b64: String::new(),
+                salt_enc_b64: None,
+                roster_counter: 0,
+                roster_fingerprint: None,
+            };
+            let devices = tokio::time::timeout(limit, http_get_devices(&session))
+                .await
+                .expect("the device list waited without a limit");
+            assert!(devices.is_err());
+
+            let stream = tokio::time::timeout(limit, subscribe_wakeups(&base, "t", |_| {}))
+                .await
+                .expect("the stream waited without a limit");
+            assert!(stream.is_err());
+        });
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn refresh_status_401_is_terminal_others_transient() {
+        use reqwest::StatusCode;
+        // A success status is not a failure — the caller decodes the rotated pair.
+        assert!(classify_refresh_status(StatusCode::OK).is_none());
+        // 401 is the relay REJECTING the refresh token (reuse detection revoked the family on
+        // a spent token) — terminal, sign in again.
+        assert!(matches!(
+            classify_refresh_status(StatusCode::UNAUTHORIZED),
+            Some(RefreshFailure::Rejected(_))
+        ));
+        // Any other non-2xx is a server-side transient — retry; the refresh token is still valid.
+        assert!(matches!(
+            classify_refresh_status(StatusCode::INTERNAL_SERVER_ERROR),
+            Some(RefreshFailure::Transient(_))
+        ));
+        assert!(matches!(
+            classify_refresh_status(StatusCode::BAD_GATEWAY),
+            Some(RefreshFailure::Transient(_))
+        ));
+    }
+}
