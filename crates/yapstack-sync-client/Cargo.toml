@@ -5,7 +5,7 @@ version = "0.1.0"
 edition = "2021"
 license.workspace = true
 repository.workspace = true
-description = "The sync client the YapStack apps share: the session type, requests to a relay and checks on its answers, key wrapping, and the signed device list."
+description = "The sync client the YapStack apps share: the session type and its sealed file, the device identity, requests to a relay and checks on its answers, key wrapping, and the signed device list."
 
 [features]
 # The in-memory store and sample sign-in, for the tests of this crate and the apps. Only ever

@@ -525,6 +525,40 @@ pub fn update_session_wrapped<F: FnOnce(&mut Session)>(
 
 #[cfg(test)]
 mod tests {
+    /// `fixtures/saved-sign-in` was written by the code of those versions, run from their own
+    /// commits, for the sign-in in `test_support`.
+    #[test]
+    fn a_sign_in_saved_by_an_earlier_version_opens_unchanged() {
+        use crate::identity::load_identity_from_store;
+        use crate::secrets::*;
+        use crate::test_support::{sample_session, temp_enc_path, MemoryStore};
+
+        for version in ["alpha.14", "alpha.15", "main-63ab7dfe"] {
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("fixtures/saved-sign-in")
+                .join(version);
+            let ks = super::KeychainSessionKeyStore(MemoryStore::default());
+            for name in [KEYCHAIN_ACCOUNT_SESSION_KEY, KEYCHAIN_ACCOUNT_IDENTITY] {
+                let value = std::fs::read_to_string(dir.join(name)).unwrap();
+                ks.0.set(name, &value).unwrap();
+            }
+            let path = temp_enc_path();
+            std::fs::copy(dir.join(super::SESSION_ENC_FILENAME), &path).unwrap();
+
+            let session = super::load_session_wrapped(&ks, &path).unwrap();
+            let json = |s| serde_json::to_string(s).unwrap();
+            assert_eq!(
+                json(&session.unwrap()),
+                json(&sample_session()),
+                "{version}"
+            );
+            let identity = load_identity_from_store(&ks.0).unwrap().unwrap();
+            assert_eq!(identity.client_id, sample_session().client_id);
+            assert_eq!(identity.seed().unwrap(), [7; 32]);
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+
     mod session_store {
         use super::super::*;
         use crate::identity::DeviceIdentity;
