@@ -206,7 +206,7 @@ CI (`.github/workflows/ci-checks.yml`) runs more than `pnpm check` does on one m
 | Rust Format | Ubuntu | `cargo fmt --all -- --check`, the repo-hygiene checks (`check-changed.mjs --mechanical`) |
 | Frontend | Ubuntu, Node 24 | ESLint, typecheck, vitest (pnpm 10.28.2) |
 | Rust (macos-latest) | macOS | `cargo clippy --all -- -D warnings`, `cargo test --all`, `cargo test -p yapstack-mobile-ffi --features full` |
-| Rust sync feature (macos-latest) | macOS, plus `nightly-2023-10-05` | `cargo clippy -p yapstack-desktop -p yapstack-schema --features yapstack-desktop/sync --all-targets -- -D warnings`, `cargo test -p yapstack-desktop -p yapstack-schema --features yapstack-desktop/sync` |
+| Rust sync feature (macos-latest) | macOS, plus `nightly-2023-10-05` | `cargo clippy -p yapstack-desktop -p yapstack-schema --features yapstack-desktop/sync --all-targets -- -D warnings`, `cargo test -p yapstack-desktop -p yapstack-schema --features yapstack-desktop/sync`, clippy and tests on `yapstack-mobile-ffi --features sync` |
 | Rust fluidaudio feature (macos-26) | macOS, Xcode 26.6 pinned | `cargo clippy -p yapstack-transcription-sidecar --features webgpu,fluidaudio --all-targets -- -D warnings`, `cargo test` with the same features, a `minos 14.0` check on the sidecar |
 | Rust (windows-latest) | Windows | `cargo clippy --all -- -D warnings`, clippy on the sidecar with `--features webgpu`, `cargo test --all` |
 | Rust sync setup (windows-latest) | Windows, plus `nightly-2023-10-05` | `cargo test -p yapstack-desktop --features sync --lib`, only the tests for the library swap when sync is turned on, its rollback and its recovery |

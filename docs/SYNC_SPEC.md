@@ -169,6 +169,12 @@ app-layer passes reinstate what was stripped after each converged merge:
   `tags.name` NOCASE, `session_audio_parts(session_id, part_index)`), resolved to a
   deterministic winner from **proven-merged** columns; losers tombstone through the CRDT.
 
+**The iPhone's library** (`yapstack-mobile-ffi`, feature `sync`; the app doesn't build it
+yet). All its writes go through one `Writer`, which uses cr-sqlite only once the library is
+synced and takes the process write turn. Deleting a session deletes its rows in every child
+table in the same transaction, so they reach other devices without waiting for `cascade_gc`.
+A migration that fails stops the open, as in an unsynced phone library.
+
 ### 4.2 Local sync bookkeeping (never synced)
 
 | Table | Holds |

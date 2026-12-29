@@ -35,68 +35,69 @@ impl LibraryDatabase {
     /// nothing and returns false when the session is already saved, so a save
     /// interrupted after its commit can simply run again.
     pub fn insert_recorded_session(&self, session: RecordedSession) -> Result<bool, LibraryError> {
-        let mut conn = self.writer.lock().map_err(poisoned)?;
-        let tx = conn.transaction()?;
-        let inserted = tx.execute(
-            "INSERT INTO sessions (id, title, created_at, updated_at, source, status, \
+        self.writer.write(|tx| {
+            let inserted = tx.execute(
+                "INSERT INTO sessions (id, title, created_at, updated_at, source, status, \
              duration_seconds, total_segments, is_pinned, pinned_at, session_type) \
              VALUES (?1, ?2, datetime(?3, 'unixepoch'), datetime(?3, 'unixepoch'), 'MicOnly', \
              'completed', ?4, ?5, ?6, CASE WHEN ?6 THEN datetime('now') END, 'transcription') \
              ON CONFLICT(id) DO NOTHING",
-            params![
-                session.id,
-                session.title,
-                session.started_at,
-                session.duration_seconds,
-                session.segments.len() as i64,
-                session.pinned,
-            ],
-        )?;
-        if inserted == 0 {
-            return Ok(false);
-        }
-        {
-            let mut stmt = tx.prepare(
-                "INSERT INTO segments (id, session_id, source, text, audio_offset_seconds, \
+                params![
+                    session.id,
+                    session.title,
+                    session.started_at,
+                    session.duration_seconds,
+                    session.segments.len() as i64,
+                    session.pinned,
+                ],
+            )?;
+            if inserted == 0 {
+                return Ok(false);
+            }
+            {
+                let mut stmt = tx.prepare(
+                    "INSERT INTO segments (id, session_id, source, text, audio_offset_seconds, \
                  chunk_duration_seconds, confidence, chunk_index) \
                  VALUES (?1, ?2, 'Mic', ?3, ?4, ?5, 1.0, ?6)",
-            )?;
-            for (index, segment) in session.segments.iter().enumerate() {
-                stmt.execute(params![
-                    segment.id,
-                    session.id,
-                    segment.text,
-                    segment.offset_seconds,
-                    segment.duration_seconds,
-                    index as i64,
-                ])?;
+                )?;
+                for (index, segment) in session.segments.iter().enumerate() {
+                    stmt.execute(params![
+                        segment.id,
+                        session.id,
+                        segment.text,
+                        segment.offset_seconds,
+                        segment.duration_seconds,
+                        index as i64,
+                    ])?;
+                }
             }
-        }
-        tx.commit()?;
-        Ok(true)
+            Ok(true)
+        })
     }
 
     /// Creates a typed note: a session with no recording, as the desktop's
     /// New note does. Returns its id.
     pub fn create_typed_note(&self, title: String) -> Result<String, LibraryError> {
-        let conn = self.writer.lock().map_err(poisoned)?;
         let id = uuid::Uuid::new_v4().to_string();
-        conn.execute(
-            "INSERT INTO sessions (id, title, source, status, session_type) \
+        self.writer.write(|tx| {
+            tx.execute(
+                "INSERT INTO sessions (id, title, source, status, session_type) \
              VALUES (?1, ?2, 'MicOnly', 'completed', 'manual')",
-            params![id, title],
-        )?;
-        Ok(id)
+                params![id, title],
+            )?;
+            Ok(id)
+        })
     }
 
     /// Renames the session, as the desktop's title edit does.
     pub fn rename_session(&self, session_id: String, title: String) -> Result<(), LibraryError> {
-        let conn = self.writer.lock().map_err(poisoned)?;
-        conn.execute(
-            "UPDATE sessions SET title = ?1, updated_at = datetime('now') WHERE id = ?2",
-            params![title, session_id],
-        )?;
-        Ok(())
+        self.writer.write(|tx| {
+            tx.execute(
+                "UPDATE sessions SET title = ?1, updated_at = datetime('now') WHERE id = ?2",
+                params![title, session_id],
+            )?;
+            Ok(())
+        })
     }
 
     /// Converts `markdown` to the desktop editor's HTML, resolving `[seg:ID]`
@@ -110,71 +111,90 @@ impl LibraryDatabase {
         markdown: String,
         keep_previous_version: bool,
     ) -> Result<bool, LibraryError> {
-        let mut conn = self.writer.lock().map_err(poisoned)?;
-        let tx = conn.transaction()?;
-        let offsets: HashMap<String, f64> = {
-            let mut stmt =
-                tx.prepare("SELECT id, audio_offset_seconds FROM segments WHERE session_id = ?1")?;
-            let rows = stmt.query_map([&session_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
-            rows.collect::<rusqlite::Result<_>>()?
-        };
-        let html = markdown_to_note_html(&markdown, &|id| offsets.get(id).copied());
-        let existing: Option<(String, String)> = tx
-            .query_row(
-                "SELECT id, content FROM notes WHERE session_id = ?1",
-                [&session_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        match existing {
-            Some((_, content)) if content == html => return Ok(false),
-            Some((note_id, content)) => {
-                if keep_previous_version && !content.is_empty() {
+        self.writer.write(|tx| {
+            let offsets: HashMap<String, f64> = {
+                let mut stmt = tx.prepare(
+                    "SELECT id, audio_offset_seconds FROM segments WHERE session_id = ?1",
+                )?;
+                let rows = stmt.query_map([&session_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            let html = markdown_to_note_html(&markdown, &|id| offsets.get(id).copied());
+            let existing: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT id, content FROM notes WHERE session_id = ?1",
+                    [&session_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            match existing {
+                Some((_, content)) if content == html => return Ok(false),
+                Some((note_id, content)) => {
+                    if keep_previous_version && !content.is_empty() {
+                        tx.execute(
+                            "INSERT INTO note_versions (id, note_id, content) VALUES (?1, ?2, ?3)",
+                            params![uuid::Uuid::new_v4().to_string(), note_id, content],
+                        )?;
+                    }
                     tx.execute(
-                        "INSERT INTO note_versions (id, note_id, content) VALUES (?1, ?2, ?3)",
-                        params![uuid::Uuid::new_v4().to_string(), note_id, content],
+                        "UPDATE notes SET content = ?1, updated_at = datetime('now') WHERE id = ?2",
+                        params![html, note_id],
                     )?;
                 }
-                tx.execute(
-                    "UPDATE notes SET content = ?1, updated_at = datetime('now') WHERE id = ?2",
-                    params![html, note_id],
-                )?;
+                None => {
+                    tx.execute(
+                        "INSERT INTO notes (id, session_id, content) VALUES (?1, ?2, ?3)",
+                        params![uuid::Uuid::new_v4().to_string(), session_id, html],
+                    )?;
+                }
             }
-            None => {
-                tx.execute(
-                    "INSERT INTO notes (id, session_id, content) VALUES (?1, ?2, ?3)",
-                    params![uuid::Uuid::new_v4().to_string(), session_id, html],
-                )?;
-            }
-        }
-        tx.commit()?;
-        Ok(true)
+            Ok(true)
+        })
     }
 
     /// Pins or unpins the session, as the desktop's pin toggle does.
     pub fn set_pinned(&self, session_id: String, pinned: bool) -> Result<(), LibraryError> {
-        let conn = self.writer.lock().map_err(poisoned)?;
-        conn.execute(
-            "UPDATE sessions SET is_pinned = ?1, pinned_at = CASE WHEN ?1 THEN datetime('now') END, \
-             updated_at = datetime('now') WHERE id = ?2",
-            params![pinned, session_id],
-        )?;
-        Ok(())
+        self.writer.write(|tx| {
+            tx.execute(
+                "UPDATE sessions SET is_pinned = ?1, \
+                 pinned_at = CASE WHEN ?1 THEN datetime('now') END, \
+                 updated_at = datetime('now') WHERE id = ?2",
+                params![pinned, session_id],
+            )?;
+            Ok(())
+        })
     }
 
-    /// Deletes the session with its segments and notes. False when there was
-    /// no such session.
+    /// Deletes the session with everything that belongs to it. False when there was
+    /// no such session. The rows are deleted one table at a time because a synced
+    /// library has no foreign keys to do it, and each delete must reach other devices.
     pub fn delete_session(&self, session_id: String) -> Result<bool, LibraryError> {
-        let conn = self.writer.lock().map_err(poisoned)?;
-        Ok(conn.execute("DELETE FROM sessions WHERE id = ?1", [session_id])? > 0)
+        self.writer.write(|tx| {
+            tx.execute(
+                "DELETE FROM note_versions \
+                 WHERE note_id IN (SELECT id FROM notes WHERE session_id = ?1)",
+                [&session_id],
+            )?;
+            for table in SESSION_CHILDREN {
+                tx.execute(
+                    &format!("DELETE FROM {table} WHERE session_id = ?1"),
+                    [&session_id],
+                )?;
+            }
+            Ok(tx.execute("DELETE FROM sessions WHERE id = ?1", [&session_id])? > 0)
+        })
     }
 }
 
-pub(crate) fn poisoned<T>(_: std::sync::PoisonError<T>) -> LibraryError {
-    LibraryError::Failed {
-        message: "The library database is unavailable after an earlier failure.".into(),
-    }
-}
+/// The tables whose rows belong to one session.
+pub(crate) const SESSION_CHILDREN: [&str; 6] = [
+    "segments",
+    "notes",
+    "chat_messages",
+    "session_folders",
+    "session_tags",
+    "session_audio_parts",
+];
 
 #[cfg(test)]
 mod tests {
