@@ -43,6 +43,14 @@ pub enum AppError {
     /// their token, and only after the token is checked, so it tells nothing to anyone else.
     #[error("wrong password")]
     WrongPassword,
+    /// The recovery code was replaced meanwhile, by another device or an earlier request: HTTP
+    /// 409 `recovery_code_changed`.
+    #[error("recovery code changed")]
+    RecoveryCodeChanged,
+    /// The request was made for another vault key than the account's current one: HTTP 409
+    /// `key_epoch_stale`. Not `conflict`, which makes a client drop its unsent changes.
+    #[error("vault key epoch stale")]
+    KeyEpochStale,
     /// An approval names a device whose request was declined: HTTP 409 `device_declined`.
     #[error("device declined")]
     DeviceDeclined,
@@ -171,6 +179,16 @@ impl IntoResponse for AppError {
                 StatusCode::CONFLICT,
                 "already_written",
                 "another message is already there".into(),
+            ),
+            AppError::RecoveryCodeChanged => (
+                StatusCode::CONFLICT,
+                "recovery_code_changed",
+                "the recovery code was changed meanwhile".into(),
+            ),
+            AppError::KeyEpochStale => (
+                StatusCode::CONFLICT,
+                "key_epoch_stale",
+                "the account has another vault key".into(),
             ),
             AppError::DeviceDeclined => (
                 StatusCode::CONFLICT,

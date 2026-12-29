@@ -160,6 +160,7 @@ async fn released_migrations_never_change() {
         (17, "e0020c2d4e07698e2237a999abc6f70a"),
         (18, "c23b3ae5f614a43b81242becacec8312"),
         (19, "828339552b09fd8e32e647ff7f2fdd61"),
+        (20, "31fddc23a6f9e02894000ec233f41843"),
     ];
     let shipped: Vec<(i64, String)> = migrator()
         .await

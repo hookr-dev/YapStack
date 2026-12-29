@@ -415,6 +415,9 @@ pub(super) async fn answer_yes() -> Result<(), YesStopped> {
         if fails_at("anchor") {
             return Err("stopped".to_string());
         }
+        if !knows_account(&r.session)? {
+            super::recovery_code::note_joined(&r.session);
+        }
         store_anchor(&r.session, Some(&r.roster))?;
         if fails_at("publish") {
             return Err("stopped".to_string());

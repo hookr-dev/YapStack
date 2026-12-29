@@ -96,14 +96,112 @@ pub(super) fn save_enrolled_set() {
 }
 
 /// A fingerprint or face counts: one can be used, and the enrolled set is the saved one.
-fn biometrics_count() -> bool {
+pub(super) fn biometrics_count() -> bool {
     let (Some(now), Ok(Some(saved))) = (enrolled_set(), store_get(SAVED_SET_ENTRY)) else {
         return false;
     };
     now.as_bytes().ct_eq(saved.as_bytes()).into()
 }
 
-// ----- The checks -----
+// ----- The owner check -----
+
+/// Proof that the owner passed the check just now (PD1). Only the two checks below make one.
+pub(super) struct OwnerChecked(());
+
+pub(super) enum BiometricCheck {
+    Passed(OwnerChecked),
+    /// Cancelled, or no match.
+    NotPassed,
+    /// No fingerprint or face counts here. Ask for the account password.
+    NotAvailable,
+}
+
+/// Ask for a fingerprint or face. `reason` follows the app's name in the prompt.
+pub(super) async fn check_biometrics(reason: &str) -> BiometricCheck {
+    if !biometrics_count() {
+        return BiometricCheck::NotAvailable;
+    }
+    if !platform::ask(reason).await {
+        return BiometricCheck::NotPassed;
+    }
+    // Someone could have enrolled a finger while the prompt was open.
+    if !biometrics_count() {
+        return BiometricCheck::NotAvailable;
+    }
+    BiometricCheck::Passed(OwnerChecked(()))
+}
+
+/// What a typed account password derives to. No `Debug`: both are secret.
+pub(super) struct PasswordKeys {
+    auth_key_b64: Zeroizing<String>,
+    master_key: Zeroizing<[u8; 32]>,
+}
+
+impl PasswordKeys {
+    /// What the relay checks.
+    pub(super) fn auth_key_b64(&self) -> &str {
+        &self.auth_key_b64
+    }
+}
+
+pub(super) async fn password_keys(
+    session: &Session,
+    password: Zeroizing<String>,
+) -> Result<PasswordKeys, String> {
+    let salt = session
+        .salt_enc_b64
+        .as_deref()
+        .and_then(|b| B64.decode(b).ok())
+        .ok_or_else(|| "Sign in again first.".to_string())?;
+    let stretched = tauri::async_runtime::spawn_blocking(move || {
+        yapstack_crypto::kdf::client_stretch(password.as_bytes(), &salt).map(Zeroizing::new)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    let (auth_key, master_key) = yapstack_crypto::kdf::split_keys(&stretched);
+    let (auth_key, master_key) = (Zeroizing::new(auth_key), Zeroizing::new(master_key));
+    Ok(PasswordKeys {
+        auth_key_b64: Zeroizing::new(B64.encode(&*auth_key)),
+        master_key: Zeroizing::new(
+            master_key
+                .as_slice()
+                .try_into()
+                .map_err(|_| "master_key length".to_string())?,
+        ),
+    })
+}
+
+pub(super) enum PasswordRefused {
+    /// The wrap doesn't open.
+    Wrong,
+    /// It opens, to another vault key than the one held here.
+    OtherKey,
+}
+
+/// The relay accepted the password and returned `wrap`. The password counts only if the wrap
+/// opens to the vault key this device already holds, so a relay that waves any password through
+/// gains nothing.
+pub(super) fn check_password_wrap(
+    session: &Session,
+    keys: &PasswordKeys,
+    wrap: &[u8],
+) -> Result<OwnerChecked, PasswordRefused> {
+    let opened = unwrap_vault_key(&keys.master_key, wrap, WRAP_VAULT_PW_DOMAIN)
+        .map(Zeroizing::new)
+        .map_err(|_| PasswordRefused::Wrong)?;
+    let held = session
+        .vault_key()
+        .map(Zeroizing::new)
+        .map_err(|_| PasswordRefused::OtherKey)?;
+    if !bool::from(opened.ct_eq(&*held)) {
+        return Err(PasswordRefused::OtherKey);
+    }
+    save_enrolled_set();
+    Ok(OwnerChecked(()))
+}
+
+// ----- Adding a device -----
 
 /// What the check for the device waiting to be added will be.
 pub(super) async fn identity_check() -> Option<IdentityCheckDto> {
@@ -120,19 +218,14 @@ pub(super) async fn add_with_biometrics() -> Result<TrustedPairingDto, String> {
     let (session_id, device_key, name) = awaiting_identity()
         .await
         .ok_or_else(|| NOTHING_TO_ADD.to_string())?;
-    if !biometrics_count() {
-        return Err(USE_PASSWORD.to_string());
-    }
-    if !platform::ask(&format!(
+    match check_biometrics(&format!(
         "add the device \u{2068}{name}\u{2069} to your account"
     ))
     .await
     {
-        return Err(NOT_CHECKED.to_string());
-    }
-    // Someone could have enrolled a finger while the prompt was open.
-    if !biometrics_count() {
-        return Err(USE_PASSWORD.to_string());
+        BiometricCheck::Passed(_) => {}
+        BiometricCheck::NotPassed => return Err(NOT_CHECKED.to_string()),
+        BiometricCheck::NotAvailable => return Err(USE_PASSWORD.to_string()),
     }
     add_device(IdentityChecked::passed(session_id, device_key)).await
 }
@@ -149,40 +242,15 @@ pub(super) async fn add_with_password(password: String) -> Result<TrustedPairing
         .await
         .ok_or_else(|| NOTHING_TO_ADD.to_string())?;
     let session = load_session()?.ok_or_else(|| "Sign in again first.".to_string())?;
-    let salt = session
-        .salt_enc_b64
-        .as_deref()
-        .and_then(|b| B64.decode(b).ok())
-        .ok_or_else(|| "Sign in again first.".to_string())?;
-    let stretched = {
-        let password = password.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            yapstack_crypto::kdf::client_stretch(password.as_bytes(), &salt).map(Zeroizing::new)
-        })
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?
-    };
-    let (auth_key, master_key) = yapstack_crypto::kdf::split_keys(&stretched);
-    let (auth_key, master_key) = (Zeroizing::new(auth_key), Zeroizing::new(master_key));
-    let master_key: Zeroizing<[u8; 32]> = Zeroizing::new(
-        master_key
-            .as_slice()
-            .try_into()
-            .map_err(|_| "master_key length".to_string())?,
-    );
-    let wrap = match mailbox.password_wrap(&B64.encode(&*auth_key)).await {
+    let keys = password_keys(&session, password).await?;
+    let wrap = match mailbox.password_wrap(keys.auth_key_b64()).await {
         PasswordAnswer::Wrap(wrap) => wrap,
         PasswordAnswer::Wrong => return Err(WRONG_PASSWORD.to_string()),
         PasswordAnswer::Stop(why) => return Err(why),
     };
-    let held = Zeroizing::new(session.vault_key()?);
-    let opened = unwrap_vault_key(&master_key, &wrap, WRAP_VAULT_PW_DOMAIN).map(Zeroizing::new);
-    let same = opened.is_ok_and(|key| bool::from(key.ct_eq(&*held)));
-    if !same {
+    if check_password_wrap(&session, &keys, &wrap).is_err() {
         return Err(WRONG_PASSWORD.to_string());
     }
-    save_enrolled_set();
     add_device(IdentityChecked::passed(session_id, device_key)).await
 }
 

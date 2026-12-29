@@ -105,6 +105,8 @@ struct Relay {
     /// `/pair/password` always answers this status and code.
     password_reply: Option<(u16, &'static str)>,
     password_tries: usize,
+    /// The recovery-code routes, for the tests of that.
+    recovery: Option<recovery_code::Codes>,
 }
 
 fn signed(roster: &SignedRoster) -> (SignedRoster, String) {
@@ -124,6 +126,13 @@ impl Relay {
     }
 
     fn answer_as(&mut self, request: &str, body: &[u8], bearer: Option<&str>) -> Option<Reply> {
+        if let Some(reply) = self
+            .recovery
+            .as_mut()
+            .and_then(|codes| codes.answer(request, body, bearer))
+        {
+            return reply;
+        }
         let slot = request
             .split("slot=")
             .nth(1)
@@ -1673,3 +1682,6 @@ fn the_screens_get_camel_case_fields() {
         json!("notOffered")
     );
 }
+
+#[path = "sync_recovery_code_tests.rs"]
+mod recovery_code;

@@ -65,7 +65,8 @@
 | Turn sync **off** while staying signed in (and back on, resuming in place) | Shipped | `sync_disable`, Sync page "Turn off" |
 | Change password (from Account, or offered right after a recovery sign-in) | Shipped | `sync_change_password`, CRYPTO_SPEC §4.3 + A9 |
 | Remove another device from the account (it loses relay access; rejoining needs approval) | Shipped | `sync_remove_device`, device Details |
-| Regenerate the recovery code; rotate the vault key | **Not built**; design ratified 2026-12-28 | CRYPTO_SPEC §16 (A13, A14) |
+| Replace the recovery code from any approved device | Relay and commands built, no screen yet | `sync_make_recovery_code`, `sync_activate_recovery_code`, CRYPTO_SPEC §16.7 (A14) |
+| Rotate the vault key | **Not built**; design ratified 2026-12-28 | CRYPTO_SPEC §16 (A13) |
 | Add a device by scanning a code or pasting a one-time link | Shipped (alpha.15), computers only | `PairDevice`, `sync_pairing.rs`, CRYPTO_SPEC §15 (A11) |
 | Decline a join request | Shipped (alpha.15) | `DeviceApprovalDialog`, CRYPTO_SPEC §15.10 (A11) |
 | Notice on other devices that a device was added | Shipped (alpha.15) | `sync_device_notices.rs`, CRYPTO_SPEC §15.9 (A11) |
@@ -984,7 +985,7 @@ device. A permanently dead device leaves an interrupted row, reclaimable via the
 | Route | Auth | Purpose |
 |---|---|---|
 | `GET /health`, `GET /version` | none | liveness, build digest |
-| `GET /sync/info` | none | `protocol_version`, `min_client_version`, `engine_version`, `sign_out: 1` (this relay has `POST /auth/sign-out`), `decline: 1` (this relay has `POST /devices/decline`), `pairing: 1` (this relay pairs devices: `/pair/*` and `POST /auth/pair/finish`), optional `billing_url` — the probe sentinel |
+| `GET /sync/info` | none | `protocol_version`, `min_client_version`, `engine_version`, `sign_out: 1` (this relay has `POST /auth/sign-out`), `decline: 1` (this relay has `POST /devices/decline`), `pairing: 1` (this relay pairs devices: `/pair/*` and `POST /auth/pair/finish`), `recovery_code: 1` (this relay replaces recovery codes: `/auth/recovery-code` and `POST /auth/password/check`), optional `billing_url` — the probe sentinel |
 | `POST /auth/signup` | none; per-IP 5/min; optional `X-YapStack-Invite` | create user + workspace + first device + roster |
 | `POST /auth/login/begin` | none; per-IP 120/min | `salt_enc` or a peppered decoy, plus a single-use 5-minute proof-of-possession nonce (A10) |
 | `POST /auth/login/finish` | none; per-IP 10/min | verifier check; device identity honoured only with a valid nonce + device-key proof verified against the stored key (A10); enrol unknown device pending; tokens + wraps + roster |
@@ -997,7 +998,10 @@ device. A permanently dead device leaves an interrupted row, reclaimable via the
 | `POST /auth/pair/finish` | none; the per-network login limit of `POST /auth/login/finish` | `{email, session_id, client_id, proof}`: the paired device's one sign-in, within 10 min of its enrolment, with `signin_proof` over the stored handshake hash, verified with the key stored for that device, which must be active; returns tokens bound to it, `tenant_id`, `email`, `salt_enc` and the signed roster; deletes the permission; every refusal is the same 401 |
 | `POST /auth/sign-out` | refresh JWT in the body | ends that sign-in and the same device's older ones; the device row and the signed roster stay; always the same 200, also for a token that is unknown, used or expired |
 | `PUT /auth/password` | access JWT of an **active** device; per-(tenant, IP) 120/min; current `auth_key` or a recovery sign-in within 15 min | replaces verifier + password wrap, keeps `salt_enc` (A9); ends every sign-in but the caller's (all of the caller's device for a token without `sid`); 401 when the token's sign-in has ended |
-| `POST /auth/recover` | none; per-IP | recovery verifier check; device identity honoured only with a valid proof (A10); enrols the presented device pending with a one-shot, 15-min `recovery_grant_at` (same-account rows only, else 409; none for a removed device, but one for a declined one); recovery wrap + roster; tokens bound to the device |
+| `POST /auth/password/check` | access JWT of an **active** device whose sign-in hasn't ended; the login limit of `POST /pair/password` | `{auth_key}` checked against the verifier; returns `wrapped_vault_key_password`, or 403 `wrong_password` |
+| `GET /auth/recovery-code` | same device rule; per-(tenant, IP) 120/min | `{version, wrap_hash, saved, changed_at, changed_by}`: which code counts (`wrap_hash` names it, CRYPTO_SPEC §16.7), when it was made and on which device |
+| `PUT /auth/recovery-code` | same device rule and limit, plus the device key's `proof` (CRYPTO_SPEC §16.7) | replaces recovery wrap, salt and verifier together and clears every recovery grant and password waiver; 409 `recovery_code_changed` unless `version` is the next one, 409 `key_epoch_stale` for another epoch; the same request again succeeds and changes nothing |
+| `POST /auth/recover` | none; per-IP | recovery verifier check, repeated under the user row lock; device identity honoured only with a valid proof (A10); enrols the presented device pending with a one-shot, 15-min `recovery_grant_at` (same-account rows only, else 409; none for a removed device, but one for a declined one); recovery wrap + roster; tokens bound to the device |
 | `GET /devices` | access JWT | device index (client_id, pubkey, label, platform, status, added_at, sync_capability, capability_seen_at, declined, request_id) |
 | `GET /devices/roster` | access JWT (pending allowed) | stored signed roster + watermarks |
 | `PUT /devices/roster` | access JWT with `client_id` whose row is **active** (plus the current `auth_key` when `revoked_devices` is non-empty), or pending with a fresh `recovery_grant_at` (then exactly counter+1, same epoch, names itself, promotes nobody else) | counter strictly increases, epoch never decreases, 64-byte signature present; promotes `active_devices`; revokes `revoked_devices` (active callers only, never self) and records `removed_at`; consumes the grant. With `paired_device`, `pair_session` (hex), `pair_handshake` and `enrol_proof` (base64), all four or none, it adds a device by pairing: see below |
@@ -1083,9 +1087,9 @@ tokens. A renewal and a sign-out take the lock of their sign-in between the devi
 tokens. A password change checks its caller once it has the user row, and keeps that device
 row locked, so a removal either waits for the change or is seen by it.
 
-### 9.2 Schema (migrations 0001–0019)
+### 9.2 Schema (migrations 0001–0020)
 
-`workspaces`, `users` (verifier, salts, both wraps, recovery verifier), `workspace_members`,
+`workspaces`, `users` (verifier, salts, both wraps, recovery verifier, the recovery code's `recovery_version`, `recovery_saved`, `recovery_changed_at` and `recovery_changed_by`, `0020`), `workspace_members`,
 `devices` (pubkey, label, platform, `status` pending|active|revoked, one-shot `recovery_grant_at`, single-use `recovered_at`, `declined_at` and `request_id` (§5.4), unused `state`
 active|stale|retired, `last_seen` never updated), `device_roster` (opaque list +
 signature + counter + epoch), `refresh_tokens` (+ `reissued`, §5.8), `tenant_limits`, `tenant_usage`,
@@ -1114,6 +1118,8 @@ index over pending rows.
 
 `0019` adds `refresh_tokens.reissued` (`boolean`, default false), set on a token that a retry
 handed out again (§5.8).
+
+`0020` adds the four `recovery_*` columns on `users` (CRYPTO_SPEC §16.7).
 
 ### 9.3 Sync capability gate
 
@@ -1443,7 +1449,7 @@ points to §15. Nothing in this table is still open.
 | D10 | `self-hosting.md`, SYNC_REMEDIATION §6b: snapshot seed/join "designed and partially built, not available" | Server `POST /snapshot/presign` + `GET /snapshot`, engine `snapshot.rs`/`reconcile.rs`, transport methods; no Tauri command | **Done (78e0bf3):** `reconcile.rs` and its tests deleted; `resite_as_fresh_peer` moved to `snapshot.rs` (the shared-ancestry test needs it); snapshot seam kept for compaction (§15.F) |
 | D11 | CRYPTO_SPEC §7.5 step 3: a pending device "may pull/read" | The client refused `sync_enable` while pending; the relay gated only `PUT /devices/roster` — push, pull and audio were open to a pending token | **Done (78e0bf3, I23):** `devices::require_active_caller` gates push and audio presign (later also snapshot presign and password change); pull and audio GET stay open. `sync_enable` refuses a pending, removed or unlisted device with an honest message |
 | D12 | CRYPTO_SPEC §4.3 password change (LOCKED flow) | No endpoint, no command, no UI | **Done (7820584, A9, I25):** `PUT /auth/password`, `sync_change_password`, Account row + post-recovery offer (§5.6) |
-| D13 | CRYPTO_SPEC §4.4 vault-key rotation, §6.3 recovery-code revocation | Epoch is always 0; nothing rotates or re-wraps | Not built. The design was ratified on 2026-12-28 (CRYPTO_SPEC §16, A13 and A14); the anti-rollback plumbing (epoch in AADs, roster, session store) is in place |
+| D13 | CRYPTO_SPEC §4.4 vault-key rotation, §6.3 recovery-code revocation | Epoch is always 0; nothing rotates or re-wraps | Replacing the recovery code is built up to the commands (CRYPTO_SPEC §16.7, A14). Rotation is not built; its design was ratified on 2026-12-28 (CRYPTO_SPEC §16, A13); the anti-rollback plumbing (epoch in AADs, roster, session store) is in place |
 | D14 | CRYPTO_SPEC §7.5: recovery re-establishes the device | `sync_recover` sent no device identity; the token had no `client_id`; the device was neither enrolled nor able to write the roster | **Done (23202d2, A7, I24):** recovery enrols the device and may re-bootstrap the roster once (§5.5) |
 | D15 | CRYPTO_SPEC §10: vault key and device key live in the OS keychain | Identity in the keychain; the session (vault key + tokens) sealed in `sync-session.enc` under a keychain-held wrapping key in release; plaintext dev file in debug | **Done (c86d4eb):** CRYPTO_SPEC §10 amended (A8) to describe the sealed session store; recorded in §5.1 |
 | D16 | CRYPTO_SPEC §7.3 roster entries: `client_id, ed25519_pub, label, added_at` | Same; `platform` is device-index metadata, **not** in the signed roster | Accurate; `platform` is advisory like `label` |
