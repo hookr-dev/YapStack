@@ -45,6 +45,19 @@ pub fn load_identity_from_store(
     }
 }
 
+/// The same, but an entry that was read and can't be used counts as none: the next sign-in
+/// replaces it. Only a read that failed is an error, since the entry may be fine.
+pub fn load_identity_or_none_if_damaged(
+    store: &impl SecretStore,
+) -> Result<Option<DeviceIdentity>, String> {
+    let entry = store.get(KEYCHAIN_ACCOUNT_IDENTITY)?;
+    Ok(entry.and_then(|json| {
+        serde_json::from_str(&json)
+            .map_err(|_| tracing::warn!("sync: the device identity entry is damaged"))
+            .ok()
+    }))
+}
+
 pub fn store_identity_to_store(
     store: &impl SecretStore,
     id: &DeviceIdentity,
@@ -63,6 +76,8 @@ pub fn store_identity_to_store(
 ///  3. a freshly minted `client_id` + Ed25519 seed, PERSISTED to the identity entry before
 ///     returning so it is stable from now on.
 ///
+/// A store that couldn't be read is an error at every step, and nothing is made or saved.
+///
 /// Because the identity survives sign-out, a re-login on the SAME install presents the SAME
 /// `client_id` and is recognised as the existing device — NOT re-enrolled as PENDING. A
 /// genuinely NEW install has neither entry, so it mints a fresh id and DOES enrol as a
@@ -71,6 +86,8 @@ pub fn store_identity_to_store(
 pub fn load_or_create_device_identity(
     store: &impl SessionStore,
 ) -> Result<([u8; 32], Uuid), String> {
+    // Before anything is sent: signing in reads both, and saves over both.
+    let session = load_session(store)?;
     // 1. Authoritative identity entry.
     if let Some(id) = load_identity(store)? {
         if let Ok(seed) = id.seed() {
@@ -79,7 +96,7 @@ pub fn load_or_create_device_identity(
         // Corrupt identity entry — fall through and re-mint below.
     }
     // 2. Migrate a pre-upgrade session-only identity into the identity entry.
-    if let Some(s) = load_session(store)? {
+    if let Some(s) = session {
         if !s.device_sk_b64.is_empty() {
             let id = DeviceIdentity {
                 client_id: s.client_id,

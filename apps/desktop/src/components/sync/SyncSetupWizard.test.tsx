@@ -304,6 +304,71 @@ describe("SyncSetupWizard — sign in", () => {
     expect(within(dialog()).getByText("That password is wrong.")).toBeInTheDocument();
   });
 
+  describe("when this device's password storage can't be read", () => {
+    const UNREADABLE = "Couldn't read this device's password storage. Try again.";
+    const failOnce = (failing: string) => {
+      let failed = false;
+      invokeMock.mockImplementation(async (cmd: string) => {
+        if (cmd === failing && !failed) {
+          failed = true;
+          throw UNREADABLE;
+        }
+        if (cmd === "sync_login_begin") return { saltMismatch: false };
+        if (cmd === "sync_signup")
+          return { recoveryCode: "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", deviceFingerprint: "AAAA" };
+        return makeStatus({ roster: [SELF, PEER] });
+      });
+    };
+    /** Clicks, reads the sentence, and clicks again without typing anything. */
+    const clickTwice = async (dialog: () => HTMLElement, button: RegExp, cmd: string) => {
+      await userEvent.click(within(dialog()).getByRole("button", { name: button }));
+      expect(await within(dialog()).findByText(UNREADABLE)).toBeInTheDocument();
+      await userEvent.click(within(dialog()).getByRole("button", { name: button }));
+      await waitFor(() => expect(within(dialog()).queryByText(UNREADABLE)).not.toBeInTheDocument());
+      const sent = invokeMock.mock.calls.filter(([c]) => c === cmd).map(([, args]) => args);
+      expect(sent).toHaveLength(2);
+      expect(sent[1]).toEqual(sent[0]);
+    };
+
+    it.each(["sync_login_begin", "sync_login_finish", "sync_recover"])(
+      "%s is tried again with one click",
+      async (failing) => {
+        const { dialog } = atAccount();
+        await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
+        failOnce(failing);
+        await userEvent.type(within(dialog()).getByLabelText("Email"), "user@example.com");
+        if (failing === "sync_login_begin") return clickTwice(dialog, /Continue/, failing);
+        await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
+        if (failing === "sync_login_finish") {
+          await userEvent.type(await within(dialog()).findByLabelText(/Password for/), "hunter22");
+          return clickTwice(dialog, /Sign in/, failing);
+        }
+        await userEvent.click(
+          await within(dialog()).findByRole("button", { name: /Forgot your password/ }),
+        );
+        await userEvent.type(
+          within(dialog()).getByLabelText("Recovery code"),
+          "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567",
+        );
+        await clickTwice(dialog, /Recover/, failing);
+      },
+    );
+
+    it("creating an account is tried again with one click", async () => {
+      setup({
+        serverUrl: "https://relay.example.com",
+        relayConn: OK_CONN("https://relay.example.com"),
+      });
+      const { dialog } = renderWizard("create");
+      await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
+      failOnce("sync_signup");
+      await userEvent.type(within(dialog()).getByLabelText("Email"), "new@example.com");
+      await userEvent.type(within(dialog()).getByLabelText("Password"), "longenough");
+      await userEvent.type(within(dialog()).getByLabelText("Confirm password"), "longenough");
+      await clickTwice(dialog, /Create account/, "sync_signup");
+    });
+  });
+
   it("a well-formed but wrong recovery code is called wrong, with the Relay's answer in Details", async () => {
     const { dialog } = atAccount();
     await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
