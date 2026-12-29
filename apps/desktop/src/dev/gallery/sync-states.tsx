@@ -135,7 +135,14 @@ export function syncPage({ id, label, sync, email = EMAIL }: SyncFixture): Galle
       refreshSyncStatus: async () => {},
     }),
     commands: () => ({
-      sync_recovery_code_status: { biometrics: true, changedAt: null, waiting: false, notice: null },
+      sync_recovery_code_status: {
+        biometrics: true,
+        problem: null,
+        changedAt: null,
+        waiting: false,
+        lastCode: null,
+        notice: null,
+      },
     }),
     render: () => (
       <div className="flex h-screen bg-background text-foreground">

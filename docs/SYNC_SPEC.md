@@ -1154,16 +1154,21 @@ asks for its last 4 characters from the person's own copy, and only then calls
 `sync_activate_recovery_code`. Every outcome says which code to keep:
 
 - Closing before the switch asks first, then calls `sync_cancel_recovery_code`.
-- From the moment a switch is sent until a clear answer, the row says to keep both codes and offers
-  Try again. An answer that comes after the dialog is gone shows as a notice. Once a switch went
-  unanswered, a `notActive` answer isn't believed, because the
-  command can't look at the Relay when the sign-in is gone.
-- A code whose screen went away before the switch (the page was left or reloaded) is dropped when
-  the page is next opened, and a notice says it isn't active.
+- From the moment a switch is sent until a clear answer, the row says to keep the codes and offers
+  Try again. After a restart (`lastCode: "unconfirmed"` with nothing waiting) the same code can't be
+  sent again, so the row offers Replace, which settles it.
+- A code that waits but wasn't sent from this page (it was left before the switch, or the app
+  window reloaded) never gets a Try again: it may not have been saved. If no code is unconfirmed, a
+  notice says it isn't active, and dismissing it drops the code. Otherwise the code is dropped when
+  the page is next opened.
+- An answer that comes after the dialog is gone shows as a notice.
 
-The app keeps the "not confirmed" mark and an untold answer in memory, never the code. The notices of
-`sync_recovery_code_status` show under the status card until dismissed. The status is asked for
-when the page opens, when a switch settles, when the window gets focus and after the dialog closes.
+The app keeps the record of what was sent (CRYPTO_SPEC §16.7). The page keeps two things in memory,
+never the code: that the waiting code was sent from here, and an answer nobody has seen, because
+Rust takes a clear answer as told. When the Relay can't answer, the row shows the status's `problem`
+and still says what this device knows. The notices of `sync_recovery_code_status` show under the
+status card until dismissed. The status is asked for when the page opens, when a switch settles,
+when the window gets focus and after the dialog closes.
 
 Rust's text is shown as it is: it often ends with what to do. `describeSyncError`
 (`lib/syncErrors.ts`) replaces only text with a technical shape (Relay status, request,

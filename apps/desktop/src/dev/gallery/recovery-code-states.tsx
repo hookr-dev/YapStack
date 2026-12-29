@@ -12,8 +12,10 @@ const never = () => new Promise(() => {});
 
 const recovery = (overrides: Partial<RecoveryCodeStatusDto> = {}): RecoveryCodeStatusDto => ({
   biometrics: true,
+  problem: null,
   changedAt: null,
   waiting: false,
+  lastCode: null,
   notice: null,
   ...overrides,
 });
@@ -98,8 +100,8 @@ const notice = (n: RecoveryCodeNotice) => ({ changedAt: "2026-12-12T10:00:00Z", 
 const FIXTURES: Fixture[] = [
   { id: "row", label: "Row, code from sign-up", drive: showRow },
   { id: "row-replaced", label: "Row, replaced once", now: { changedAt: "2026-12-12T10:00:00Z" }, drive: showRow },
-  { id: "row-relay-update", label: "Row, Relay needs an update", commands: { sync_recovery_code_status: rejects({ reason: "relayNeedsUpdate" }) }, drive: showRow },
-  { id: "row-unreachable", label: "Row, Relay unreachable", commands: { sync_recovery_code_status: rejects({ reason: "unreachable" }) }, drive: showRow },
+  { id: "row-relay-update", label: "Row, Relay needs an update", now: { problem: { reason: "relayNeedsUpdate" } }, drive: showRow },
+  { id: "row-unreachable", label: "Row, Relay unreachable", now: { problem: { reason: "unreachable" } }, drive: showRow },
   {
     id: "row-unsettled",
     label: "Row, switch not confirmed",
@@ -110,7 +112,10 @@ const FIXTURES: Fixture[] = [
       await showRow();
     },
   },
+  { id: "row-restarted", label: "Row, not confirmed before a restart", now: { lastCode: "unconfirmed" }, drive: showRow },
+  { id: "row-restarted-offline", label: "Row, not confirmed before a restart, Relay unreachable", now: { lastCode: "unconfirmed", problem: { reason: "unreachable" } }, drive: showRow },
   { id: "notice-elsewhere", label: "Notice, replaced on another device", now: notice({ kind: "changedElsewhere", device: "Office PC", version: 2 }) },
+  { id: "notice-went-back", label: "Notice, Relay went back to an older code", now: notice({ kind: "wentBack", version: 2 }) },
   { id: "notice-active", label: "Notice, last code is active", now: notice({ kind: "lastCodeActive", version: 2 }) },
   { id: "notice-not-active", label: "Notice, last code isn't active", now: notice({ kind: "lastCodeNotActive", version: 2 }) },
   { id: "check", label: "1. Check, Touch ID", drive: async () => { await open(); await button("Use Touch ID"); } },
@@ -163,10 +168,11 @@ const FIXTURES: Fixture[] = [
   { id: "unknown", label: "4. Not confirmed", commands: outcome(UNCONFIRMED), drive: sendTo("Keep both codes for now") },
   { id: "unknown-again", label: "4. Not confirmed again", commands: outcome(UNCONFIRMED), drive: async () => { await sendTo("Keep both codes for now")(); await click("Try again"); await until(() => document.querySelector("[role=dialog] [role=alert]")); } },
   { id: "unknown-signed-out", label: "4. Not confirmed, signed out", commands: outcome({ outcome: "unknown", why: { reason: "signedOut" } }), drive: sendTo("Keep both codes for now") },
+  { id: "unknown-no-code", label: "4. Not confirmed, can't be sent again", commands: outcome({ outcome: "unknown", why: { reason: "noCode" } }), drive: sendTo("Keep both codes for now") },
   { id: "replaced", label: "4. Another device was first", commands: outcome({ outcome: "replaced", device: "Office PC", thisDevice: false }), drive: sendTo("The new code won't work") },
   { id: "replaced-here", label: "4. An earlier code from here was first", commands: outcome({ outcome: "replaced", device: "MacBook Pro", thisDevice: true }), drive: sendTo("The new code won't work") },
   { id: "not-active-retry", label: "4. Not active, can try again", commands: notActive({ reason: "unreachable" }, true), drive: sendTo("The new code isn't active yet") },
-  { id: "not-active", label: "4. Not active, signed out", commands: notActive({ reason: "signedOut" }), drive: sendTo("The new code won't work") },
+  { id: "not-active", label: "4. Not active, not approved", commands: notActive({ reason: "notApproved" }), drive: sendTo("The new code won't work") },
   { id: "not-active-no-code", label: "4. Not active, code dropped", commands: notActive({ reason: "noCode" }), drive: sendTo("The new code won't work") },
   { id: "not-active-failed", label: "4. Not active, technical reason", commands: notActive({ reason: "failed", message: "crypto error: AEAD open failed" }), drive: sendTo("The new code won't work") },
   { id: "narrow-notice", label: "Narrowest window, notice", narrow: true, now: notice({ kind: "changedElsewhere", device: "DESKTOP-9F3K2L1M8Q7R6T5V4W3X2Y1Z0-RESEARCH-LAB", version: 2 }) },
@@ -184,7 +190,7 @@ export const RECOVERY_CODE_STATES: GalleryState[] = FIXTURES.map((f) => ({
   commands: () => {
     let waiting = false;
     return {
-      sync_recovery_code_status: () => recovery({ ...f.now, waiting }),
+      sync_recovery_code_status: () => recovery({ ...f.now, ...(waiting && { waiting, lastCode: "unconfirmed" }) }),
       sync_make_recovery_code: { recoveryCode: CODE },
       sync_activate_recovery_code: { outcome: "active" },
       ...f.commands,
