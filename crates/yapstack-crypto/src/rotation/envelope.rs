@@ -25,8 +25,8 @@ pub struct Recipient<'a> {
     pub public_key: &'a [u8; 32],
 }
 
-/// `x_pub`. Refuses a key that doesn't decode, or is outside the main subgroup. That covers
-/// every key of small order but one, the identity, which is refused by name.
+/// `x_pub`. Refuses a key that doesn't decode, or is outside the main subgroup. `is_weak`
+/// refuses every key of small order. It is needed for the identity, which is in the subgroup.
 pub(super) fn x25519_public(ed25519_pub: &[u8; 32]) -> Result<[u8; 32], RotationError> {
     let key = VerifyingKey::from_bytes(ed25519_pub).map_err(|_| RotationError::DeviceKey)?;
     if key.is_weak() || !key.to_edwards().is_torsion_free() {

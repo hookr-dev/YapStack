@@ -816,10 +816,10 @@ impl Served {
     }
 
     fn adopt(&self) -> Result<Adopted, E> {
-        self.adopt_unless(|_| false)
+        self.adopt_after_removing(&[])
     }
 
-    fn adopt_unless(&self, was_removed: impl Fn(&RosterDeviceEntry) -> bool) -> Result<Adopted, E> {
+    fn adopt_after_removing(&self, removed_devices: &[String]) -> Result<Adopted, E> {
         // A key only this device still has, from before a restored relay.
         let mut keyring = Keyring::new();
         keyring.add(FIRST, &[1; 32]);
@@ -840,17 +840,15 @@ impl Served {
             vault_key: &key_at(FIRST),
             keyring: &keyring,
             list_counter: COUNTER,
+            removed_devices,
         }
-        .adopt(
-            &AccountKeys {
-                vault_key_epoch: self.vault_key_epoch,
-                list: &self.list,
-                list_signature: &self.list_signature,
-                wrapped_keyring: &self.wrapped_keyring,
-                envelopes: &envelopes,
-            },
-            was_removed,
-        )
+        .adopt(&AccountKeys {
+            vault_key_epoch: self.vault_key_epoch,
+            list: &self.list,
+            list_signature: &self.list_signature,
+            wrapped_keyring: &self.wrapped_keyring,
+            envelopes: &envelopes,
+        })
     }
 }
 
@@ -988,11 +986,21 @@ fn kc4_a_receiver_adopts_only_a_valid_chain() {
     for (name, served, expected) in cases {
         assert_eq!(served.adopt().err(), Some(expected), "{name}");
     }
-    let b_was_removed = |d: &RosterDeviceEntry| d.client_id.as_bytes() == &B;
-    assert_eq!(
-        rotated(3).adopt_unless(b_was_removed).err(),
-        Some(E::BringsBackRemoved)
-    );
+    // By key, so another id doesn't help. The fingerprints were made outside this crate.
+    let (a, b) = ("25ETQ2D5M6ZGUEA7".to_owned(), "KWKGWVA6F5AOSYVR".to_owned());
+    for served in [
+        rotated(3),
+        rotated(3).relist(|l| l.devices[1] = device([9; 16], &b_seed())),
+    ] {
+        let adopted = served.adopt_after_removing(&[a.clone(), b.clone()]);
+        assert_eq!(adopted.err(), Some(E::BringsBackRemoved));
+        assert!(
+            served
+                .adopt_after_removing(std::slice::from_ref(&a))
+                .is_ok(),
+            "its own"
+        );
+    }
 }
 
 fn without_envelope(i: usize) -> Served {

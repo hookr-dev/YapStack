@@ -2516,11 +2516,18 @@ everything and breaks X25519 later still lacks `K_from`, unless they also have t
 - Both sides use the X25519 step that refuses an all-zero result (`pairing/dh.rs`, §15.5).
 - Every signature by a device key is checked with strict verification, as A10 and §15.8 do today.
 
-> **For the reviewer: one key for signing and key agreement.** Noise revision 34 §14 says a
-> static key should not be used outside Noise. This departs from it: the same key signs sign-in,
-> pairing, rotation and recovery-code proofs. The case for it is Thormarker (§16.12): joint security
-> in the random oracle model for Ed25519 and an X25519-based KEM with a KDF similar to HKDF-Extract.
-> Please check that it carries over to `Npsk0` and to the messages these keys sign.
+> **One key for signing and key agreement: reviewed 2026-12-29, sound with conditions.** This is an
+> argument, not a proof. Noise revision 34 §14 says a static key should not be used outside Noise.
+> This departs from it: the same key signs sign-in, pairing, rotation and recovery-code proofs. The
+> case for it is Thormarker (§16.12): joint security in the random oracle model for Ed25519 and an
+> X25519-based KEM with a KDF similar to HKDF-Extract. That the result for that KEM carries over to
+> `Npsk0` was argued, not checked line by line. The conditions:
+>
+> - The device key MUST NOT get a second Diffie-Hellman use: no raw output, no other Noise pattern,
+>   and no KDF that leaves out the transcript.
+> - Signing MUST stay standard, deterministic Ed25519 (RFC 8032).
+> - Against the removed device the `psk` adds nothing, because that device can compute it. There the
+>   result rests on the Diffie-Hellman exchange alone.
 
 ### 16.5 What a receiver checks
 
