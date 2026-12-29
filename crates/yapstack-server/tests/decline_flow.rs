@@ -370,6 +370,9 @@ async fn a_declined_device_loses_its_sign_in_and_is_told_why() {
     let approved = a.sign_in(Uuid::new_v4(), false).await;
     let ids = [a.owner.id, approved.id];
     assert_eq!(a.put_roster(&a.owner, 1, &ids, &[]).await.0, StatusCode::OK);
+    // Its last renewal went through, but it may not have got the reply.
+    let (status, renewed) = a.refresh(&d.refresh).await;
+    assert_eq!(status, StatusCode::OK);
     assert_eq!(a.decline(&a.owner, d.id).await.0, StatusCode::OK);
 
     // While its access token still runs, the device list tells it.
@@ -382,9 +385,11 @@ async fn a_declined_device_loses_its_sign_in_and_is_told_why() {
         assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
     }
     // After that, the refused renewal does, and a removed device's says it was removed.
-    let (status, v) = a.refresh(&d.refresh).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(v["code"], "device_declined");
+    for token in [&d.refresh, renewed["refresh_token"].as_str().unwrap()] {
+        let (status, v) = a.refresh(token).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(v["code"], "device_declined");
+    }
     let (status, _) = a
         .put_roster(&a.owner, 2, &[a.owner.id], &[approved.id])
         .await;

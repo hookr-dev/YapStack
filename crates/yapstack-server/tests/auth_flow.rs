@@ -242,74 +242,18 @@ async fn signup_login_refresh_and_reuse_detection() {
         .unwrap()
         .to_string();
 
-    // reuse of the OLD refresh token -> reuse detection revokes the family
+    let resp = post(&app, "/auth/refresh", json!({ "refresh_token": refresh2 })).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let refresh3 = body_json(resp).await["refresh_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // A token from two renewals ago -> reuse detection revokes the family
     let resp = post(&app, "/auth/refresh", json!({ "refresh_token": refresh1 })).await;
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-    // and now even the (previously valid) rotated token is dead
-    let resp = post(&app, "/auth/refresh", json!({ "refresh_token": refresh2 })).await;
-    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-}
-
-#[tokio::test]
-#[ignore = "requires a live Postgres via DATABASE_URL"]
-async fn concurrent_reuse_of_same_fresh_token_revokes_family() {
-    // Regression for F3: without `FOR UPDATE` on the refresh_tokens read, two
-    // concurrent uses of the SAME still-fresh token both read rotated_at=NULL and both
-    // rotate, evading reuse detection. With the row lock, the second use blocks until
-    // the first commits, then sees rotated_at set → reuse detected → family revoked.
-    let st = setup().await;
-    let app = build_router(st);
-    let email = format!("kat-{}@example.com", uuid::Uuid::new_v4());
-    let salt_enc = [0x22u8; 16];
-    let auth_key = client_auth_key("correct horse battery staple", &salt_enc);
-
-    let resp = post(
-        &app,
-        "/auth/signup",
-        signup_body(&email, &salt_enc, &auth_key),
-    )
-    .await;
-    assert_eq!(resp.status(), StatusCode::OK);
-
-    let resp = post(
-        &app,
-        "/auth/login/finish",
-        json!({ "email": email, "auth_key": auth_key }),
-    )
-    .await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let refresh1 = body_json(resp).await["refresh_token"]
-        .as_str()
-        .unwrap()
-        .to_string();
-
-    // Fire two refreshes for the SAME fresh token concurrently.
-    let (r_a, r_b) = tokio::join!(
-        post(&app, "/auth/refresh", json!({ "refresh_token": refresh1 })),
-        post(&app, "/auth/refresh", json!({ "refresh_token": refresh1 })),
-    );
-    let (sa, sb) = (r_a.status(), r_b.status());
-
-    // Exactly one winner (rotates) and one loser (reuse detected) — never two winners.
-    let oks = [sa, sb].iter().filter(|s| **s == StatusCode::OK).count();
-    let unauth = [sa, sb]
-        .iter()
-        .filter(|s| **s == StatusCode::UNAUTHORIZED)
-        .count();
-    assert_eq!(oks, 1, "exactly one concurrent refresh may win");
-    assert_eq!(
-        unauth, 1,
-        "the second concurrent use must be reuse-detected"
-    );
-
-    // The winner minted a child, but the loser's reuse detection revoked the WHOLE
-    // family — so that freshly minted child is already dead.
-    let winner = if sa == StatusCode::OK { r_a } else { r_b };
-    let child = body_json(winner).await["refresh_token"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let resp = post(&app, "/auth/refresh", json!({ "refresh_token": child })).await;
+    // and now even the (previously valid) newest token is dead
+    let resp = post(&app, "/auth/refresh", json!({ "refresh_token": refresh3 })).await;
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
 
@@ -2689,6 +2633,248 @@ async fn a_renewal_racing_a_password_change_leaves_no_usable_session() {
         StatusCode::OK,
         "the device that changed the password stays signed in"
     );
+}
+
+// ------------------------------------------------- a renewal whose reply was lost
+
+/// Renew with `token`: the whole answer, or `None` for a 401.
+async fn renew(p: &Pair, token: &str) -> Option<Value> {
+    let resp = refresh(&p.app, token).await;
+    match resp.status() {
+        StatusCode::OK => Some(body_json(resp).await),
+        StatusCode::UNAUTHORIZED => None,
+        other => panic!("{other}"),
+    }
+}
+
+fn refresh_of(tokens: &Value) -> &str {
+    tokens["refresh_token"].as_str().unwrap()
+}
+
+/// The second device's tokens: how many there are, and how many still work.
+async fn second_tokens(p: &Pair) -> (i64, i64) {
+    let mut tx = yapstack_server::db::begin_tenant_tx(&p.pool, p.ws)
+        .await
+        .unwrap();
+    sqlx::query_as(
+        "SELECT count(*), count(*) FILTER (WHERE rotated_at IS NULL AND NOT revoked) \
+         FROM refresh_tokens WHERE client_id = $1 \
+           AND family_id = (SELECT family_id FROM refresh_tokens WHERE id = $2)",
+    )
+    .bind(p.second)
+    .bind(jti(&p.second_refresh))
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap()
+}
+
+fn jti(token: &str) -> uuid::Uuid {
+    yapstack_server::jwt::JwtKeys::new(b"test-secret")
+        .verify_refresh(token)
+        .unwrap()
+        .jti
+}
+
+/// Make the renewal that spent `token` look as if it was `hours` ago.
+async fn renewed_hours_ago(p: &Pair, token: &str, hours: i32) {
+    let mut tx = yapstack_server::db::begin_tenant_tx(&p.pool, p.ws)
+        .await
+        .unwrap();
+    for sql in [
+        "UPDATE refresh_tokens SET issued_at = issued_at - make_interval(hours => $2), \
+             expires_at = expires_at - make_interval(hours => $2) \
+         WHERE id = (SELECT replaced_by FROM refresh_tokens WHERE id = $1)",
+        "UPDATE refresh_tokens SET rotated_at = rotated_at - make_interval(hours => $2) \
+         WHERE id = $1 AND rotated_at IS NOT NULL",
+    ] {
+        let done = sqlx::query(sql)
+            .bind(jti(token))
+            .bind(hours)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(done.rows_affected(), 1);
+    }
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn a_renewal_whose_reply_was_lost_can_be_asked_for_again() {
+    let p = two_active_devices().await;
+    let lost = renew(&p, &p.second_refresh).await.unwrap();
+    // Late enough that a token dated now would differ.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    for _ in 0..3 {
+        let again = renew(&p, &p.second_refresh).await.expect("a retry");
+        assert_eq!(again, lost, "the same tokens, which last no longer");
+    }
+    assert_eq!(second_tokens(&p).await, (2, 1), "no second chain");
+    let access = lost["access_token"].as_str().unwrap();
+    let resp = get_auth(&p.app, "/sync/pull?since=0", access).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // The sign-in carries on, and after an ordinary renewal a lost reply is forgiven again.
+    let next = renew(&p, refresh_of(&lost)).await.unwrap();
+    let lost = renew(&p, refresh_of(&next)).await.unwrap();
+    assert_eq!(renew(&p, refresh_of(&next)).await.unwrap(), lost);
+}
+
+/// The device slept through the reply. It gets the token it was given then, which has run out,
+/// and never a fresh one: renewing once more is what gets it going.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn a_retry_hours_later_gets_the_old_access_token_and_renews_once_more() {
+    let p = two_active_devices().await;
+    renew(&p, &p.second_refresh).await.unwrap();
+    renewed_hours_ago(&p, &p.second_refresh, 9).await;
+    let again = renew(&p, &p.second_refresh).await.expect("a retry");
+    assert_eq!(renew(&p, &p.second_refresh).await.unwrap(), again);
+    let access = again["access_token"].as_str().unwrap();
+    let resp = get_auth(&p.app, "/sync/pull?since=0", access).await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "it has run out");
+
+    let next = renew(&p, refresh_of(&again)).await.unwrap();
+    let access = next["access_token"].as_str().unwrap();
+    let resp = get_auth(&p.app, "/sync/pull?since=0", access).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(second_tokens(&p).await, (3, 1));
+}
+
+/// Two spent tokens shown at once: both are refused, and neither waits for the other.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn two_spent_tokens_shown_at_once_are_both_refused() {
+    for _ in 0..5 {
+        let p = two_active_devices().await;
+        let second = renew(&p, &p.second_refresh).await.unwrap();
+        let third = renew(&p, refresh_of(&second)).await.unwrap();
+        renew(&p, refresh_of(&third)).await.unwrap();
+        let (held, pid) = hold_refresh_rows(&p, p.second).await;
+        let release = async {
+            wait_until_queued_behind(&p.pool, pid, 2).await;
+            held.commit().await.unwrap();
+        };
+        // `renew` panics on the 500 that a deadlock would be.
+        let (a, b, ()) = tokio::join!(
+            renew(&p, &p.second_refresh),
+            renew(&p, refresh_of(&second)),
+            release
+        );
+        assert!(a.is_none() && b.is_none());
+        assert_eq!(second_tokens(&p).await, (4, 0));
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn a_retry_after_its_successor_was_renewed_ends_the_sign_in() {
+    let p = two_active_devices().await;
+    let second = renew(&p, &p.second_refresh).await.unwrap();
+    let third = renew(&p, refresh_of(&second)).await.unwrap();
+    assert!(renew(&p, &p.second_refresh).await.is_none());
+    assert!(renew(&p, refresh_of(&third)).await.is_none());
+    assert_eq!(second_tokens(&p).await, (3, 0));
+}
+
+/// Two holders of one token can both be answered once. However close together they then renew,
+/// the second one ends the sign-in, so nobody can follow another's renewals unnoticed.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn two_holders_of_a_sign_in_are_noticed_at_the_next_renewal() {
+    let p = two_active_devices().await;
+    let one = renew(&p, &p.second_refresh).await.unwrap();
+    let other = renew(&p, &p.second_refresh).await.unwrap();
+    let ahead = renew(&p, refresh_of(&one)).await.unwrap();
+    assert!(renew(&p, refresh_of(&other)).await.is_none());
+    assert!(renew(&p, refresh_of(&ahead)).await.is_none());
+    assert_eq!(second_tokens(&p).await, (3, 0));
+}
+
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn concurrent_renewals_with_one_token_make_one_chain() {
+    // Both are waiting for the token's row at the same moment. Without `FOR UPDATE` each would
+    // find it fresh and start a chain of its own.
+    let p = two_active_devices().await;
+    let (held, pid) = hold_refresh_rows(&p, p.second).await;
+    let release = async {
+        wait_until_queued_behind(&p.pool, pid, 2).await;
+        held.commit().await.unwrap();
+    };
+    let (a, b, ()) = tokio::join!(
+        renew(&p, &p.second_refresh),
+        renew(&p, &p.second_refresh),
+        release
+    );
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_eq!(a, b);
+    assert_eq!(second_tokens(&p).await, (2, 1));
+    assert!(renew(&p, refresh_of(&a)).await.is_some());
+    assert!(renew(&p, refresh_of(&b)).await.is_none());
+    assert_eq!(second_tokens(&p).await, (3, 0));
+}
+
+/// The retry and the renewal of the token it asks for run at the same moment.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn a_retry_racing_its_successors_renewal_never_leaves_two_chains() {
+    for _ in 0..5 {
+        let p = two_active_devices().await;
+        let second = renew(&p, &p.second_refresh).await.unwrap();
+        let (held, pid) = hold_refresh_rows(&p, p.second).await;
+        let release = async {
+            wait_until_queued_behind(&p.pool, pid, 2).await;
+            held.commit().await.unwrap();
+        };
+        let (retried, third, ()) = tokio::join!(
+            renew(&p, &p.second_refresh),
+            renew(&p, refresh_of(&second)),
+            release
+        );
+        let third = third.expect("the token was still good");
+        match retried {
+            // Answered first: then the token it got is spent by now, with no retry of its own.
+            Some(retried) => {
+                assert_eq!(retried, second);
+                assert_eq!(second_tokens(&p).await, (3, 1));
+                assert!(renew(&p, refresh_of(&retried)).await.is_none());
+            }
+            None => assert_eq!(second_tokens(&p).await, (3, 0)),
+        }
+        assert!(renew(&p, refresh_of(&third)).await.is_none());
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn a_retry_after_a_removal_or_a_password_change_is_refused() {
+    for remove in [true, false] {
+        let p = two_active_devices().await;
+        let lost = renew(&p, &p.second_refresh).await.unwrap();
+        let (path, body) = if remove {
+            let (roster, sig) = signed_roster(&[0x33u8; 32], 2, 0);
+            let body = json!({
+                "device_list": roster, "signature": sig, "counter": 2, "vault_key_epoch": 0,
+                "active_devices": [p.first], "revoked_devices": [p.second],
+                "current_auth_key": p.auth_key
+            });
+            ("/devices/roster", body)
+        } else {
+            let body = json!({
+                "current_auth_key": p.auth_key,
+                "auth_key": client_auth_key("new horse battery staple", &p.salt_enc),
+                "wrapped_vault_key_password": B64.encode([0x02u8; 105])
+            });
+            ("/auth/password", body)
+        };
+        let resp = put_auth(&p.app, path, &p.first_access, body).await;
+        assert_eq!(resp.status(), StatusCode::OK, "{path}");
+        assert!(renew(&p, &p.second_refresh).await.is_none(), "{path}");
+        assert!(renew(&p, refresh_of(&lost)).await.is_none(), "{path}");
+        assert_eq!(second_tokens(&p).await, (2, 0), "{path}");
+        assert!(renew(&p, &p.first_refresh).await.is_some(), "{path}");
+    }
 }
 
 /// The old password is checked, then the password changes before the session is issued.

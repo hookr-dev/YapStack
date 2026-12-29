@@ -256,6 +256,19 @@ impl Record {
     fn learned(&mut self, now: CodeId) {
         self.sent.retain(|c| c.version > now.version);
         self.known = Known::Code(now);
+        self.told = None;
+    }
+
+    /// The last code shown is dropped, so the one `before` it is the last one again, unless the
+    /// person learned meanwhile what became of it.
+    fn put_back(&mut self, before: Option<&CodeId>) {
+        let known = match &self.known {
+            Known::Code(known) => known.version,
+            Known::First | Known::Joined => 0,
+        };
+        self.shown = before
+            .filter(|c| self.sent.contains(c) || c.version > known)
+            .cloned();
     }
 }
 
@@ -854,6 +867,7 @@ pub(super) async fn activate() -> RecoveryCodeOutcome {
         if reply.status == 200 && reply.json().is_ok_and(|info| CodeId::of(&info) == w.id) {
             settle(&s, |r| {
                 r.learned(w.id.clone());
+                r.sent.clear();
                 r.shown = None;
             });
             return RecoveryCodeOutcome::Active;
@@ -875,7 +889,7 @@ pub(super) async fn activate() -> RecoveryCodeOutcome {
         can_retry &= is_waiting(&w);
         r.sent.retain(|c| *c != w.id);
         if !can_retry {
-            r.shown.clone_from(&w.before);
+            r.put_back(w.before.as_ref());
         }
     });
     if !can_retry {
@@ -926,7 +940,7 @@ pub(super) fn cancel() {
     };
     settle(&w.session, |r| {
         if !r.sent.contains(&w.id) && r.shown.as_ref() == Some(&w.id) {
-            r.shown.clone_from(&w.before);
+            r.put_back(w.before.as_ref());
         }
     });
 }

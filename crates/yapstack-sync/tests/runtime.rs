@@ -236,19 +236,20 @@ async fn large_initial_capture_splits_into_multiple_bounded_outbox_entries() {
 
     let r = drain_once(conn, &c, &relay, client, sv, ev).await.unwrap();
 
-    let entries = count(conn, "SELECT count(*) FROM _yapstack_outbox");
-    let acked = count(conn, "SELECT count(*) FROM _yapstack_outbox WHERE acked=1");
     assert!(
-        entries >= 2,
-        "capture must split a large history into multiple entries, got {entries}"
+        r.pushed >= 2,
+        "capture must split a large history into multiple entries, got {}",
+        r.pushed
     );
-    assert_eq!(acked, entries, "every captured entry is pushed and acked");
-    assert_eq!(r.pushed as i64, entries, "drain reports all entries pushed");
-
     // The relay holds exactly the captured entries — all pushed within ONE drain cycle
     // (batched back-to-back, not one batch per cycle).
     let comp = relay.completeness().await.unwrap();
-    assert_eq!(comp.count, entries);
+    assert_eq!(comp.count, r.pushed as i64);
+    assert_eq!(
+        count(conn, "SELECT count(*) FROM _yapstack_outbox"),
+        0,
+        "an entry is removed once the relay has it"
+    );
 
     // Re-drain is a no-op: nothing new to capture or push (watermark advanced correctly).
     let r2 = drain_once(conn, &c, &relay, client, sv, ev).await.unwrap();

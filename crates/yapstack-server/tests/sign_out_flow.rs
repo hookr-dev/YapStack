@@ -178,6 +178,27 @@ async fn signing_out_ends_this_devices_sign_ins_and_nothing_else() {
     assert_eq!(a.renew(&again).await.0, StatusCode::OK);
 }
 
+/// A renewal whose reply was lost can be asked for again, but not once the device signed out,
+/// whichever of the two tokens the sign-out showed.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn a_lost_renewal_cannot_be_asked_for_again_after_signing_out() {
+    for with_the_new_one in [true, false] {
+        let a = Account::new().await;
+        let (status, renewed) = a.renew(&a.tokens).await;
+        assert_eq!(status, StatusCode::OK);
+        let shown = if with_the_new_one {
+            &renewed
+        } else {
+            &a.tokens
+        };
+        a.sign_out(&shown["refresh_token"]).await;
+        for tokens in [&a.tokens, &renewed] {
+            assert_eq!(a.renew(tokens).await.0, StatusCode::UNAUTHORIZED);
+        }
+    }
+}
+
 /// The app was offline when it signed out, and its request arrives after the next sign-in.
 #[tokio::test]
 #[ignore = "requires a live Postgres via DATABASE_URL"]

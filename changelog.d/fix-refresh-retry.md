@@ -1,0 +1,2 @@
+### Fixed
+- **A lost connection or a sleeping computer no longer signs a device out of sync.** If the connection dropped, or the computer went to sleep, just as the device renewed its sign-in, the Relay took the device's next try for someone else using a copy, and you had to sign in again. Now the device carries on. This needs the app and the Relay to be up to date, and the Relay's migrations (0019) to be run.

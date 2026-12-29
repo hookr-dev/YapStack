@@ -76,7 +76,18 @@ impl JwtKeys {
         client_id: Option<Uuid>,
         sid: Uuid,
     ) -> Result<String, jsonwebtoken::errors::Error> {
-        let now = Utc::now().timestamp();
+        self.issue_access_at(Utc::now().timestamp(), user, tenant, client_id, sid)
+    }
+
+    /// [`Self::issue_access`] as of `now` (Unix seconds).
+    pub(crate) fn issue_access_at(
+        &self,
+        now: i64,
+        user: Uuid,
+        tenant: Uuid,
+        client_id: Option<Uuid>,
+        sid: Uuid,
+    ) -> Result<String, jsonwebtoken::errors::Error> {
         let claims = AccessClaims {
             sub: user,
             tenant,
@@ -103,6 +114,19 @@ impl JwtKeys {
         jti: Uuid,
     ) -> Result<String, jsonwebtoken::errors::Error> {
         let now = Utc::now().timestamp();
+        self.issue_refresh_at(now, user, tenant, client_id, family, jti)
+    }
+
+    /// [`Self::issue_refresh`] as of `now` (Unix seconds).
+    pub(crate) fn issue_refresh_at(
+        &self,
+        now: i64,
+        user: Uuid,
+        tenant: Uuid,
+        client_id: Option<Uuid>,
+        family: Uuid,
+        jti: Uuid,
+    ) -> Result<String, jsonwebtoken::errors::Error> {
         let claims = RefreshClaims {
             sub: user,
             tenant,
