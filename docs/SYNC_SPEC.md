@@ -512,6 +512,13 @@ the renewed token, or a Relay that doesn't answer, is an error. The poll and the
 same token when it runs out, so each first tries the saved one, which the other may have renewed,
 and renews only if that is refused too. A refused saved token never ends the sign-in by itself.
 
+In the drain, a refused renewed token ends the sign-in only if it was still in date. One that ran
+out during a long cycle or a sleep is renewed again. How long it lasts is its `exp` less the `Date`
+of the renewal's answer, both by the Relay's clock, and it is counted on a clock that runs on
+during sleep and that nobody sets, so a wrong device clock doesn't matter. Without an `exp` or a
+`Date` it counts as in date. The third token in a row that runs out before a push or pull got
+anywhere with it ends the sign-in too, so a Relay that refuses everything isn't asked for ever.
+
 Once its access token has run out, a removed device can't read the list. The relay then
 refuses its renewal with the code `device_removed` in the 401 of `POST /auth/refresh`. It
 checks the refresh token's signature first, so only someone holding a refresh token issued to

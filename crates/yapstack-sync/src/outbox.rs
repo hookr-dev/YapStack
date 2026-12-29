@@ -99,6 +99,7 @@ fn b64_len(raw: usize) -> usize {
 /// single drain loop that produces it.
 #[derive(Debug, Default)]
 pub struct DrainReport {
+    /// Entries the relay took this cycle. Counted per batch, so also when a later one failed.
     pub pushed: usize,
     pub applied: usize,
     pub quarantined: usize,
@@ -751,7 +752,9 @@ async fn push_outbox_with_clock<T: SyncTransport + ?Sized>(
     transport: &T,
     now_ms: &dyn Fn() -> i64,
 ) -> Result<(usize, Option<i64>), SyncError> {
-    push_outbox_reporting(conn, client_id, transport, now_ms, &mut |_| {}).await
+    let mut report = DrainReport::default();
+    push_outbox_reporting(conn, client_id, transport, now_ms, &mut report, &mut |_| {}).await?;
+    Ok((report.pushed, report.server_max))
 }
 
 /// Remove the entries the relay stored and remember where, until a pull returns them
@@ -807,6 +810,8 @@ fn delete_acked_entries(conn: &Connection) -> Result<(), SyncError> {
 /// entries un-acked for the next cycle — no loss, no double-count (the watermark advanced at
 /// capture time, and idempotency covers re-push).
 ///
+/// Each batch the relay took is counted in `report` at once, so a later failure doesn't hide it.
+///
 /// Reports [`Progress::Pushing`] before each batch goes up, so a push in flight can be shown
 /// while it runs. `now_ms` (milliseconds) is read at the moment each raise-backoff decision
 /// is made.
@@ -815,16 +820,11 @@ async fn push_outbox_reporting<T: SyncTransport + ?Sized>(
     client_id: uuid::Uuid,
     transport: &T,
     now_ms: &dyn Fn() -> i64,
+    report: &mut DrainReport,
     on_progress: &mut dyn FnMut(Progress),
-) -> Result<(usize, Option<i64>), SyncError> {
+) -> Result<(), SyncError> {
     ensure_outbox_table(conn)?;
     delete_acked_entries(conn)?;
-    let mut total_acked = 0usize;
-    // R12: the tenant tip disclosed by the last push response this cycle. `None` when we
-    // never made a push request (empty outbox) — the caller then learns the tip from the
-    // pull instead. Every `PushResponse.max_changeset_seq` is the tenant's tip AFTER that
-    // push, so it is a fresh last-known tip for the honest up-to-date/catching-up decision.
-    let mut server_max: Option<i64> = None;
 
     loop {
         // Phase 1 — plan the next batch from cheap (seq, ciphertext length) metadata.
@@ -913,18 +913,19 @@ async fn push_outbox_reporting<T: SyncTransport + ?Sized>(
             // unreachable, `recover_from_conflict` propagates that error as push_error.
             Err(e) if crate::transport::is_conflict(&e) => {
                 recover_from_conflict(conn, client_id, transport).await?;
-                return Ok((total_acked, server_max));
+                return Ok(());
             }
             Err(e) => return Err(e),
         };
         relay_reply::check_acks(client_id, &batch_seqs, &resp)?;
-        // R12: record the tenant tip this push disclosed (monotonic, so keep the max).
-        server_max =
-            Some(server_max.map_or(resp.max_changeset_seq, |m| m.max(resp.max_changeset_seq)));
+        // R12: the tenant's tip AFTER this push, so a fresh last-known tip for the honest
+        // up-to-date/catching-up decision. An empty outbox pushes nothing, and the caller
+        // learns the tip from the pull instead.
+        fold_server_max(report, Some(resp.max_changeset_seq));
 
         // Apply the genuinely-new acks (deduplicated=false) unconditionally: these entries
         // were freshly stored under their pushed seq.
-        let mut applied = settle_acks(conn, resp.acks.iter().filter(|a| !a.deduplicated))?;
+        report.pushed += settle_acks(conn, resp.acks.iter().filter(|a| !a.deduplicated))?;
 
         // G2 — deduplicated-ack backstop (for a relay that does NOT implement G3). A
         // `deduplicated=true` ack means the relay already holds this `(client_id, client_seq)`.
@@ -953,23 +954,20 @@ async fn push_outbox_reporting<T: SyncTransport + ?Sized>(
                     "relay deduplicated a first-time push under a regressed client_seq counter; \
                      entries left UNACKED and re-queued for re-mint (silent data loss averted)"
                 );
-                total_acked += applied;
                 break;
             }
             // No regression: a benign retry — the relay already holds OUR ciphertext under this
             // seq. Ack these entries as the idempotency contract intends.
-            applied += settle_acks(conn, resp.acks.iter().filter(|a| a.deduplicated))?;
+            report.pushed += settle_acks(conn, resp.acks.iter().filter(|a| a.deduplicated))?;
         }
 
-        total_acked += applied;
-
         // Yield to pulls on a truly enormous initial sync rather than starving them.
-        if total_acked >= PUSH_MAX_ENTRIES_PER_CYCLE {
+        if report.pushed >= PUSH_MAX_ENTRIES_PER_CYCLE {
             break;
         }
     }
 
-    Ok((total_acked, server_max))
+    Ok(())
 }
 
 /// Push one single-level batch. The relay holds the only floor that authorizes it (a
@@ -1123,22 +1121,17 @@ pub async fn drain_once_with_progress<T: SyncTransport + ?Sized>(
 
     // PUSH direction: capture fresh local writes, then upload the outbox. A failure in EITHER
     // step rides on `push_error` and MUST NOT prevent the pull below (F1).
-    match push_direction(
+    if let Err(e) = push_direction(
         conn,
         cipher,
         transport,
-        client_id,
-        schema_version,
-        engine_version,
+        (client_id, schema_version, engine_version),
+        &mut report,
         on_progress,
     )
     .await
     {
-        Ok((pushed, srv_max)) => {
-            report.pushed = pushed;
-            fold_server_max(&mut report, srv_max);
-        }
-        Err(e) => report.push_error = Some(e),
+        report.push_error = Some(e);
     }
 
     // PULL direction: always attempted, even when push failed. A transport/pull error rides
@@ -1320,11 +1313,10 @@ async fn push_direction<T: SyncTransport + ?Sized>(
     conn: &Connection,
     cipher: &ChangesetCipher,
     transport: &T,
-    client_id: uuid::Uuid,
-    schema_version: i32,
-    engine_version: i32,
+    (client_id, schema_version, engine_version): (uuid::Uuid, i32, i32),
+    report: &mut DrainReport,
     on_progress: &mut dyn FnMut(Progress),
-) -> Result<(usize, Option<i64>), SyncError> {
+) -> Result<(), SyncError> {
     // G1 — before minting or pushing anything, reconcile the counter against the relay tail so
     // a regressed counter (DB restore) never emits colliding pairs. Runs exactly ONCE PER DRAIN
     // SPAWN: the reconciled marker is connection-scoped (a TEMP marker, see
@@ -1339,7 +1331,15 @@ async fn push_direction<T: SyncTransport + ?Sized>(
         reconcile_seq_counter(conn, client_id, transport).await?;
     }
     enqueue_local(conn, cipher, client_id, schema_version, engine_version)?;
-    push_outbox_reporting(conn, client_id, transport, &unix_now_ms, on_progress).await
+    push_outbox_reporting(
+        conn,
+        client_id,
+        transport,
+        &unix_now_ms,
+        report,
+        on_progress,
+    )
+    .await
 }
 
 /// Pull new changesets, decrypt, and merge them IN COMMIT ORDER, advancing the pull
@@ -2554,6 +2554,71 @@ mod tests {
         assert_eq!((reqs[0].0, reqs[1].0, reqs[2].0), (1000, 1000, 500));
     }
 
+    /// Takes `left` more pushes, then answers as for an access token that ran out.
+    struct RunsOutAfter {
+        relay: LimitAssertingTransport,
+        left: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl SyncTransport for RunsOutAfter {
+        async fn push(&self, req: PushRequest) -> Result<PushResponse, SyncError> {
+            use std::sync::atomic::Ordering::SeqCst;
+            if self.left.load(SeqCst) == 0 {
+                return Err(SyncError::Unauthorized);
+            }
+            self.left.fetch_sub(1, SeqCst);
+            self.relay.push(req).await
+        }
+        async fn pull(&self, _since: i64, _limit: i64) -> Result<PullResponse, SyncError> {
+            Err(SyncError::Unauthorized)
+        }
+        async fn completeness(&self) -> Result<CompletenessResponse, SyncError> {
+            Ok(CompletenessResponse::default())
+        }
+    }
+
+    /// The batches the relay took count although a later one failed, whatever the app writes
+    /// meanwhile; and with none taken nothing counts.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_push_that_fails_part_way_reports_what_went_up() {
+        for (batches, pushed, tip) in [(2, 2, Some(2)), (0, 0, None)] {
+            let conn = seed_outbox(&vec![vec![1u8; 700 * 1024]; 5]);
+            let t = RunsOutAfter {
+                relay: LimitAssertingTransport::default(),
+                left: batches.into(),
+            };
+            let mut report = DrainReport::default();
+            let mut added = 100;
+            let result = push_outbox_reporting(
+                &conn,
+                Uuid::from_u128(1),
+                &t,
+                &unix_now_ms,
+                &mut report,
+                &mut |_| {
+                    for _ in 0..3 {
+                        added += 1;
+                        conn.execute(
+                            "INSERT INTO _yapstack_outbox \
+                             (client_seq, ciphertext, schema_version, engine_version, acked) \
+                             VALUES (?1,zeroblob(716800),1,16003,0)",
+                            [added],
+                        )
+                        .unwrap();
+                    }
+                },
+            )
+            .await;
+            assert!(matches!(result, Err(SyncError::Unauthorized)));
+            assert_eq!((report.pushed, report.server_max), (pushed, tip));
+            assert!(
+                pending(&conn).unwrap().entries > 5,
+                "more waits than before"
+            );
+        }
+    }
+
     /// A multi-batch push reports the backlog before each batch goes up, so the caller can
     /// show it as in flight while it runs; an empty outbox reports nothing.
     #[tokio::test(flavor = "current_thread")]
@@ -2562,9 +2627,14 @@ mod tests {
         let conn = seed_outbox(&blobs);
         let t = LimitAssertingTransport::default();
         let mut seen = Vec::new();
-        push_outbox_reporting(&conn, Uuid::from_u128(2), &t, &unix_now_ms, &mut |p| {
-            seen.push(p)
-        })
+        push_outbox_reporting(
+            &conn,
+            Uuid::from_u128(2),
+            &t,
+            &unix_now_ms,
+            &mut DrainReport::default(),
+            &mut |p| seen.push(p),
+        )
         .await
         .unwrap();
         let entries: Vec<u64> = seen
@@ -2580,9 +2650,14 @@ mod tests {
         assert_eq!(entries, [2500, 1500, 500]);
 
         seen.clear();
-        push_outbox_reporting(&conn, Uuid::from_u128(2), &t, &unix_now_ms, &mut |p| {
-            seen.push(p)
-        })
+        push_outbox_reporting(
+            &conn,
+            Uuid::from_u128(2),
+            &t,
+            &unix_now_ms,
+            &mut DrainReport::default(),
+            &mut |p| seen.push(p),
+        )
         .await
         .unwrap();
         assert!(seen.is_empty(), "nothing to push, nothing reported");
