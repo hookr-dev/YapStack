@@ -1170,9 +1170,9 @@ async fn only_an_active_older_app_holds_up_the_key_change() {
             .collect::<Vec<Uuid>>()
     };
     assert_eq!(blocked(r.rotate(&first, &body).await), [second.id]);
-    // The caller counts by what it says now.
-    let both = blocked(r.rotate_at(&first, Some("1"), &body).await);
-    assert_eq!(both, [first.id, second.id]);
+    // The caller counts by what it says now, and hears about itself first.
+    let said = r.rotate_at(&first, Some("1"), &body).await;
+    assert_eq!(code(&said), (426, "update_required"));
     assert_eq!(r.rows(&a).await, before);
     assert_eq!(r.pull(&second, Some("1")).await.0, StatusCode::OK);
     assert_eq!(r.push(&second, 1, None).await.0, StatusCode::OK);
@@ -1495,7 +1495,8 @@ async fn no_phone_joins_beside_an_older_app() {
         assert_eq!(r.pull(&second, LEVEL_2).await.0, StatusCode::OK);
         for level in [ALPHA_15, Some("1")] {
             let (_, said) = try_with("android", level, 2).await;
-            assert_eq!(code(&said), (409, "sync_capability_blocked"), "{way:?}");
+            assert_eq!(code(&said), (426, "update_required"), "{way:?}");
+            assert_eq!(said.1["required_sync_capability"], 2);
         }
         assert_eq!(r.floor(&a).await, 0, "{way:?}");
 
@@ -1510,6 +1511,110 @@ async fn no_phone_joins_beside_an_older_app() {
         assert_eq!(r.floor(&a).await, 2, "{way:?}");
         assert_eq!(code(&r.pull(&second, Some("1")).await).0, 426, "{way:?}");
     }
+}
+
+/// alpha.15 takes any 409 on a device list for "the list changed" and sends it again. A phone it
+/// can't add has to be refused with a status it shows. The body is as that app writes it, and it
+/// sends no level here.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn alpha_15_is_told_to_update_when_it_approves_a_phone() {
+    let r = relay().await;
+    let (a, first, second) = two_devices(&r).await;
+    let phone = waiting(&r, &a, "ios").await;
+    let mut body = upload(&list(&a, 0, 2, &[&first, &second, &phone]));
+    body["revoked_devices"] = json!([]);
+    body["current_auth_key"] = Value::Null;
+    // Another device that is too low as well doesn't change the answer.
+    for other in [LEVEL_2, Some("1")] {
+        assert_eq!(r.pull(&second, other).await.0, StatusCode::OK);
+        let before = r.rows(&a).await;
+        let said = r
+            .call("PUT", "/devices/roster", &first.token, &[], &body)
+            .await;
+        assert_eq!(code(&said), (426, "update_required"), "{other:?}");
+        assert!(said.1.get("blockers").is_none());
+        assert_eq!(r.rows(&a).await, before);
+    }
+}
+
+/// A pull takes the floor and then its device row. A rotation that held the devices without
+/// having the floor to itself would wait for the pull while the pull waits for it.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn a_rotation_waits_for_a_pull_before_it_locks_the_devices() {
+    let r = relay().await;
+    let (a, first, second) = two_devices(&r).await;
+    // Makes the floor row. Two first uses would queue at its insert, whatever they lock.
+    assert_eq!(r.pull(&first, LEVEL_2).await.0, StatusCode::OK);
+    let mut reader = db::begin_tenant_tx(&r.st.pool, a.tenant).await.unwrap();
+    let (pid,): (i32,) = sqlx::query_as("SELECT pg_backend_pid()")
+        .fetch_one(&mut *reader)
+        .await
+        .unwrap();
+    capability::lock_floor(&mut reader, a.tenant, FloorLock::Share)
+        .await
+        .unwrap();
+    let body = rotation(&a, &first, 0, 2, &[&first, &second]).body();
+    let (said, ()) = tokio::join!(r.rotate(&first, &body), async {
+        wait_for_queue(&r.owner, pid, 1).await;
+        // The rest of the pull, with the first level this device reports.
+        capability::gate_read(&mut reader, a.tenant, Some(second.id), 2)
+            .await
+            .expect("the pull gets its device row");
+        pull::read_changes(&mut reader, a.tenant, 0, 10)
+            .await
+            .unwrap();
+        reader.commit().await.unwrap();
+    });
+    assert_eq!(said.0, StatusCode::OK, "{}", said.1);
+}
+
+/// An older app that reads the list while a rotation commits is told to update. It would call
+/// the new list forged.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn an_older_app_never_gets_the_list_of_a_rotation_in_progress() {
+    let r = relay().await;
+    let (a, first, _) = two_devices(&r).await;
+    assert_eq!(r.pull(&first, LEVEL_2).await.0, StatusCode::OK);
+    // Reads don't wait for rows, so the table stops the request where it reads the list. What a
+    // rotation commits for it is written by hand, because a rotation would stop there too.
+    let mut held = r.owner.begin().await.unwrap();
+    let (pid,): (i32,) = sqlx::query_as("SELECT pg_backend_pid()")
+        .fetch_one(&mut *held)
+        .await
+        .unwrap();
+    sqlx::query("LOCK TABLE device_roster IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let headers = [(SYNC_CAPABILITY_HEADER, ALPHA_15)];
+    let (said, ()) = tokio::join!(
+        r.call(
+            "GET",
+            "/devices/roster",
+            &first.token,
+            &headers,
+            &Value::Null
+        ),
+        async {
+            wait_for_queue(&r.owner, pid, 1).await;
+            for change in [
+                "UPDATE device_roster SET vault_key_epoch = 1 WHERE workspace_id = $1",
+                "UPDATE tenant_sync_capability SET required_sync_capability = 2 \
+                 WHERE workspace_id = $1",
+            ] {
+                sqlx::query(change)
+                    .bind(a.tenant)
+                    .execute(&mut *held)
+                    .await
+                    .unwrap();
+            }
+            held.commit().await.unwrap();
+        }
+    );
+    assert_eq!(code(&said), (426, "update_required"), "{}", said.1);
 }
 
 /// KC15: a pull of an older app that passed its check reads before the phone is in, never after.

@@ -1014,7 +1014,7 @@ device. A permanently dead device leaves an interrupted row, reclaimable via the
 | `PUT /auth/recovery-code` | same device rule and limit, plus the device key's `proof` (CRYPTO_SPEC §16.7) | replaces recovery wrap, salt and verifier together and clears every recovery grant and password waiver; 409 `recovery_code_changed` unless `version` is the next one, 409 `key_epoch_stale` for another epoch; the same request again succeeds and changes nothing |
 | `POST /auth/recovery-code/saved` | same device rule and limit as `GET` | `{version}`: the user confirmed having the code; sets `saved` and returns what `GET` does; 409 `recovery_code_changed` for another version |
 | `GET /account/keys?after=<epoch>` | same device rule and limit | `{vault_key_epoch, device_list, signature, wrapped_keyring, envelopes}` from one transaction; `envelopes` are the caller's own `{from_epoch, to_epoch, envelope}` above `after`, ascending |
-| `POST /account/rotate` | same device rule; the login limit of `POST /pair/password` | changes the vault key (CRYPTO_SPEC §16.6, §9.5 here): 200 `{vault_key_epoch, recovery_version}`; 409 `sync_capability_blocked` or `rotation_conflict`, 403 `wrong_password`, 400, 403 for a bad proof. No app calls it yet |
+| `POST /account/rotate` | same device rule; the login limit of `POST /pair/password` | changes the vault key (CRYPTO_SPEC §16.6, §9.5 here): 200 `{vault_key_epoch, recovery_version}`; 426 `update_required` if the caller reports less than level 2, 409 `sync_capability_blocked` or `rotation_conflict`, 403 `wrong_password`, 400, 403 for a bad proof. No app calls it yet |
 | `POST /auth/recover` | none; per-IP | recovery verifier check, repeated under the user row lock; device identity honoured only with a valid proof (A10); enrols the presented device pending with a one-shot, 15-min `recovery_grant_at` (same-account rows only, else 409; none for a removed device, but one for a declined one); recovery wrap + roster; tokens bound to the device |
 | `GET /devices` | access JWT | device index (client_id, pubkey, label, platform, status, added_at, sync_capability, capability_seen_at, declined, request_id) |
 | `GET /devices/roster` | access JWT (pending allowed) | stored signed roster + watermarks |
@@ -1033,8 +1033,9 @@ device. A permanently dead device leaves an interrupted row, reclaimable via the
 An access token names its sign-in in `sid`, the refresh family that issued it, so two sign-ins
 of one device in the same second still differ. `auth::require_live_sign_in` refuses a token
 whose sign-in was signed out, ended by a password change or has expired, and one from an
-older relay without `sid`. `POST /pair/session`, the pairing upload and `PUT /auth/password` call it. Every other route accepts
-such a token until it expires, as before.
+older relay without `sid`. `POST /pair/session`, the pairing upload, `PUT /auth/password`,
+`POST /auth/password/check`, the three recovery-code routes, `GET /account/keys` and
+`POST /account/rotate` call it. Every other route accepts such a token until it expires, as before.
 
 Every device-authored write is gated on the caller's device row: push, audio presign,
 snapshot presign, device decline and `PUT /auth/password` through `devices::require_active_caller`

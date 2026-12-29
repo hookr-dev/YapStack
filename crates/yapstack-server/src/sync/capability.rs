@@ -227,14 +227,16 @@ pub async fn require_level(
 
 /// Raise the floor to [`KEY_ROTATION_CAPABILITY`], if every active device seen within
 /// [`CAPABILITY_WINDOW_DAYS`] reports it (CRYPTO_SPEC §16.6). The caller counts by the level it
-/// sends now, also while it isn't active yet. Waiting and removed devices hold nothing up. A
-/// refusal changes nothing, `requested_sync_capability` included.
+/// sends now, also while it isn't active yet, and is told to update itself: apps up to alpha.15
+/// take any 409 on a device list for a list that changed, and send it again. Waiting and removed
+/// devices hold nothing up. A refusal changes nothing, `requested_sync_capability` included.
 ///
 /// `levels` come from [`lock_floor`] with [`FloorLock::Update`] in this transaction, so no pull
 /// can change a level meanwhile.
 ///
 /// # Errors
-/// [`AppError::CapabilityBlocked`] with the devices that have to update; a DB error otherwise.
+/// [`AppError::UpdateRequired`] if the caller has to update; [`AppError::CapabilityBlocked`] with
+/// the other devices that have to; a DB error otherwise.
 pub async fn raise_for_key_rotation(
     tx: &mut Transaction<'_, Postgres>,
     tenant: Uuid,
@@ -242,21 +244,22 @@ pub async fn raise_for_key_rotation(
     caller_level: i32,
     levels: SyncCapabilityLevels,
 ) -> Result<(), AppError> {
+    if caller_level < KEY_ROTATION_CAPABILITY {
+        return Err(AppError::UpdateRequired(SyncCapabilityLevels {
+            required_sync_capability: KEY_ROTATION_CAPABILITY.max(levels.required_sync_capability),
+            ..levels
+        }));
+    }
     let blockers: Vec<BlockerRow> = sqlx::query_as(
-        "SELECT client_id, label, platform, \
-                CASE WHEN client_id = $2 THEN $3 ELSE sync_capability END AS sync_capability, \
-                CASE WHEN client_id = $2 THEN now() ELSE capability_seen_at END \
-                    AS capability_seen_at \
+        "SELECT client_id, label, platform, sync_capability, capability_seen_at \
          FROM devices \
-         WHERE workspace_id = $1 \
-           AND CASE WHEN client_id = $2 THEN $3 < $4 \
-                    ELSE status = 'active' AND sync_capability < $4 \
-                         AND capability_seen_at > now() - make_interval(days => $5) END \
-         ORDER BY 5 DESC",
+         WHERE workspace_id = $1 AND client_id <> $2 AND status = 'active' \
+           AND sync_capability < $3 \
+           AND capability_seen_at > now() - make_interval(days => $4) \
+         ORDER BY capability_seen_at DESC",
     )
     .bind(tenant)
     .bind(caller)
-    .bind(caller_level)
     .bind(KEY_ROTATION_CAPABILITY)
     .bind(CAPABILITY_WINDOW_DAYS)
     .fetch_all(&mut **tx)
