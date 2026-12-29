@@ -123,6 +123,7 @@ apps/desktop/src/…              React front end
   components/SyncStatusGlyph.tsx  sidebar glyph + app-wide poll + approval toast
   stores/appStore.ts              syncConfig (persisted, no secrets), syncStatus, relayConn, sync://applied refresh
 apps/desktop/src-tauri/src/sync.rs   desktop integration: credential store, ceremonies, cutover, drain lanes, commands
+crates/yapstack-sync-client       shared by the apps: session type and its sealed file, device identity, relay requests, probe, version check, key wrapping, device-list checks
 crates/yapstack-sync              engine: library conversion, CRR schema migration, outbox, quarantine, cascade/uniqueness, audio queue + fetch, transport
 crates/yapstack-crypto            RustCrypto implementation of CRYPTO_SPEC (+ KATs)
 crates/yapstack-common            wire DTOs shared by client and relay (auth.rs, sync.rs)
@@ -171,11 +172,11 @@ app-layer passes reinstate what was stripped after each converged merge:
   `tags.name` NOCASE, `session_audio_parts(session_id, part_index)`), resolved to a
   deterministic winner from **proven-merged** columns; losers tombstone through the CRDT.
 
-**The iPhone's library** (`yapstack-mobile-ffi`, feature `sync`; the app doesn't build it
-yet). All its writes go through one `Writer`, which uses cr-sqlite only once the library is
-synced and takes the process write turn. Deleting a session deletes its rows in every child
-table in the same transaction, so they reach other devices without waiting for `cascade_gc`.
-A migration that fails stops the open, as in an unsynced phone library.
+**The iPhone's library** (`yapstack-mobile-ffi`, feature `sync`). All its writes go
+through one `Writer`, which uses cr-sqlite only once the library is synced and takes the
+process write turn. Deleting a session deletes its rows in every child table in the same
+transaction, so they reach other devices without waiting for `cascade_gc`. A migration
+that fails stops the open, as in an unsynced phone library.
 
 ### 4.2 Local sync bookkeeping (never synced)
 
@@ -523,6 +524,13 @@ the renewed token, or a Relay that doesn't answer, is an error. The poll and the
 same token when it runs out, so each first tries the saved one, which the other may have renewed,
 and renews only if that is refused too. A refused saved token never ends the sign-in by itself.
 
+In the drain, a refused renewed token ends the sign-in only if it was still in date. One that ran
+out during a long cycle or a sleep is renewed again. How long it lasts is its `exp` less the `Date`
+of the renewal's answer, both by the Relay's clock, and it is counted on a clock that runs on
+during sleep and that nobody sets, so a wrong device clock doesn't matter. Without an `exp` or a
+`Date` it counts as in date. The third token in a row that runs out before a push or pull got
+anywhere with it ends the sign-in too, so a Relay that refuses everything isn't asked for ever.
+
 Once its access token has run out, a removed device can't read the list. The relay then
 refuses its renewal with the code `device_removed` in the 401 of `POST /auth/refresh`. It
 checks the refresh token's signature first, so only someone holding a refresh token issued to
@@ -682,6 +690,35 @@ Steps 3 and 4 run under the `SyncRuntime` lock, and only if sync hasn't been sto
 account hasn't changed since the request (`start_unless_stopped`). Signing out and turning
 sync off take the same lock, stop the lanes, then write the session (`stop_sync`), so they win
 over an enable that is still preparing the library.
+
+**The iPhone's conversion** (`LibraryDatabase::convert_for_sync`; nothing calls it yet).
+The phone makes and converts the copy with the same code (`yapstack_sync::conversion`),
+but swaps the files its own way, since only this app opens them. It compares every
+converted row with the row it was copied from, by content: rebuilding a table renumbers
+its rows. If anything was saved after the copy was begun, it starts over, and gives up
+as "busy" after three tries, so a save never waits for the conversion. It then holds
+back writes and reads, closes the library, keeps an untouched copy of it as
+`yapstack.db.before-sync`, and renames the converted copy over the live file. That
+rename is the only step that changes the live path, so there is no journal: an app
+killed at any moment has its old library or the finished one, and the next open removes
+a leftover copy (in the folder `yapstack.db.converting`, which the app keeps out of
+backups). If the library can't be opened again right after the rename, the conversion
+has still finished, and the next read or save opens it. It can be stopped between steps,
+and first asks for free space of six times the library: the shorter the items, the more
+a library grows, up to 4.2 times with only dictations, and the untouched copy comes on
+top. If space runs out all the same, the error says so.
+
+**A phone's library on another phone** (`yapstack_sync::device`). A phone backup brings a
+synced library to a new phone with its site id and `client_id`, and two devices writing under
+one identity would hide each other's changes. The app therefore keeps an id that never leaves
+the phone, and the library remembers the last one it was opened with (`device_id` in
+`_yapstack_sync_meta`). Opened with a different id, it gets a new site id and `client_id`
+before its first write, its watermarks and outbox start over, and the whole library is offered
+to the relay (§6.4.1), which covers what the first phone had not sent. The account binding
+stays. The same id, or none because the app couldn't read it, changes nothing; a library with
+no id yet takes the first it is given; and a library isn't converted without one. If the app
+stops halfway, the next open starts the change again. The iPhone keeps the id in the app's own
+Keychain group, for this device only (`PhoneIdentity`). The desktop doesn't use this.
 
 There is no reverse path: once prepared, a database stays CRR-prepared. Turning sync
 off (`sync_disable`) stops the lanes and clears `sync_enabled`; it does not touch the
@@ -1411,14 +1448,14 @@ onboarding completes.
 | I18 | Audio round-trips byte-equal; wrong identity or truncation fails verification; cache is never written on failure | `audio_queue::*`, `audio_fetch::*` |
 | I19 | A pending device cannot enable sync; sign-out keeps the anchor; an account switch resets watermarks and the outbox, and sends the whole library | `sync.rs` unit tests (`reconcile_account_binding_*`, `switching_account_*`), `SyncSetupWizard.test.tsx` |
 | I20 | One status derivation with the stated precedence; "Up to date" only when nothing is pending, behind, quarantined, failing or unreachable | `syncDisplay.test.ts`, `SyncStatusGlyph.test.tsx` |
-| I21 | Failing drain cycles surface after two in a row and clear on success; a rejected refresh expires the session without a hot loop | `sync.rs` unit tests (`fail_surface_step`, `classify_refresh_status`) |
+| I21 | Failing drain cycles surface after two in a row and clear on success; a rejected refresh expires the session without a hot loop | `sync.rs` unit tests (`fail_surface_step`), `yapstack-sync-client` unit test `refresh_status_401_is_terminal_others_transient` |
 | I22 | The boot sweep never finalises or deletes a foreign recording | `db.rs` sweep matrix tests, `NoteDetailView.test.tsx` |
 | I23 | A device that is pending, revoked or not named by its sign-in cannot write, read content or learn how much there is; a removal ends its open stream, and so does its access token running out (§9.1, CRYPTO_SPEC §7.5 step 3) | `auth_flow::pending_caller_cannot_push_or_presign_active_can`, `read_access_flow.rs`, `stream_flow.rs`, `sync_e2e` `stream-expiry` |
 | I24 | A recovery sign-in enrols the device and lets it re-bootstrap the roster exactly once; the grant never lands on another account's device (§15.A) | `auth_flow::recovery_enrols_device_and_lets_it_rebootstrap_roster_once`, `recovery_cannot_arm_a_grant_on_another_accounts_device` |
 | I25 | A password change needs an active device plus the current `auth_key` or a fresh recovery waiver, keeps `salt_enc`, and revokes every other device's refresh families (§15.C) | `auth_flow::change_password_requires_reauth_or_fresh_recovery_and_keeps_salt` |
 | I26 | Removing a device revokes its access, requires re-authentication, and re-enrols it pending with no grant; the removed device is told so and refuses to enable (§15.D) | `auth_flow::device_removal_revokes_access_and_requires_reapproval`, `device_removal_reauth_and_revoked_row_edges`, `SyncTab.test.tsx` ("a removed device is told so…"), `sync::tests::removed_device`; after its sign-in runs out: `decline_flow::a_declined_device_loses_its_sign_in_and_is_told_why`, `device_list_tests::a_removed_device_says_so_after_a_restart_with_an_expired_sign_in`, `a_renewal_refused_after_removal_while_asleep_says_removed`, `an_ordinary_expiry_still_says_sign_in_again` |
 | I27 | A password holder cannot mint a token for another device's identity; a sign-in without a valid proof binds no device and cannot write or read content (§15.K) | `auth_flow::password_holder_cannot_impersonate_another_device`, `yapstack-crypto sign::login_pop_message_field_order_and_domain` |
-| I28 | The relay's plaintext roster counter must match the signature-bound one before the client signs anything (§5.4) | `sync.rs` unit test `relay_plaintext_counter_must_match_the_signed_one` |
+| I28 | The relay's plaintext roster counter must match the signature-bound one before the client signs anything (§5.4) | `yapstack-sync-client` unit test `relay_plaintext_counter_must_match_the_signed_one` |
 | I-NT2 | The full secondary-index set of a freshly migrated non-CRR DB equals the set after cutover plus migrations; a `SyncIndex` migration never stales CRR triggers and refuses every UNIQUE index (§4.3) | `r3_migration::crr_migration_preserves_secondary_indexes`, `db_service` tests `cutover_keeps_the_fresh_index_set`, `v18_restores_the_fresh_index_set_on_a_db_cut_over_without_indexes`, `sync_index_*` |
 | I29 | A row of a post-cutover table never reaches a relay whose floor is below its level: an unlisted table is level 1, capture and push never mix levels, nothing above 0 is sent before this connection has proof the relay enforces the gate, and a cached refusal only withholds (§9.3) | `schema::a_table_outside_the_cutover_set_needs_at_least_table_readiness`, `outbox::never_synced_device_holds_rows_of_a_post_cutover_table_until_the_floor_rises`, `an_accepted_raise_that_leaves_the_floor_below_proves_nothing`, `an_unreachable_relay_forgets_the_gate_proof`, `captured_levels_cut_batches_and_the_ungated_prefix_acks`, `a_relay_without_the_capability_gate_never_receives_a_gated_batch`, `the_gate_proof_is_per_connection_so_a_respawn_proves_it_again`, `a_blocked_raise_backs_off_until_the_relay_or_the_roster_changes`, `the_backoff_runs_from_when_the_refusal_arrived`, `a_pull_showing_the_floor_raised_ends_the_backoff`, `a_persisted_floor_never_authorizes_a_gated_push`, `restored_outbox_keeps_entry_levels_and_stays_held`, `restored_relay_below_the_old_floor_refuses_again`, `sync.rs` `account_switch_recaptures_gated_rows_at_their_level_and_starts_the_floor_from_nothing` |
 | I30 | A `CreateSyncTable` migration is recorded once it applies, or after a failure once its table and each of its indexes are present (on a CRR DB the table a CRR with current triggers); a run cut short reruns, one that isn't recorded is reported in lane status until that same check passes, the drain heal converts a table a run created but didn't convert, and converting never leaves `foreign_keys` changed (§4.3) | `db_service` tests `create_sync_table_*` (incl. `…refuses_an_index_name_another_table_has`), `a_failed_create_sync_table_*`, `every_create_sync_table_migration_is_crr_compatible`; `schema::ensure_crr_*`, `ensure_sync_tables_crr_*`; `sync.rs` `drain_heal_*`, `drain_connection_prep_converts_unconverted_sync_tables`; `SyncTab.test.tsx` ("a synced table whose setup didn't finish…"). Run in CI by "Rust sync feature (macos-latest)" |

@@ -2,6 +2,8 @@
 //! sign-in at the relay, and the notice that a device was added (CRYPTO_SPEC §15.9, §15.10).
 
 use super::*;
+#[cfg(test)]
+pub(super) use yapstack_sync_client::relay::DECLINED_ON_ANOTHER_DEVICE;
 
 // ----- What the relay offers -----
 
@@ -159,24 +161,6 @@ pub(super) async fn decline_device(
     Ok(build_status_dto(&load_session()?.unwrap_or(session)).await)
 }
 
-/// What an approval of a declined request says.
-pub(super) const DECLINED_ON_ANOTHER_DEVICE: &str =
-    "It was declined on another device. To join, it has to ask again.";
-
-/// The `code` of a relay refusal's body, if it has one.
-fn refusal_code(body: &str) -> Option<String> {
-    serde_json::from_str::<serde_json::Value>(body)
-        .ok()?
-        .get("code")?
-        .as_str()
-        .map(str::to_owned)
-}
-
-/// Whether a relay refusal says the request was declined.
-pub(super) fn refused_as_declined(body: &str) -> bool {
-    refusal_code(body).as_deref() == Some("device_declined")
-}
-
 // ----- A declined device -----
 
 pub(super) fn account_entry(prefix: &str, server_url: &str, email: &str) -> String {
@@ -301,15 +285,6 @@ pub(super) fn sign_out_at_relay(s: &Session) {
 }
 
 // ----- A device was added -----
-
-/// A device that appeared on a verified list since the one before it, until the person
-/// dismisses it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct AddedDevice {
-    pub name: String,
-    pub fingerprint: String,
-}
 
 const ADDED_PREFIX: &str = "added-devices-v1:";
 

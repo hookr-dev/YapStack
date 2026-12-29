@@ -712,7 +712,7 @@ fn expired_approval(w: &mut World, r: &mut Report) -> Result<(), String> {
         );
         Ok(())
     })();
-    w.own()?.set_clock("+0")?;
+    w.own()?.reset_clock()?;
     result
 }
 
@@ -774,7 +774,7 @@ fn quiet_renewal(w: &mut World, r: &mut Report) -> Result<(), String> {
         r.check(has(w, a, &after, "after"), "and they still sync");
         Ok(())
     })();
-    w.own()?.set_clock("+0")?;
+    w.own()?.reset_clock()?;
     result
 }
 
@@ -821,7 +821,7 @@ fn lost_renewal(w: &mut World, r: &mut Report) -> Result<(), String> {
         })?;
         Ok(())
     })();
-    w.own()?.set_clock("+0")?;
+    w.own()?.reset_clock()?;
     result
 }
 
@@ -875,7 +875,7 @@ fn stream_expiry(w: &mut World, r: &mut Report) -> Result<(), String> {
         );
         Ok(())
     })();
-    w.own()?.set_clock("+0")?;
+    w.own()?.reset_clock()?;
     result
 }
 
@@ -951,7 +951,7 @@ fn password_change(w: &mut World, r: &mut Report) -> Result<(), String> {
         );
         Ok(())
     })();
-    w.own()?.set_clock("+0")?;
+    w.own()?.reset_clock()?;
     result
 }
 

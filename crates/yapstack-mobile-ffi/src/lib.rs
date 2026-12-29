@@ -9,6 +9,8 @@ mod polish;
 
 #[cfg(feature = "full")]
 mod chat;
+#[cfg(feature = "sync")]
+mod convert;
 #[cfg(feature = "full")]
 mod dictations;
 #[cfg(feature = "full")]

@@ -20,6 +20,10 @@ on:
       - crates/yapstack-schema/**
       - crates/yapstack-library/**
       - crates/yapstack-duplicates/**
+      - crates/yapstack-sync/**
+      - crates/yapstack-crypto/**
+      - crates/yapstack-common/**
+      - vendor/cr-sqlite/**
       - scripts/build-ios-ffi.sh
       - Cargo.toml
       - Cargo.lock
@@ -139,11 +143,14 @@ jobs:
 
       - name: Install Rust with the iOS targets
         # rust-toolchain.toml pins the channel; the FFI builds for the device
-        # and the Apple-silicon simulator.
+        # and the Apple-silicon simulator. The second toolchain is the vendored
+        # cr-sqlite's (vendor/cr-sqlite/core/rs/bundle_static).
         run: |
           channel="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
-          rustup toolchain install "$channel" --profile minimal \
-            --target aarch64-apple-ios,aarch64-apple-ios-sim
+          for toolchain in "$channel" nightly-2023-10-05; do
+            rustup toolchain install "$toolchain" --profile minimal \
+              --target aarch64-apple-ios,aarch64-apple-ios-sim
+          done
           rustc --version
 
       - name: Xcode fingerprint for cache key

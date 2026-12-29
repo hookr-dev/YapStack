@@ -36,12 +36,12 @@
 //! T029). In debug the whole store is a plaintext dev file (T020: dev-rebuild
 //! keychain re-prompt spam) keyed by `session-v1`.
 //!
-//! The module keeps `#![allow(dead_code)]` because the sealed-session store above
-//! is split by `#[cfg(not(debug_assertions))]`: the ~25 items that carry it
-//! (`SessionKeyStore`, `seal_session`/`open_session`, the wrap-entry codec, the
-//! tmp-file and lock plumbing) are load-bearing in a release build and unreferenced
-//! in a debug one, and the plaintext dev-file half is unreferenced in release. A
-//! per-item allow on both halves would be the same suppression written 25 times.
+//! The sealed file's format is in `yapstack-sync-client`; the keychain, the Windows
+//! store, the dev file and the choice between them are here.
+//!
+//! The module keeps `#![allow(dead_code)]` because that choice is made by
+//! `#[cfg(debug_assertions)]`: the Windows wire-format helpers and the constants of
+//! one half are unreferenced in a build that uses the other.
 #![allow(dead_code)]
 
 #[cfg(feature = "sync-e2e")]
@@ -63,9 +63,8 @@ use uuid::Uuid;
 
 use yapstack_common::auth::{
     ChangePasswordRequest, DeviceInfo, DevicesResponse, LoginBeginRequest, LoginBeginResponse,
-    LoginFinishRequest, LoginFinishResponse, RecoverRequest, RecoverResponse, RefreshRequest,
-    RosterEnvelope, RosterFetchResponse, RosterUploadRequest, RosterUploadResponse, SignupRequest,
-    TokenResponse,
+    LoginFinishRequest, LoginFinishResponse, RecoverRequest, RecoverResponse, RosterEnvelope,
+    RosterUploadRequest, SignupRequest, TokenResponse,
 };
 use yapstack_crypto::roster::{self, RosterDeviceEntry, SignedRoster};
 use yapstack_sync::conversion::{
@@ -78,6 +77,20 @@ use yapstack_sync::{
     cascade, outbox, schema, state, transport::HttpTransport, uniqueness, CrsqlDb,
     CRSQLITE_ENGINE_VERSION, SYNC_SCHEMA_VERSION,
 };
+pub use yapstack_sync_client::cache::cred_cache_handle;
+use yapstack_sync_client::cache::*;
+use yapstack_sync_client::device_list::*;
+use yapstack_sync_client::durable::*;
+use yapstack_sync_client::identity::*;
+use yapstack_sync_client::keys::*;
+use yapstack_sync_client::probe::*;
+use yapstack_sync_client::relay::*;
+use yapstack_sync_client::secrets::*;
+use yapstack_sync_client::session_file::*;
+use yapstack_sync_client::sign_in::*;
+use yapstack_sync_client::types::*;
+use yapstack_sync_client::version::*;
+use yapstack_sync_client::{cache, identity, B64};
 
 const KEYCHAIN_SERVICE: &str = "dev.yapstack.app.sync";
 /// Session account name for the DEBUG plaintext dev-file store ONLY. In debug the whole
@@ -87,40 +100,11 @@ const KEYCHAIN_SERVICE: &str = "dev.yapstack.app.sync";
 /// key-wrapped `sync-session.enc` file with its wrapping key in `KEYCHAIN_ACCOUNT_SESSION_KEY`
 /// (T029, Windows credential-blob overflow fix).
 const KEYCHAIN_ACCOUNT: &str = "session-v1";
-/// Session wrapping-key account (T029). Holds ONLY a base64-encoded random 32-byte
-/// XChaCha20-Poly1305 key (~44 chars — far under every platform's credential limit). The
-/// session JSON itself is encrypted under this key and written to `session_enc_path()`; the
-/// keychain never again stores the oversized session BLOB. Same service as the session/identity
-/// entries; distinct account so sign-out clears the key + file without touching `identity-v1`.
-const KEYCHAIN_ACCOUNT_SESSION_KEY: &str = "session-key-v1";
-/// A DISTINCT keychain account (same service) holding ONLY this install's persistent
-/// device identity (§7.1): `client_id` + the Ed25519 signing seed. Deliberately separate
-/// from the session entry so sign-out — which deletes the session entry — never destroys
-/// the identity. If the two shared one entry, sign-out→sign-in on the SAME machine would
-/// lose the id, mint a fresh one, and re-enrol as a phantom PENDING device (§7.5). This
-/// entry survives sign-out; only the session entry is cleared.
-const KEYCHAIN_ACCOUNT_IDENTITY: &str = "identity-v1";
 /// Account-name PREFIX (same service) for the per-account anchor entries (item 1). The full
 /// account name appends a SHA-256 of (server_url, email) — see [`anchor_account_name`]. These
 /// entries SURVIVE sign-out (only `sync_forget_account` clears them) and hold the tenant
 /// binding + §3.2-C3 / §7.4 anti-substitution baselines.
 const KEYCHAIN_ACCOUNT_ANCHOR_PREFIX: &str = "account-anchor-v1:";
-const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
-/// AAD domain for the password-wrapped vault key (CRYPTO_SPEC §4.2).
-const WRAP_VAULT_PW_DOMAIN: &[u8] = b"yapstack.wrap.vault.pw.v1";
-/// AAD domain for the recovery-wrapped vault key (CRYPTO_SPEC §4.2/§6.2).
-const WRAP_VAULT_REC_DOMAIN: &[u8] = b"yapstack.wrap.vault.rec.v1";
-/// AAD domain binding the at-rest session file envelope (T029). Distinct from every key-wrap /
-/// changeset / setting domain so a session ciphertext can never be confused with another
-/// surface (CRYPTO_SPEC §5 domain separation). Bound as the second AAD field after the
-/// authenticated version byte.
-///
-/// R3 anti-rollback: bumped `v1 → v2` when `vault_key_epoch` was added as a THIRD AAD field
-/// (`session_aad`). A `v1` blob (domain-only AAD, no epoch) can never open under the `v2` AAD,
-/// so any file sealed by an older build fails cleanly → signed-out degrade. This is safe by
-/// construction: there are ZERO production installs and dev builds use the plaintext debug
-/// store, so no migration path is owed (T029 compatibility call).
-const SESSION_STORE_DOMAIN: &[u8] = b"yapstack.session.store.v2";
 /// How often the drain cycles when idle. This is the FALLBACK floor: it always runs
 /// (SSE wakeups + local-write kicks only ADD earlier cycles, never replace it), so a
 /// dead SSE stream or a missed kick degrades to at-worst this latency — never to no sync.
@@ -186,87 +170,6 @@ const BACKFILL_STAGGER_BUDGET: Duration = Duration::from_secs(30);
 const DRAIN_FAIL_SURFACE_THRESHOLD: u32 = 2;
 
 // ----- Persisted session (OS keychain — never localStorage / plaintext SQLite) -----
-
-/// The signed-in session held in the OS keychain (macOS Keychain / Windows
-/// Credential Manager via `keyring`). Holds the vault key and bearer token —
-/// the secrets that must NEVER touch the webview or the plaintext DB. No `Debug`:
-/// a `{:?}` of this struct would dump the vault key and tokens into the log file.
-#[derive(Clone, Serialize, Deserialize)]
-struct Session {
-    server_url: String,
-    email: String,
-    /// base64 of the 32-byte vault key (CRYPTO_SPEC §4.1).
-    vault_key_b64: String,
-    /// `vault_key_epoch` (§7.4 anti-rollback).
-    epoch: u32,
-    /// Workspace/tenant id bound into changeset AAD (§5.2).
-    tenant_id: Uuid,
-    /// Access bearer token (§3.2). Short-lived (15 min); rotated by the refresh flow.
-    bearer: String,
-    /// Long-lived (30 d) refresh token (§5/§10). Used to mint a fresh access token when
-    /// the drain sees a 401 (Bug A). `Option` with a serde default so an EXISTING
-    /// persisted session written before this field existed still deserializes: a missing
-    /// refresh token degrades to "needs re-login" (the drain surfaces auth-expired), it
-    /// is NEVER a deserialization failure that would sign the owner out. NEVER logged.
-    #[serde(default)]
-    refresh_token: Option<String>,
-    /// This device's fingerprint, base32 4×4 (§7.5.5).
-    device_fingerprint: Option<String>,
-    /// True once `crr_migrate` has run and the drain is live.
-    sync_enabled: bool,
-    /// This install's fresh `client_id` (§7.1 UUIDv4). Stable across re-logins on the
-    /// same device; a brand-new install mints a new one and enrolls as PENDING (§7.5).
-    #[serde(default)]
-    client_id: Uuid,
-    /// base64 of this device's 32-byte Ed25519 signing seed (§7.1). The keypair identity
-    /// listed in the roster; kept in the keychain, never transmitted.
-    #[serde(default)]
-    device_sk_b64: String,
-    /// First-seen `salt_enc` (base64) for the §3.2-C3 known-device salt-mismatch alert.
-    #[serde(default)]
-    salt_enc_b64: Option<String>,
-    /// Highest signed-roster `counter` verified for this account (§7.4 client anti-rollback).
-    #[serde(default)]
-    roster_counter: i64,
-    /// Fingerprint of the last verified signed roster (§7.5.5) for the out-of-band epoch check.
-    #[serde(default)]
-    roster_fingerprint: Option<String>,
-}
-
-impl Session {
-    fn vault_key(&self) -> Result<[u8; 32], String> {
-        let bytes = B64
-            .decode(self.vault_key_b64.as_bytes())
-            .map_err(|_| "corrupt vault key in keychain".to_string())?;
-        let arr: [u8; 32] = bytes
-            .try_into()
-            .map_err(|_| "vault key wrong length".to_string())?;
-        Ok(arr)
-    }
-}
-
-/// This install's persistent device identity (§7.1), held in its OWN keychain entry so it
-/// SURVIVES sign-out. `client_id` is the stable §7.1 UUIDv4; `device_sk_b64` is the private
-/// Ed25519 signing seed — kept in the keychain, NEVER transmitted (only the public key is
-/// listed in the roster, §7.5). The session entry may still carry a convenience copy, but
-/// THIS entry is the single source of truth for identity. No `Debug` (holds the seed).
-#[derive(Clone, Serialize, Deserialize)]
-struct DeviceIdentity {
-    client_id: Uuid,
-    /// base64 of this device's 32-byte Ed25519 signing seed (§7.1).
-    device_sk_b64: String,
-}
-
-impl DeviceIdentity {
-    fn seed(&self) -> Result<[u8; 32], String> {
-        let bytes = B64
-            .decode(self.device_sk_b64.as_bytes())
-            .map_err(|_| "corrupt device_sk in keychain".to_string())?;
-        bytes
-            .try_into()
-            .map_err(|_| "device_sk wrong length".to_string())
-    }
-}
 
 /// Per-account anchor (item 1), held in its OWN keychain entry keyed by (server_url, email) so
 /// it SURVIVES sign-out — unlike the sealed session, which is deleted on sign-out. It records
@@ -334,8 +237,22 @@ fn dev_store_path() -> PathBuf {
     DEV_STORE_DIR
         .get()
         .cloned()
-        .unwrap_or_else(std::env::temp_dir)
+        .unwrap_or_else(fallback_dir)
         .join("sync-dev-creds.json")
+}
+
+/// Where a debug build keeps credentials before [`init_credential_store`].
+#[cfg(all(debug_assertions, not(test)))]
+fn fallback_dir() -> PathBuf {
+    std::env::temp_dir()
+}
+
+/// Each test run has its own folder, so it never reads what an earlier or parallel run saved.
+#[cfg(test)]
+fn fallback_dir() -> PathBuf {
+    static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+    let dir = DIR.get_or_init(|| tempfile::tempdir().unwrap());
+    dir.path().to_path_buf()
 }
 
 /// Directory for the key-wrapped session file (T029), set from the app config dir at boot.
@@ -343,31 +260,6 @@ fn dev_store_path() -> PathBuf {
 /// the same on every platform — only the wrapping KEY's home differs (keychain in release,
 /// dev file in debug, via `store_get/set`).
 static SESSION_STORE_DIR: OnceLock<PathBuf> = OnceLock::new();
-
-/// The at-rest sealed-session filename, joined onto the resolved store directory.
-const SESSION_ENC_FILENAME: &str = "sync-session.enc";
-
-// ----- Deletion-reason vocabulary (R10 fix 5) -----
-//
-// Every credential / sealed-file removal (or replacement) carries an explicit REASON that is
-// logged at the delete site. After R10 fix 1 (non-destructive reads) the ONLY two reasons a
-// production build may ever remove or replace either session component are an explicit user
-// sign-out and a successful overwrite by a fresh sign-in — nothing on a read/boot path may
-// delete. These are the exhaustive production inventory; any third reason appearing in a log
-// is a regression. The staged pairing record (CRYPTO_SPEC §15.4) is not a session component
-// and has its own reason, `pairing_record`.
-
-/// Reason: the user explicitly signed out (`clear_session_wrapped`). Removes BOTH the sealed
-/// file and the wrapping-key entry.
-const DELETE_REASON_SIGN_OUT: &str = "user_sign_out";
-
-/// Reason: a fresh sign-in overwrote an existing wrapped session (`store_session_wrapped`) —
-/// the sealed file is replaced via atomic rename and the wrapping-key entry via `set_key`.
-const DELETE_REASON_OVERWRITE: &str = "overwrite";
-
-/// Reason: a staged pairing record was answered, dropped or replaced (CRYPTO_SPEC §15.4). It
-/// is never the session itself.
-const DELETE_REASON_PAIRING_RECORD: &str = "pairing_record";
 
 /// Pure resolver for the encrypted at-rest session file path (T029), factored out of
 /// [`session_enc_path`] so the determinism invariant is unit-testable without touching the
@@ -420,7 +312,7 @@ const TEMP_FALLBACK_ALLOWED: bool = false;
 /// `std::env::temp_dir()` is never linked into the release session path at all.
 #[cfg(any(test, debug_assertions))]
 fn temp_fallback_path() -> Result<PathBuf, String> {
-    Ok(std::env::temp_dir().join(SESSION_ENC_FILENAME))
+    Ok(fallback_dir().join(SESSION_ENC_FILENAME))
 }
 
 #[cfg(not(any(test, debug_assertions)))]
@@ -535,6 +427,39 @@ fn store_delete(account: &str, reason: &str) -> Result<(), String> {
 #[cfg(all(not(debug_assertions), target_os = "windows"))]
 fn store_delete(account: &str, reason: &str) -> Result<(), String> {
     win_creds::delete(account, reason)
+}
+
+/// This app's store: the keychain, the Windows credential store, or the debug build's file.
+struct DesktopStore;
+impl SecretStore for DesktopStore {
+    fn get(&self, account: &str) -> Result<Option<String>, String> {
+        store_get(account)
+    }
+    fn set(&self, account: &str, value: &str) -> Result<(), String> {
+        store_set(account, value)
+    }
+    fn delete(&self, account: &str, reason: &str) -> Result<(), String> {
+        store_delete(account, reason)
+    }
+}
+
+/// Release builds seal the sign-in. A debug build is the exception: its dev file isn't sealed.
+impl SessionStore for DesktopStore {
+    fn load_session_from_store(&self) -> Result<Option<Session>, String> {
+        load_session_from_store()
+    }
+    fn store_session_to_store(&self, s: &Session) -> Result<(), String> {
+        store_session_to_store(s)
+    }
+    fn store_session_to_store_locked(&self, s: &Session) -> Result<(), String> {
+        store_session_to_store_locked(s)
+    }
+    fn clear_session_from_store(&self) -> Result<(), String> {
+        clear_session_from_store()
+    }
+    fn log_session_boot_trace(&self, read_error: bool) {
+        log_session_boot_trace(read_error)
+    }
 }
 
 // ----- Windows credential shim (R5) — wire-format helpers + FFI backend -----
@@ -703,499 +628,6 @@ mod win_creds {
     }
 }
 
-// ----- Key-wrapped session store (T029: Windows credential-blob overflow fix) -----
-//
-// The OS keychain caps credential blobs on Windows (`CRED_MAX_CREDENTIAL_BLOB_SIZE` = 2560
-// UTF-16 chars); the full session JSON (tokens + vault key + roster metadata) blows past it,
-// failing sign-in. macOS Keychain has no such cap, so this only ever surfaced on Windows —
-// but the fix is UNIFORM across platforms (no Windows special-case): the keychain now holds
-// ONLY a random 32-byte wrapping key (base64, ~44 chars); the session JSON is sealed under
-// that key (XChaCha20-Poly1305, matching `yapstack-sync::crypto` conventions — version byte
-// first, random 192-bit nonce, AAD = LP(version, domain)) and written to `sync-session.enc`.
-// `identity-v1` is UNCHANGED (small, and its survives-sign-out semantics from T019 must hold).
-
-/// The keychain / dev-store value backing the wrapped session: the random 32-byte wrapping
-/// key (base64) AND the `vault_key_epoch` of the session currently sealed under it. The epoch
-/// is bound into the sealed file's AAD (`session_aad`) and re-checked on open. This is the
-/// anti-rollback binding (T029 Judge): an attacker with FILE access but NOT keychain access
-/// cannot swap in an OLDER sealed session under the same wrapping key, because that older blob
-/// was sealed at a lower epoch and its AAD no longer matches the keychain-recorded epoch → the
-/// AEAD open fails → clean signed-out. The guarantee holds only against a file-only attacker;
-/// a full keychain compromise is out of scope (that adversary already holds the wrapping key).
-#[derive(Serialize, Deserialize)]
-struct WrapKeyEntry {
-    /// base64 of the 32-byte XChaCha20-Poly1305 wrapping key.
-    k: String,
-    /// `vault_key_epoch` of the session sealed under `k` (§7.4 anti-rollback binding).
-    #[serde(default)]
-    epoch: u32,
-    /// The epoch of the session about to replace that one. Present only while a session of
-    /// another epoch is being saved: if the app stops then, the file opens with one of the two
-    /// (CRYPTO_SPEC §16.9).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    next_epoch: Option<u32>,
-}
-
-/// AAD for the at-rest session envelope: `LP(version, SESSION_STORE_DOMAIN, epoch_u32)`. The
-/// `epoch` is bound as the third field per the CRYPTO_SPEC `wrap.data` convention (§5) so a
-/// session sealed at one epoch cannot be opened as another — the rollback binding. Domain is
-/// `v2` (was `v1` without this field), so a `v1` blob fails to open here (clean degrade).
-fn session_aad(epoch: u32) -> Vec<u8> {
-    yapstack_crypto::aead::lp(&[
-        &[yapstack_crypto::VERSION],
-        SESSION_STORE_DOMAIN,
-        &epoch.to_be_bytes(),
-    ])
-}
-
-/// Seal the session JSON under the wrapping key. Standard envelope
-/// (`0x01 || nonce24 || ct||tag`) via `yapstack-crypto::aead::seal_standard`, AAD =
-/// `session_aad(epoch)` — same LP construction the changeset/setting surfaces use, now with
-/// the session's `vault_key_epoch` bound in (anti-rollback).
-fn seal_session(wrap_key: &[u8; 32], epoch: u32, plaintext: &[u8]) -> Result<Vec<u8>, String> {
-    let mut nonce = [0u8; 24];
-    OsRng.fill_bytes(&mut nonce);
-    let aad = session_aad(epoch);
-    yapstack_crypto::aead::seal_standard(wrap_key, &nonce, plaintext, &aad)
-        .map_err(|e| e.to_string())
-}
-
-/// Open a sealed session file, binding `expected_epoch` into the AAD. Any failure (wrong key,
-/// tamper, truncation, version/domain skew, OR an epoch that does not match the one recorded
-/// beside the wrapping key — i.e. a rollback) is a clean `Err` the caller degrades to
-/// signed-out — never a panic.
-fn open_session(wrap_key: &[u8; 32], expected_epoch: u32, blob: &[u8]) -> Result<Vec<u8>, String> {
-    let aad = session_aad(expected_epoch);
-    yapstack_crypto::aead::open_standard(wrap_key, blob, &aad).map_err(|e| e.to_string())
-}
-
-/// Parse the wrapping-key entry (key + recorded epoch) from its stored JSON form.
-fn decode_wrap_entry(s: &str) -> Result<([u8; 32], u32), String> {
-    let entry: WrapKeyEntry =
-        serde_json::from_str(s).map_err(|_| "corrupt session wrapping-key entry".to_string())?;
-    let bytes = B64
-        .decode(entry.k.as_bytes())
-        .map_err(|_| "corrupt session wrapping key".to_string())?;
-    let key: [u8; 32] = bytes
-        .try_into()
-        .map_err(|_| "session wrapping key wrong length".to_string())?;
-    Ok((key, entry.epoch))
-}
-
-/// Serialize the wrapping-key entry (key + the epoch of the session sealed under it).
-fn encode_wrap_entry(key: &[u8; 32], epoch: u32) -> Result<String, String> {
-    encode_wrap_entry_with_next(key, epoch, None)
-}
-
-fn encode_wrap_entry_with_next(
-    key: &[u8; 32],
-    epoch: u32,
-    next_epoch: Option<u32>,
-) -> Result<String, String> {
-    serde_json::to_string(&WrapKeyEntry {
-        k: B64.encode(key),
-        epoch,
-        next_epoch,
-    })
-    .map_err(|e| e.to_string())
-}
-
-/// The epoch of the session in the file, for an entry left by a save that stopped halfway:
-/// `next_epoch` if that opens it, else `epoch`. `None` when no save was under way.
-fn epoch_after_stop(entry_str: &str, blob: Option<&[u8]>) -> Option<u32> {
-    let (key, epoch) = decode_wrap_entry(entry_str).ok()?;
-    let next = serde_json::from_str::<WrapKeyEntry>(entry_str)
-        .ok()?
-        .next_epoch?;
-    let replaced = blob.is_some_and(|b| open_session(&key, next, b).is_ok());
-    Some(if replaced { next } else { epoch })
-}
-
-fn new_wrap_key() -> [u8; 32] {
-    let mut k = [0u8; 32];
-    OsRng.fill_bytes(&mut k);
-    k
-}
-
-/// Mockable seam over the wrapping key + legacy session blob, so the wrap/unwrap/migrate/
-/// degrade logic is exercised in `cargo test` against an in-memory fake rather than the real
-/// keychain. The production impl (`KeychainSessionKeyStore`) routes to `store_get/set/delete`
-/// (keychain in release, dev file in debug).
-trait SessionKeyStore {
-    fn get_key(&self) -> Result<Option<String>, String>;
-    fn set_key(&self, b64: &str) -> Result<(), String>;
-    /// Delete the wrapping-key entry. `reason` (R10 fix 5) names WHY — only ever
-    /// `user_sign_out` or `overwrite` in production; logged at the backend delete site.
-    fn delete_key(&self, reason: &str) -> Result<(), String>;
-}
-
-struct KeychainSessionKeyStore;
-impl SessionKeyStore for KeychainSessionKeyStore {
-    fn get_key(&self) -> Result<Option<String>, String> {
-        store_get(KEYCHAIN_ACCOUNT_SESSION_KEY)
-    }
-    fn set_key(&self, b64: &str) -> Result<(), String> {
-        store_set(KEYCHAIN_ACCOUNT_SESSION_KEY, b64)
-    }
-    fn delete_key(&self, reason: &str) -> Result<(), String> {
-        store_delete(KEYCHAIN_ACCOUNT_SESSION_KEY, reason)
-    }
-}
-
-fn read_session_blob(path: &Path) -> Result<Option<Vec<u8>>, String> {
-    // R6 item 4(b): make the sealed-session read outcome visible on disk — path + result +
-    // ciphertext byte-length only (no plaintext, no key). A Windows boot can no longer be
-    // silent about whether the file was even found, and the logged path is the direct check
-    // for the write/read path-mismatch hypothesis (4c).
-    match std::fs::read(path) {
-        Ok(b) => {
-            tracing::info!(
-                sealed_path = %path.display(),
-                bytes = b.len(),
-                "sync: sealed session file read (found)"
-            );
-            Ok(Some(b))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            tracing::info!(
-                sealed_path = %path.display(),
-                "sync: sealed session file read (not found)"
-            );
-            Ok(None)
-        }
-        Err(e) => {
-            tracing::warn!(
-                sealed_path = %path.display(),
-                "sync: sealed session file read failed: {e}"
-            );
-            Err(e.to_string())
-        }
-    }
-}
-
-fn write_session_blob(path: &Path, blob: &[u8]) -> Result<(), String> {
-    tracing::info!(
-        sealed_path = %path.display(),
-        bytes = blob.len(),
-        "sync: sealed session file write"
-    );
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    // Write-then-rename so a crash mid-write never leaves a torn FINAL file that would
-    // decrypt-fail. R10.1 N1 fix 2: the tmp name is UNIQUE per write (`<final>.tmp.<pid>.<seq>`)
-    // rather than a single fixed `enc.tmp`. `session_store_lock` already serializes writers, but
-    // a private tmp per write means even a caller that somehow bypassed the lock cannot interleave
-    // truncate/write on ONE shared tmp and publish a torn blob → next-boot AEAD failure. A crashed
-    // write leaves a harmless stray tmp (never the final file); `cleanup_stale_session_tmp` sweeps
-    // it on the next successful write.
-    let seq = SESSION_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = session_tmp_path(path, seq);
-    std::fs::write(&tmp, blob).map_err(|e| e.to_string())?;
-    // Owner-only permissions on unix: the file holds the sealed session ciphertext, and even
-    // ciphertext should not be world-readable (defence in depth against local snooping /
-    // offline attack surface). Applied to the TEMP file too so there is never a window where
-    // the pre-rename file is broader than 0600. Windows inherits the user-scoped AppData ACL,
-    // so this is a unix-only no-op elsewhere.
-    set_owner_only(&tmp)?;
-    // R10 fix 4 — A3.1 journal discipline: fsync the temp file so its BYTES are durable on
-    // disk BEFORE the rename publishes it. Without this, a crash/power-loss after the rename
-    // could leave a zero-length or torn file that decrypt-fails, degrading a signed-in user to
-    // signed-out on the next boot (the exact durability hole behind the session-loss reports).
-    fsync_file(&tmp).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
-    // rename preserves the mode; re-assert on the final path in case it pre-existed with a
-    // broader mode (e.g. an older build wrote it before this hardening landed).
-    set_owner_only(path)?;
-    // fsync the parent directory so the rename itself (the directory entry) is durable — a
-    // crash after this point can never lose the newly-published session file.
-    if let Some(parent) = path.parent() {
-        fsync_dir(parent).map_err(|e| e.to_string())?;
-    }
-    // R10.1 N1 fix 2: best-effort sweep of stray tmp files (`<final>.tmp.*`) left by a prior
-    // crashed write. Runs on a SUCCESSFUL write while holding `session_store_lock`, so no live
-    // writer owns a tmp here — any match is pure litter. Errors are ignored; cleanup must never
-    // fail an otherwise-durable write.
-    cleanup_stale_session_tmp(path);
-    Ok(())
-}
-
-/// Monotonic per-write counter feeding the unique session tmp name (R10.1 N1). Combined with
-/// the process id it makes every in-flight session write own a private tmp file, so two writers
-/// can never collide on one tmp even if the serializing lock were bypassed.
-static SESSION_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-
-/// A UNIQUE tmp path for one session write: the FINAL file name + `.tmp.<pid>.<seq>` (R10.1
-/// N1). `with_file_name` preserves the whole `sync-session.enc` name (not just its stem) so the
-/// tmp is unambiguously a sibling of — and prefixed by — the final file, which is exactly what
-/// `cleanup_stale_session_tmp` matches on.
-fn session_tmp_path(final_path: &Path, seq: u64) -> PathBuf {
-    let mut name = final_path
-        .file_name()
-        .map(|n| n.to_os_string())
-        .unwrap_or_else(|| SESSION_ENC_FILENAME.into());
-    name.push(format!(".tmp.{}.{}", std::process::id(), seq));
-    final_path.with_file_name(name)
-}
-
-/// Best-effort removal of leftover session tmp files (`<final>.tmp.*`) from prior crashed
-/// writes (R10.1 N1). Called on a SUCCESSFUL write under `session_store_lock`, so no live writer
-/// owns a tmp; every match is stale litter (a crash between write and rename). All errors are
-/// swallowed — cleanup is hygiene, never a reason to fail a durable write.
-fn cleanup_stale_session_tmp(final_path: &Path) {
-    let Some(dir) = final_path.parent() else {
-        return;
-    };
-    let Some(final_name) = final_path.file_name().and_then(|n| n.to_str()) else {
-        return;
-    };
-    let prefix = format!("{final_name}.tmp.");
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if let Some(name) = entry.file_name().to_str() {
-            if name.starts_with(&prefix) {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
-    }
-}
-
-/// Serializes ALL wrapped-session store mutations (`store_session_wrapped` +
-/// `clear_session_wrapped`) so the drain's token-refresh write can never interleave with a
-/// UI-driven sign-in / enable / join write — or a sign-out — on the SAME sealed file +
-/// wrapping-key pair (Judge R10 N1). Without it, two writers could publish a torn final file or
-/// a file/key pair sealed under mismatched keys → AEAD open fails next boot → the observed
-/// signed-out session loss. Poison-tolerant (same idiom as `cred_cache()`): a panic mid-write
-/// must not wedge every future session write. This lock guards ONLY the store mutation; the
-/// in-memory cache has its own `RwLock`, and the two are always taken in disjoint scopes (no
-/// nesting), so there is no lock-ordering hazard.
-fn session_store_lock() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
-}
-
-/// Restrict a file to `0600` (owner read/write only) on unix. No-op on other platforms —
-/// Windows relies on the user-scoped AppData ACL and has no POSIX mode to set.
-#[cfg(unix)]
-fn set_owner_only(path: &Path) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-        .map_err(|e| e.to_string())
-}
-
-#[cfg(not(unix))]
-fn set_owner_only(_path: &Path) -> Result<(), String> {
-    Ok(())
-}
-
-fn remove_session_blob(path: &Path, reason: &str) -> Result<(), String> {
-    // R10 fix 5: name WHY the sealed file is being removed. For the session the only production
-    // caller is sign-out (`user_sign_out`); no read/boot path removes it. The staged pairing
-    // record uses this too, with `pairing_record`. No secrets.
-    tracing::info!(sealed_path = %path.display(), reason, "sync: sealed session file remove");
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e.to_string()),
-    }
-}
-
-/// Read the session: keychain key + encrypted file → decrypt → session. Missing file OR
-/// missing key OR decrypt failure → signed-out (clean degrade). Inconsistent components (a
-/// stray key without a file, or vice versa) are cleaned up best-effort — steady-state
-/// hygiene, then treated as signed-out.
-fn load_session_wrapped(
-    ks: &impl SessionKeyStore,
-    enc_path: &Path,
-) -> Result<Option<Session>, String> {
-    match (ks.get_key()?, read_session_blob(enc_path)?) {
-        (Some(entry_str), Some(blob)) => {
-            let (key, expected_epoch) = match decode_wrap_entry(&entry_str) {
-                Ok(v) => v,
-                // decode-fail arm: the wrapping-key ENTRY exists but is unparseable (e.g. a
-                // stale round-2 bare-base64 value from a pre-`WrapKeyEntry` build). R10 fix 1:
-                // do NOT delete on a read/boot path. A transient store returning a stale/garbled
-                // value is indistinguishable from a truly corrupt entry here, and deleting would
-                // destroy a recoverable component. PRESERVE it and degrade signed-out; the next
-                // successful sign-in overwrites the entry (`store_session_wrapped`, the ONLY
-                // non-sign-out replacement). No secret is logged.
-                Err(_) => {
-                    tracing::warn!(
-                        "sync boot: session wrapping-key entry present but undecodable (decode-fail) — PRESERVING entry + file (no deletion on a read path), degrading signed-out; a fresh sign-in overwrites it"
-                    );
-                    return Ok(None);
-                }
-            };
-            let expected_epoch =
-                epoch_after_stop(&entry_str, Some(&blob)).unwrap_or(expected_epoch);
-            match open_session(&key, expected_epoch, &blob) {
-                Ok(json) => match serde_json::from_slice::<Session>(&json) {
-                    // Anti-rollback: the sealed session's own epoch MUST equal the epoch
-                    // recorded beside the wrapping key. The AAD binding already enforces this
-                    // cryptographically (we opened under `expected_epoch`; an older blob sealed
-                    // at a lower epoch fails the AEAD tag), so reaching here with a mismatch is
-                    // impossible for a file-only attacker — the explicit check is defence in
-                    // depth and pins the invariant.
-                    Ok(s) if s.epoch == expected_epoch => Ok(Some(s)),
-                    // The AEAD opened but the plaintext is not a current-epoch Session (bad
-                    // JSON or an epoch skew). Unusable, but we do NOT destroy the file: a fresh
-                    // sign-in overwrites it. Log the arm (no secrets).
-                    Ok(_) | Err(_) => {
-                        tracing::warn!(
-                            "sync boot: session opened but plaintext not a current-epoch Session (open-fail) — degrading signed-out, file preserved"
-                        );
-                        Ok(None)
-                    }
-                },
-                // open-fail arm: AEAD open failed (wrong key / tamper / truncation / epoch
-                // rollback). We do NOT delete: a genuinely tampered file is unrecoverable and
-                // the next sign-in overwrites it, but a TRANSIENT keychain read returning a
-                // stale/other key must never destroy the session file. Log the arm (no secrets).
-                Err(_) => {
-                    tracing::warn!(
-                        "sync boot: session file AEAD open failed (open-fail) — degrading signed-out, file preserved"
-                    );
-                    Ok(None)
-                }
-            }
-        }
-        // file-missing arm: a wrapping key with no file. R10 fix 1: do NOT delete the key. A
-        // transiently-missing file (an unsynced/rolled-back write, a path hiccup, AV quarantine)
-        // presents identically to a truly orphaned key, and deleting the key would escalate a
-        // recoverable transient into permanent session destruction. PRESERVE the key and degrade
-        // signed-out; if the file returns next boot the session recovers, and a fresh sign-in
-        // overwrites the key harmlessly otherwise. Log exactly what was found/missing.
-        (Some(_), None) => {
-            tracing::warn!(
-                "sync boot: wrapping-key entry present but session file MISSING (file-missing) — PRESERVING key (possible transient/unsynced file), degrading signed-out; no deletion on a read path"
-            );
-            Ok(None)
-        }
-        // entry-missing arm: a session file with NO wrapping-key entry. Previously we DELETED
-        // the file here — but a transient keychain miss (the exact Windows-persistence failure
-        // R5 fixes) presents identically to a truly orphaned file, and deleting destroys the
-        // ONLY recoverable artifact. Do NOT delete: leave the file, log, degrade signed-out.
-        // If the entry comes back next boot (transient miss resolved), the session recovers; if
-        // it was genuinely orphaned, a fresh sign-in overwrites the file harmlessly.
-        (None, Some(_)) => {
-            tracing::warn!(
-                "sync boot: session file present but wrapping-key entry missing (entry-missing) — PRESERVING file (possible transient keychain miss), degrading signed-out"
-            );
-            Ok(None)
-        }
-        (None, None) => Ok(None),
-    }
-}
-
-/// Persist the session under the wrapping scheme: load-or-create the 32-byte wrapping key
-/// (generated on first persist), seal the JSON, and write the file.
-fn store_session_wrapped(
-    ks: &impl SessionKeyStore,
-    enc_path: &Path,
-    s: &Session,
-) -> Result<(), String> {
-    // R10.1 N1 fix 1: serialize the file+wrapping-key mutation against every other session
-    // writer (a racing sign-out, or the drain's token-refresh write) so the sealed file and its
-    // key entry are always committed as one consistent pair.
-    let _guard = session_store_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    store_session_wrapped_locked(ks, enc_path, s)
-}
-
-/// The body of [`store_session_wrapped`] WITHOUT taking `session_store_lock`. Split out (item 4)
-/// so [`update_session_wrapped`] can perform a read-modify-write of the sealed session while
-/// HOLDING the lock across the whole operation — the low-level writer must not re-acquire the
-/// (non-reentrant) lock. Callers MUST hold `session_store_lock`.
-fn store_session_wrapped_locked(
-    ks: &impl SessionKeyStore,
-    enc_path: &Path,
-    s: &Session,
-) -> Result<(), String> {
-    let json = serde_json::to_string(s).map_err(|e| e.to_string())?;
-    // Reuse the existing wrapping key if present and valid; otherwise mint a fresh one. (A
-    // corrupt existing entry would strand the new ciphertext, so we replace it.) The RECORDED
-    // epoch is always overwritten below with THIS session's epoch.
-    let (key, epoch_on_disk) = match ks.get_key()? {
-        Some(entry_str) => {
-            let after_stop = epoch_after_stop(&entry_str, read_session_blob(enc_path)?.as_deref());
-            // R10 fix 5: a fresh sign-in over an existing wrapped session REPLACES both
-            // components (the sealed file via atomic rename below, the wrapping-key entry via
-            // `set_key`). This is the ONLY non-sign-out path allowed to remove/replace either
-            // component; name the reason so a credential-lifecycle audit sees exactly the two
-            // production reasons (`user_sign_out` + `overwrite`). No secret is logged.
-            tracing::info!(
-                reason = DELETE_REASON_OVERWRITE,
-                "sync: overwriting existing wrapped session (fresh sign-in)"
-            );
-            decode_wrap_entry(&entry_str)
-                .map(|(k, epoch)| (k, Some(after_stop.unwrap_or(epoch))))
-                .unwrap_or_else(|_| (new_wrap_key(), None))
-        }
-        None => (new_wrap_key(), None),
-    };
-    // The file opens only with the epoch in the entry, and the two are saved one after the
-    // other. So a session of another epoch is announced first (CRYPTO_SPEC §16.9): wherever the
-    // app stops, the file on disk opens with one of the two epochs in the entry.
-    let blob = seal_session(&key, s.epoch, json.as_bytes())?;
-    if let Some(epoch) = epoch_on_disk.filter(|e| *e != s.epoch) {
-        ks.set_key(&encode_wrap_entry_with_next(&key, epoch, Some(s.epoch))?)?;
-    }
-    write_session_blob(enc_path, &blob)?;
-    ks.set_key(&encode_wrap_entry(&key, s.epoch)?)?;
-    Ok(())
-}
-
-/// At start: record which session is in the file, if saving one of another epoch stopped halfway,
-/// so that the other epoch opens nothing any more. Callers MUST hold `session_store_lock`.
-fn settle_session_epoch(ks: &impl SessionKeyStore, enc_path: &Path) -> Result<(), String> {
-    let (Some(entry_str), Some(blob)) = (ks.get_key()?, read_session_blob(enc_path)?) else {
-        return Ok(());
-    };
-    let Some(epoch) = epoch_after_stop(&entry_str, Some(&blob)) else {
-        return Ok(());
-    };
-    let (key, _) = decode_wrap_entry(&entry_str)?;
-    ks.set_key(&encode_wrap_entry(&key, epoch)?)
-}
-
-/// Sign-out cleanup for the wrapped store: delete the file and the wrapping key. Best-effort
-/// (a keychain/file hiccup must never block sign-out). `identity-v1` is untouched here — its
-/// preservation is handled by the caller (`clear_session`, T019).
-fn clear_session_wrapped(ks: &impl SessionKeyStore, enc_path: &Path) -> Result<(), String> {
-    // R10.1 N1 fix 1: same serialization as `store_session_wrapped` — a sign-out must not
-    // interleave with a concurrent token-refresh/sign-in write on the shared file+key pair.
-    let _guard = session_store_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let _ = remove_session_blob(enc_path, DELETE_REASON_SIGN_OUT);
-    let _ = ks.delete_key(DELETE_REASON_SIGN_OUT);
-    Ok(())
-}
-
-/// Field-merge update of the sealed session (item 4). Re-loads the CURRENT persisted session
-/// UNDER `session_store_lock`, applies `f` to merge ONLY the caller-owned fields, and writes it
-/// back — all while holding the lock, so a concurrent drain token-refresh (its own
-/// load→rotate→store) cannot interleave a lost update. A command that captured the session at
-/// entry, went to the network, then wrote the WHOLE stale record back would clobber the
-/// drain's rotated `bearer`/`refresh_token`; merging under the lock re-reads them first.
-/// Returns the merged session. Errors if no session is signed in.
-fn update_session_wrapped<F: FnOnce(&mut Session)>(
-    ks: &impl SessionKeyStore,
-    enc_path: &Path,
-    f: F,
-) -> Result<Session, String> {
-    let _guard = session_store_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let mut s = load_session_wrapped(ks, enc_path)?.ok_or_else(|| "not signed in".to_string())?;
-    f(&mut s);
-    store_session_wrapped_locked(ks, enc_path, &s)?;
-    Ok(s)
-}
-
 // DEBUG keeps the plaintext dev-file store UNCHANGED: the session is one JSON value under
 // `session-v1` in `sync-dev-creds.json`. There is no Windows credential-blob limit on a local
 // dev file, and the dev store is plaintext-by-design (developer's own machine, T020). The
@@ -1219,7 +651,7 @@ fn load_session_from_store() -> Result<Option<Session>, String> {
     // %TEMP% fallback) — `ensure_cache_loaded` then leaves the cache UNLOADED so a later
     // access retries, rather than caching a bogus signed-out for the process lifetime.
     let path = session_enc_path()?;
-    load_session_wrapped(&KeychainSessionKeyStore, &path)
+    load_session_wrapped(&KeychainSessionKeyStore(DesktopStore), &path)
 }
 
 #[cfg(debug_assertions)]
@@ -1233,7 +665,7 @@ fn store_session_to_store(s: &Session) -> Result<(), String> {
     // R10 fix 2: if the store path is unresolved, sign-in FAILS LOUDLY here (the `?`) rather
     // than sealing the real session into %TEMP%.
     let path = session_enc_path()?;
-    store_session_wrapped(&KeychainSessionKeyStore, &path, s)
+    store_session_wrapped(&KeychainSessionKeyStore(DesktopStore), &path, s)
 }
 
 #[cfg(debug_assertions)]
@@ -1244,21 +676,7 @@ fn clear_session_from_store() -> Result<(), String> {
 #[cfg(not(debug_assertions))]
 fn clear_session_from_store() -> Result<(), String> {
     let path = session_enc_path()?;
-    clear_session_wrapped(&KeychainSessionKeyStore, &path)
-}
-
-fn load_identity_from_store() -> Result<Option<DeviceIdentity>, String> {
-    match store_get(KEYCHAIN_ACCOUNT_IDENTITY)? {
-        Some(json) => serde_json::from_str(&json)
-            .map(Some)
-            .map_err(|e| e.to_string()),
-        None => Ok(None),
-    }
-}
-
-fn store_identity_to_store(id: &DeviceIdentity) -> Result<(), String> {
-    let json = serde_json::to_string(id).map_err(|e| e.to_string())?;
-    store_set(KEYCHAIN_ACCOUNT_IDENTITY, &json)
+    clear_session_wrapped(&KeychainSessionKeyStore(DesktopStore), &path)
 }
 
 // ----- Per-account anchor store (item 1) -----
@@ -1283,39 +701,6 @@ mod pairing_check;
 #[path = "sync_recovery_code.rs"]
 mod recovery_code;
 use pairing_staged::drop_staged_for_sign_in;
-
-// ----- In-memory credential cache (T020) -----
-//
-// The backing store is read ONCE (at boot, and re-populated on each sign-in) into this
-// process-wide cache; every subsequent READ (the polled `sync_status`, the drain's
-// `client_id`, roster building) is served from here, NOT from the store. WRITES update the
-// store AND this cache in lock-step, so a freshly signed-in / signed-out / enabled state is
-// reflected immediately with no staleness. Net effect: the keychain is touched ~once per
-// launch / sign-in rather than ~once per status poll (the macOS prompt SPAM this fixes).
-//
-// A module-global (mirroring `pending_login_cell`) so the boot hook and the free identity
-// helpers reach it without threading `State` through every command; the same handle is also
-// registered as Tauri managed state in lib.rs setup.
-
-#[derive(Default)]
-pub struct CredCacheInner {
-    loaded: bool,
-    session: Option<Session>,
-    identity: Option<DeviceIdentity>,
-}
-
-/// Process-wide credential cache handle (also registered as Tauri managed state).
-pub type SyncCredCache = Arc<RwLock<CredCacheInner>>;
-
-fn cred_cache() -> &'static SyncCredCache {
-    static CACHE: OnceLock<SyncCredCache> = OnceLock::new();
-    CACHE.get_or_init(|| Arc::new(RwLock::new(CredCacheInner::default())))
-}
-
-/// A clone of the shared cache handle, for registration as Tauri managed state in lib.rs.
-pub fn cred_cache_handle() -> SyncCredCache {
-    cred_cache().clone()
-}
 
 /// Static label of the credential BACKEND compiled into this build — the home of the
 /// session wrapping key + identity entry. Diagnostics only; no secrets. (The sealed session
@@ -1379,112 +764,10 @@ fn log_session_boot_trace(read_error: bool) {
     });
 }
 
-/// Populate the cache from the backing store ONCE. Subsequent calls are a cheap flag check
-/// and never touch the store (hence never the keychain). Safe to call from any thread. The
-/// first call of the boot (whichever path reaches it) emits the once-per-boot session trace.
+// The shared functions on this app's store.
+
 fn ensure_cache_loaded() {
-    if cred_cache()
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .loaded
-    {
-        // Cache already warm (e.g. a sign-in write beat the boot read). Still guarantee the
-        // once-per-boot trace fires — it is idempotent and reads the current cache state.
-        log_session_boot_trace(false);
-        return;
-    }
-    // R10 fix 3: distinguish a genuine signed-out (`Ok(None)` → cache it) from a store READ
-    // FAILURE (`Err` → do NOT mark loaded, so a later poll-driven access retries). Previously
-    // `.ok().flatten()` collapsed both into a cached signed-out for the whole process lifetime,
-    // so one transient read wedged the session as signed-out until the next launch (stopping
-    // the drain — the incomplete-pull driver).
-    let (session, identity, loaded_ok) =
-        resolve_cache_from_reads(load_session_from_store(), load_identity_from_store());
-    {
-        let mut g = cred_cache().write().unwrap_or_else(|e| e.into_inner());
-        if !g.loaded {
-            g.session = session;
-            g.identity = identity;
-            // Only mark the cache loaded when BOTH reads succeeded. On a read error we leave
-            // `loaded = false`; the next access (polled ~5s, no hot loop) retries. This is
-            // deliberately bounded — accesses are poll-driven, so there is no retry storm.
-            g.loaded = loaded_ok;
-        }
-    }
-    // Log AFTER the cache is populated (and the write lock released) so the trace reflects the
-    // resolved state, exactly once per boot — reporting a read error distinctly.
-    log_session_boot_trace(!loaded_ok);
-}
-
-/// Decide the cache state from the two backing-store reads (R10 fix 3). A clean `Ok(None)` is
-/// a genuine signed-out and IS cached; an `Err` is a transient read failure that must NOT mark
-/// the cache loaded (so a later access retries). Returns `(session, identity, loaded_ok)` where
-/// `loaded_ok` is false iff either read failed. Pure + logging-only, so the swallow-vs-retry
-/// decision is unit-testable without the real keychain.
-fn resolve_cache_from_reads(
-    session_read: Result<Option<Session>, String>,
-    identity_read: Result<Option<DeviceIdentity>, String>,
-) -> (Option<Session>, Option<DeviceIdentity>, bool) {
-    let read_failed = session_read.is_err() || identity_read.is_err();
-    let (session, session_err) = match session_read {
-        Ok(s) => (s, None),
-        Err(e) => (None, Some(e)),
-    };
-    let (identity, identity_err) = match identity_read {
-        Ok(i) => (i, None),
-        Err(e) => (None, Some(e)),
-    };
-    // R10.1 N3: this resolver runs on every ~5s poll while the cache is unloaded, so an
-    // UNCONDITIONAL warn on a persistently-failing store grows the log without bound. Gate it to
-    // the transition edges only — log the FIRST failure and the recovery, stay silent in between
-    // — the same discipline as `fail_surface_step` (R2 drain logging). The tuple result is
-    // unchanged, so the swallow-vs-retry decision remains exactly as before.
-    let mut prev = SESSION_READ_PREV_FAILED.load(Ordering::Relaxed);
-    let edge = read_log_step(&mut prev, read_failed);
-    SESSION_READ_PREV_FAILED.store(prev, Ordering::Relaxed);
-    match edge {
-        ReadLogEdge::Failure => tracing::warn!(
-            session_err = session_err.as_deref().unwrap_or("-"),
-            identity_err = identity_err.as_deref().unwrap_or("-"),
-            "sync boot: credential store read FAILED — leaving cache unloaded so a later access retries (NOT caching signed-out); throttled: silent until it recovers"
-        ),
-        // R10.1 N2: `session_present` is the honest correction of the `Once`-guarded boot
-        // trace's permanent `session_present="error"` verdict — whether a session actually
-        // came back, the smoking-gun field for the Windows session-loss investigation. It is
-        // the freshly-read value, not the cache, so it cannot report a stale presence.
-        ReadLogEdge::Recovery => tracing::info!(
-            session_present = session.is_some(),
-            "sync boot: credential store read recovered — cache now loads normally (was previously failing)"
-        ),
-        ReadLogEdge::Silent => {}
-    }
-    (session, identity, !read_failed)
-}
-
-/// Transition state for the R10.1 N3 read-failure log throttle: `true` once the last resolve
-/// saw a failed store read. Only the OK→FAIL and FAIL→OK edges log; the steady-failing polls in
-/// between are silent (the unbounded log growth this fixes).
-static SESSION_READ_PREV_FAILED: AtomicBool = AtomicBool::new(false);
-
-/// Which (if any) log line a store-read outcome warrants, given the previous failed-state.
-#[derive(Debug, PartialEq, Eq)]
-enum ReadLogEdge {
-    Silent,
-    Failure,
-    Recovery,
-}
-
-/// Pure edge detector (shared with the tests): log the FIRST failure (OK→FAIL) and the
-/// recovery (FAIL→OK), stay silent while the state is unchanged. Advances `prev` in place —
-/// the same discipline as `fail_surface_step` for the drain.
-fn read_log_step(prev_failed: &mut bool, now_failed: bool) -> ReadLogEdge {
-    let edge = match (*prev_failed, now_failed) {
-        (false, true) => ReadLogEdge::Failure,
-        (true, false) => ReadLogEdge::Recovery,
-        _ => ReadLogEdge::Silent,
-    };
-    *prev_failed = now_failed;
-    edge
+    cache::ensure_cache_loaded(&DesktopStore)
 }
 
 /// Boot hook (lib.rs setup): point the DEBUG file store at the app config dir and warm the
@@ -1509,7 +792,7 @@ fn settle_store_at_start() {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let settled = session_enc_path()
-            .and_then(|path| settle_session_epoch(&KeychainSessionKeyStore, &path));
+            .and_then(|path| settle_session_epoch(&KeychainSessionKeyStore(DesktopStore), &path));
         if let Err(e) = settled {
             tracing::warn!("sync boot: couldn't settle the saved session's epoch: {e}");
         }
@@ -1522,49 +805,16 @@ fn settle_store_at_start() {
     pairing_staged::apply_start_rules();
 }
 
-/// Signed-in session, served from the in-memory cache (loaded from the store on first use).
-/// Reads NEVER hit the keychain after the initial warm-up (T020).
 fn load_session() -> Result<Option<Session>, String> {
-    ensure_cache_loaded();
-    Ok(cred_cache()
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .session
-        .clone())
+    cache::load_session(&DesktopStore)
 }
 
-/// Persist the session to the backing store AND refresh the cache in lock-step.
 fn store_session(s: &Session) -> Result<(), String> {
-    store_session_to_store(s)?;
-    let mut g = cred_cache().write().unwrap_or_else(|e| e.into_inner());
-    g.session = Some(s.clone());
-    g.loaded = true;
-    Ok(())
+    cache::store_session(&DesktopStore, s)
 }
 
-/// Field-merge update of the CURRENT signed-in session (item 4), the cache-backed sibling of
-/// [`update_session_wrapped`]. Re-reads the persisted session (bypassing the in-memory cache so
-/// a token the drain rotated concurrently is observed), applies `f` to merge only the caller-
-/// owned fields, writes it back, and refreshes the cache in lock-step. Used by commands that
-/// mutate a NARROW field set after a network round-trip (e.g. `sync_approve_device` owns
-/// `{roster_counter, roster_fingerprint}`) so they can never clobber the drain-rotated
-/// `{bearer, refresh_token}`. Returns the merged session.
 fn update_session<F: FnOnce(&mut Session)>(f: F) -> Result<Session, String> {
-    let merged = {
-        let _guard = session_store_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        // Re-read from the BACKING STORE, not the cache: the drain persists a rotated token
-        // straight to the store, and the cache copy this command captured at entry is stale.
-        let mut s = load_session_from_store()?.ok_or_else(|| "not signed in".to_string())?;
-        f(&mut s);
-        store_session_to_store_locked(&s)?;
-        s
-    };
-    let mut g = cred_cache().write().unwrap_or_else(|e| e.into_inner());
-    g.session = Some(merged.clone());
-    g.loaded = true;
-    Ok(merged)
+    cache::update_session(&DesktopStore, f)
 }
 
 /// Write the session to the backing store while the caller already holds `session_store_lock`
@@ -1579,7 +829,7 @@ fn store_session_to_store_locked(s: &Session) -> Result<(), String> {
 #[cfg(not(debug_assertions))]
 fn store_session_to_store_locked(s: &Session) -> Result<(), String> {
     let path = session_enc_path()?;
-    store_session_wrapped_locked(&KeychainSessionKeyStore, &path, s)
+    store_session_wrapped_locked(&KeychainSessionKeyStore(DesktopStore), &path, s)
 }
 
 /// This device's fingerprint (§7.5.5) as presented in `SyncStatusDto.device_fingerprint`
@@ -1601,23 +851,12 @@ pub fn current_device_fingerprint() -> Option<String> {
         .and_then(|s| s.device_fingerprint)
 }
 
-/// Device identity, served from the cache (loaded from the store on first use).
 fn load_identity() -> Result<Option<DeviceIdentity>, String> {
-    ensure_cache_loaded();
-    Ok(cred_cache()
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .identity
-        .clone())
+    cache::load_identity(&DesktopStore)
 }
 
-/// Persist the identity to the backing store AND refresh the cache in lock-step.
 fn store_identity(id: &DeviceIdentity) -> Result<(), String> {
-    store_identity_to_store(id)?;
-    let mut g = cred_cache().write().unwrap_or_else(|e| e.into_inner());
-    g.identity = Some(id.clone());
-    g.loaded = true;
-    Ok(())
+    cache::store_identity(&DesktopStore, id)
 }
 
 #[cfg(test)]
@@ -1643,235 +882,6 @@ fn clear_session() -> Result<(), String> {
     g.session = None;
     g.loaded = true;
     Ok(())
-}
-
-// ----- Wire DTOs (camelCase to match lib/sync.ts) -----
-
-#[derive(Serialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct DeviceRosterEntryDto {
-    fingerprint: String,
-    is_self: bool,
-    pending: bool,
-    label: Option<String>,
-    /// "macos" | "windows" | "linux" as the device reported at enrollment; None when
-    /// unknown (a device enrolled before platforms were recorded).
-    platform: Option<String>,
-    /// RFC 3339 time of a pull the relay recorded for this device; None when it has none.
-    /// The relay re-stamps at most hourly (SYNC_SPEC §9.3) and also stamps a pull it then
-    /// refuses, so this is contact to within an hour, not proof the device synced.
-    last_seen: Option<String>,
-    /// A waiting device's request, for Decline to name (CRYPTO_SPEC §15.10).
-    request_id: Option<String>,
-    /// Decline is offered: the device waits, the relay has the route, and the device list this
-    /// install saved doesn't already list it.
-    can_decline: bool,
-    /// The number shown when this install paired the device (CRYPTO_SPEC §15.4 step 11).
-    /// None for a device it didn't pair.
-    paired_number: Option<String>,
-}
-
-/// Args for `sync_signup` (mirrors `SignupRequest` in `lib/sync.ts`).
-#[derive(Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct SignupArgs {
-    server_url: String,
-    email: String,
-    password: String,
-}
-
-/// One-time `sync_signup` result (mirrors `SignupResult` in `lib/sync.ts`).
-#[derive(Serialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct SignupResultDto {
-    recovery_code: String,
-    device_fingerprint: String,
-}
-
-/// `sync_login_begin` result (mirrors `LoginBeginResult` in `lib/sync.ts`).
-#[derive(Serialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct LoginBeginResultDto {
-    salt_mismatch: bool,
-}
-
-#[derive(Serialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncStatusDto {
-    phase: String,
-    server_url: String,
-    email: Option<String>,
-    device_fingerprint: Option<String>,
-    roster: Vec<DeviceRosterEntryDto>,
-    vault_key_epoch: Option<u32>,
-    roster_fingerprint: Option<String>,
-    sync_enabled: bool,
-    last_error: Option<String>,
-    /// T024 push progress. Unacked outbox entries still to push (0 == up to date).
-    pending_entries: u64,
-    /// Total ciphertext bytes of those unacked entries (base64 upload is ~4/3 of this).
-    pending_bytes: u64,
-    /// Entries acked since the current drain thread started (cumulative this session).
-    acked_this_session: u64,
-    /// RFC3339 of the last time the outbox fully drained with the relay reachable;
-    /// null before the first successful drain. The panel renders it relative to now.
-    last_success: Option<String>,
-    /// R12: changesets this device is still behind the last-known relay tip on the PULL side
-    /// (0 when caught up or the tip is unknown). Drives the "catching up (N to go)" copy. A
-    /// device is honestly "up to date" only when this is 0 AND the outbox is empty.
-    pull_behind: u64,
-    /// Item 1: DURABLE count of crypto-quarantined changesets (peer writes pulled but not
-    /// decryptable). Non-zero => the sync panel shows a persistent, non-dismissable warning
-    /// row ("N unreadable changeset(s)") with a Retry affordance. Shown INDEPENDENTLY of the
-    /// up-to-date state: a caught-up device can still carry unreadable changesets. A potential
-    /// tamper/corruption signal — never auto-dismissed.
-    crypto_quarantined: u64,
-    /// Names of what stays on this device because it is over the 5 MB a relay accepts.
-    too_big_to_sync: Vec<String>,
-    /// S2 — audio upload lane (DISTINCT from changeset sync). Blobs (recordings) still to
-    /// seal+upload to the relay across both priorities (0 == every local recording is backed
-    /// up). Surfaced under the "audio-upload" label in the panel; never merged with the
-    /// changeset backlog.
-    audio_upload_outstanding: u64,
-    /// Of `audio_upload_outstanding`, the low-priority backfill of the existing library (D9).
-    audio_backfill_outstanding: u64,
-    /// Audio blobs the uploader marked `failed` (needs attention; app-start + manual retry).
-    audio_upload_failed: u64,
-    /// Cumulative recordings the relay confirms it holds for this device.
-    audio_uploaded_total: u64,
-    /// Whether the one-time idempotent backfill walk has completed on this device (D9).
-    audio_backfill_complete: bool,
-    /// SYNC_SPEC §15.D: this device was REMOVED from the account by another device. Its
-    /// tokens are dying (refresh family revoked, writes refused); the page tells the user
-    /// to sign out and, if they want it back, sign in again to be re-approved.
-    removed: bool,
-    /// CRYPTO_SPEC §15.10: this device waited, and another device declined its request.
-    declined: bool,
-    /// CRYPTO_SPEC §15.9: devices that appeared on a verified device list, until dismissed.
-    added_devices: Vec<AddedDevice>,
-    /// ADR 0006 §5: a sync capability notice for lane status, or `None`.
-    capability_notice: Option<SyncCapabilityNoticeDto>,
-    /// ADR 0006 §5.9: this app is older than the relay's `min_client_version`, refreshed
-    /// at drain start, on reconnect and every 15 min (last-seen kept while unreachable).
-    version_advisory: Option<VersionAdvisory>,
-    /// ADR 0006 §1: synced tables whose `CreateSyncTable` migration didn't finish on this
-    /// device at launch (and that the drain's boot heal hasn't converted since). Their
-    /// peers' rows wait in the quarantine; lane status asks for a restart. Usually empty.
-    sync_table_setup_failures: Vec<String>,
-    /// ADR 0006 §5.6: the workspace levels the relay last returned (persisted per
-    /// workspace, so known before the relay answers), or `None` while no drain runs or no
-    /// level is known yet. UX only: it enables features, never authorizes a push.
-    relay_capability: Option<RelayCapabilityDto>,
-}
-
-/// The workspace's sync capability levels as lane status shows them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct RelayCapabilityDto {
-    /// The floor: the relay refuses a push of rows above this level.
-    required: i32,
-    /// The highest level a device asked the floor to rise to.
-    requested: i32,
-}
-
-impl From<yapstack_common::sync::SyncCapabilityLevels> for RelayCapabilityDto {
-    fn from(l: yapstack_common::sync::SyncCapabilityLevels) -> Self {
-        Self {
-            required: l.required_sync_capability,
-            requested: l.requested_sync_capability,
-        }
-    }
-}
-
-/// A sync capability notice (ADR 0006 §5.4, §5.7), tagged on `kind`.
-#[derive(Debug, Clone, Serialize, specta::Type)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
-pub enum SyncCapabilityNoticeDto {
-    /// The relay refused this device's pull: the workspace floor is above this build's
-    /// level. Only an app update clears it.
-    UpdateRequired,
-    /// Another device asked for a level this build doesn't have. A nudge, not a block.
-    AnotherDeviceNeedsUpdate,
-    /// This device's push is held behind a change that needs a higher floor, and the relay
-    /// named the devices that must update (or be removed) first.
-    WaitingForDevices { blockers: Vec<CapabilityBlockerDto> },
-    /// This device's push is held because the relay predates the capability gate (it has no
-    /// floor-raise route). Changes from other devices still arrive.
-    RelayNeedsUpdate,
-}
-
-/// One device holding up a floor raise, as lane status shows it.
-#[derive(Debug, Clone, Serialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct CapabilityBlockerDto {
-    label: Option<String>,
-    platform: Option<String>,
-    /// RFC 3339 time of the device's last recorded pull.
-    last_seen: String,
-    /// The roster fingerprint, so the panel can offer the existing Remove; `None` when the
-    /// device isn't in the current roster.
-    fingerprint: Option<String>,
-}
-
-// ----- Typed relay connection probe (T025) -----
-//
-// `sync_probe` returns a TYPED result the redesigned Sync page branches on: reachability /
-// TLS / not-a-relay are distinct error classes, and a version gap is advisory metadata on
-// SUCCESS (never a failure). It is the ONLY relay-metadata call on the client.
-
-/// Sentinel body for the probe. A 2xx counts as a YapStack relay ONLY if the body
-/// deserializes here with BOTH `protocol_version` and `engine_version` present
-/// (crates/yapstack-server/src/routes.rs `SyncInfoResponse` — note there is no
-/// `server_version` field). serde treats a missing required field as a parse error, so
-/// the caller maps a bare proxy 200 or a `{"res":"pong"}` health stub to `NotARelay`.
-#[derive(Deserialize)]
-struct RelayProbeBody {
-    protocol_version: u32,
-    engine_version: String,
-    #[serde(default)]
-    min_client_version: Option<String>,
-}
-
-/// `sync_probe` success payload (mirrors `RelayProbeOk` in `lib/sync.ts`).
-#[derive(Debug, Serialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct RelayProbeOk {
-    engine_version: String,
-    protocol_version: u32,
-    /// Elapsed from request start to response head, milliseconds.
-    latency_ms: u64,
-    /// The URL actually probed after normalization, so the UI can echo/persist it.
-    normalized_url: String,
-    /// Populated ONLY when this client is older than the relay's published minimum.
-    /// Advisory — the probe still succeeds ("update this app", never blocking, §0.3).
-    version_advisory: Option<VersionAdvisory>,
-}
-
-/// Advisory that this client is behind the relay's published minimum (mirrors
-/// `RelayVersionAdvisory` in `lib/sync.ts`). Rides on probe SUCCESS, never a failure.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct VersionAdvisory {
-    /// Minimum client version the relay publishes.
-    min_client_version: String,
-    /// Verbatim human-readable advisory line.
-    raw: String,
-}
-
-/// Typed probe failure classes (mirrors `RelayProbeError` in `lib/sync.ts`). Serialized
-/// tagged on `kind` (kebab-case) so TS can discriminate. Every variant carries the
-/// verbatim `raw` detail — errors are surfaced to the user, never swallowed.
-#[derive(Debug, Serialize, specta::Type)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
-pub enum RelayProbeError {
-    /// DNS failure / connection refused / timeout (5s budget), or TLS that could not be
-    /// distinguished from a plain connect failure.
-    Unreachable { raw: String },
-    /// TLS certificate or handshake failure.
-    TlsError { raw: String },
-    /// An HTTP response arrived but this is not a YapStack relay: non-2xx status, or a 2xx
-    /// whose body is missing the `protocol_version` + `engine_version` sentinel.
-    NotARelay { raw: String },
 }
 
 // ----- crr_migrate on a COPY (deliverable F) -----
@@ -2035,37 +1045,6 @@ fn file_name_string(p: &Path) -> String {
     p.file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default()
-}
-
-/// fsync a file's contents + metadata to stable storage.
-///
-/// The handle MUST be opened for WRITE. On Windows `sync_all` calls
-/// `FlushFileBuffers`, which the kernel only honours on a handle holding
-/// `GENERIC_WRITE`; a read-only handle returns `ERROR_ACCESS_DENIED` (os error 5).
-/// On unix fsync on a read-only fd is legal, which is why a read-only open passed
-/// every macOS test yet broke the live Windows cutover — do NOT "simplify" this back
-/// to `File::open`. `write(true)` opens existing content without truncating.
-fn fsync_file(path: &Path) -> std::io::Result<()> {
-    std::fs::OpenOptions::new()
-        .write(true)
-        .open(path)?
-        .sync_all()
-}
-
-/// fsync a directory entry so a `rename`/create/remove within it is durable. On unix
-/// we open+fsync the directory. On non-unix (Windows) std cannot fsync a directory;
-/// this is a documented best-effort no-op — NTFS journals metadata and `MoveFileEx`
-/// renames are atomic, and boot recovery re-derives truth from the journal regardless.
-fn fsync_dir(dir: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        std::fs::File::open(dir)?.sync_all()
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = dir;
-        Ok(())
-    }
 }
 
 /// fsync the directory that holds the live DB (best-effort — logged, never fatal).
@@ -4036,15 +3015,6 @@ fn seeded_capability_notice(
     }
 }
 
-/// The relay `min_client_version` to keep after one refresh: a fetched value (or its
-/// absence) replaces the last-seen one; a failed fetch keeps it.
-fn refreshed_min_client_version(
-    fetched: Result<Option<String>, String>,
-    last_seen: Option<String>,
-) -> Option<String> {
-    fetched.unwrap_or(last_seen)
-}
-
 /// Apply one advisory fetch result: keep, replace or clear the last-seen minimum, and
 /// persist the change (a clear included) so a restart sees the same value.
 fn apply_min_client_version(
@@ -4140,10 +3110,6 @@ impl AdvisoryRefresher {
         }
         done
     }
-}
-
-fn advisory_for(app_version: &str, min_client_version: Option<&str>) -> Option<VersionAdvisory> {
-    min_client_version.and_then(|min| compute_version_advisory(app_version, min))
 }
 
 /// The error lane status shows for a cycle. A capability refusal the notice already shows
@@ -4252,26 +3218,6 @@ fn access_token_stale(token: &str, skew_secs: i64) -> bool {
     }
 }
 
-/// Why a token refresh failed — the distinction that decides whether the drain SIGNS OUT or
-/// merely RETRIES. Conflating these is the R3 HIGH bug: a spent refresh token (crash-window
-/// lockout) must sign out, but a momentary relay outage must NOT.
-#[derive(Debug)]
-enum RefreshFailure {
-    /// The relay REJECTED the refresh token (HTTP 401) — or there is no refresh token to
-    /// present. This is TERMINAL for the session: rotation already spent the old token, and
-    /// the relay's reuse detection (server `auth.rs` `refresh()`: a rotated/revoked token
-    /// re-presented → the WHOLE token family is revoked → 401) means no retry can ever
-    /// recover it. Only a fresh sign-in does. Carries no token material.
-    Rejected(String),
-    /// The relay was UNREACHABLE (reqwest `is_connect()` / `is_timeout()`). The refresh token
-    /// is STILL VALID — this is a connectivity blip, not auth expiry. Retry next cycle; NEVER
-    /// sign out. Surfaced as the amber "can't reach relay" state.
-    Network(String),
-    /// Any other transient failure (5xx, body decode, a local store error). The refresh token
-    /// is presumed still valid; retry next cycle. Surfaced as the "sync error" state.
-    Transient(String),
-}
-
 /// A fresh access token, from the persisted refresh token (Bug A). On failure returns a typed
 /// [`RefreshFailure`] so the caller distinguishes a REJECTED token (sign out) from an
 /// UNREACHABLE relay (retry).
@@ -4282,7 +3228,7 @@ enum RefreshFailure {
 /// keeps sending expired tokens is not asked again and again.
 async fn refresh_access_token() -> Result<String, RefreshFailure> {
     let _one_at_a_time = RENEWING.lock().await;
-    renew().await
+    Ok(renew().await?.0)
 }
 
 /// One renewal at a time: a spent refresh token that comes back can make the relay end the
@@ -4292,31 +3238,93 @@ static RENEWING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// An access token to use instead of `old`, and whether it was renewed for this. The status poll
 /// and the drain hold the same token when it runs out, so the second one gets what the first one
 /// saved. A saved token can have run out as well, so the caller asks again until it was renewed:
-/// only a refusal of a renewed token is final.
-async fn token_instead_of(old: &str) -> Result<(String, bool), RefreshFailure> {
+/// only a refusal of a renewed token that is in date, by the [`Lifetime`] it comes with, is final.
+async fn token_instead_of(old: &str) -> Result<(String, Option<Lifetime>), RefreshFailure> {
     let _one_at_a_time = RENEWING.lock().await;
     let saved = load_session().map_err(RefreshFailure::Transient)?;
     match saved {
-        Some(s) if !s.bearer.is_empty() && s.bearer != old => Ok((s.bearer, false)),
-        _ => renew().await.map(|access| (access, true)),
+        Some(s) if !s.bearer.is_empty() && s.bearer != old => Ok((s.bearer, None)),
+        _ => renew()
+            .await
+            .map(|(access, lifetime)| (access, Some(lifetime))),
+    }
+}
+
+/// When a renewed access token runs out, by [`since_boot`]. `None` if the relay's answer didn't
+/// say: then the token counts as in date, so a refusal of it is final.
+#[derive(Clone, Copy)]
+struct Lifetime(Option<Duration>);
+
+impl Lifetime {
+    /// The relay takes a token for another minute, so one refused for its age is always past this.
+    fn ran_out(self) -> bool {
+        self.0.is_some_and(|end| since_boot() >= end)
+    }
+}
+
+/// A clock that nobody sets and that runs on while the computer sleeps. `Instant` stops during
+/// sleep on macOS and Linux, but not on Windows.
+fn since_boot() -> Duration {
+    #[cfg(unix)]
+    let now = {
+        #[cfg(target_vendor = "apple")]
+        const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC_RAW;
+        #[cfg(not(target_vendor = "apple"))]
+        const CLOCK: libc::clockid_t = libc::CLOCK_BOOTTIME;
+        let mut t = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `t` is a valid timespec to write to. The clock exists on every system the app
+        // runs on; if the call failed, `t` would stay 0 and every token would count as in date.
+        unsafe { libc::clock_gettime(CLOCK, &mut t) };
+        Duration::new(t.tv_sec.unsigned_abs(), t.tv_nsec as u32)
+    };
+    #[cfg(not(unix))]
+    let now = {
+        static START: OnceLock<Instant> = OnceLock::new();
+        START.get_or_init(Instant::now).elapsed()
+    };
+    #[cfg(test)]
+    let now = now + Duration::from_secs(TEST_CLOCK_AHEAD.load(Ordering::SeqCst));
+    now
+}
+
+/// How far a test has moved [`since_boot`], in seconds.
+#[cfg(test)]
+static TEST_CLOCK_AHEAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Renewed tokens in a row that ran out before the relay took one for anything. A long cycle or
+/// a sleep explains one; a relay that refuses them all must not be asked for ever.
+#[derive(Default)]
+struct RanOutInARow(u32);
+
+impl RanOutInARow {
+    const MAX: u32 = 3;
+
+    /// Another one ran out. Whether to renew again; `worked` if it moved the sync on first.
+    fn renew_again(&mut self, worked: bool) -> bool {
+        self.0 = if worked { 1 } else { self.0 + 1 };
+        self.0 < Self::MAX
     }
 }
 
 /// [`refresh_access_token`] for a caller that holds [`RENEWING`].
-async fn renew() -> Result<String, RefreshFailure> {
-    let (access, ran_out) = renew_once().await?;
+async fn renew() -> Result<(String, Lifetime), RefreshFailure> {
+    let (access, lifetime, ran_out) = renew_once().await?;
     if !ran_out {
-        return Ok(access);
+        return Ok((access, lifetime));
     }
     tracing::info!("sync: that was the answer to an earlier renewal; renewing again");
-    Ok(renew_once().await?.0)
+    let (access, lifetime, _) = renew_once().await?;
+    Ok((access, lifetime))
 }
 
-/// One `POST /auth/refresh`: the access token, and whether it had already run out when the
-/// relay sent it. The ROTATED pair (new access + new refresh) is persisted to the store AND the
-/// in-memory cache BEFORE it returns: rotation spends the old refresh token, so losing the new
-/// one could lock the account out. NEVER logs any token.
-async fn renew_once() -> Result<(String, bool), RefreshFailure> {
+/// One `POST /auth/refresh`: the access token, how long it lasts, and whether it had already run
+/// out when the relay sent it. The ROTATED pair (new access + new refresh) is persisted to the
+/// store AND the in-memory cache BEFORE it returns: rotation spends the old refresh token, so
+/// losing the new one could lock the account out. NEVER logs any token.
+async fn renew_once() -> Result<(String, Lifetime, bool), RefreshFailure> {
     const TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
     let session = load_session()
         .map_err(RefreshFailure::Transient)?
@@ -4326,6 +3334,7 @@ async fn renew_once() -> Result<(String, bool), RefreshFailure> {
     })?;
     let url = format!("{}/auth/refresh", base_url(&session.server_url));
     let resp = post_refresh(&url, refresh_token.clone(), TIMEOUT).await?;
+    let received = since_boot();
     match classify_refresh_status(resp.status()) {
         // A declined request is refused with its own code (§15.10).
         Some(RefreshFailure::Rejected(reason)) => {
@@ -4355,100 +3364,26 @@ async fn renew_once() -> Result<(String, bool), RefreshFailure> {
                 ));
             }
             // A minute early: it has to last for the work that follows.
-            let ran_out = jwt_exp_unverified(&access).is_some_and(|exp| exp <= relay_time + 60);
-            Ok((access, ran_out))
+            let left = |now: i64| Some(jwt_exp_unverified(&access)?.saturating_sub(now));
+            let ran_out = left(relay_time.unwrap_or_else(|| chrono::Utc::now().timestamp()))
+                .is_some_and(|secs| secs <= 60);
+            // Only by the relay's clock: with ours, a wrong clock would decide.
+            let lifetime = Lifetime(relay_time.and_then(left).and_then(|secs| {
+                received.checked_add(Duration::from_secs(secs.max(0).unsigned_abs()))
+            }));
+            Ok((access, lifetime, ran_out))
         }
         Some(fail) => Err(fail),
     }
 }
 
-/// The time by the relay that sent this answer, because this computer's clock may be wrong. By
-/// ours if it doesn't say.
-fn relay_time(headers: &reqwest::header::HeaderMap) -> i64 {
+/// The time by the relay that sent this answer, because this computer's clock may be wrong.
+fn relay_time(headers: &reqwest::header::HeaderMap) -> Option<i64> {
     headers
         .get(reqwest::header::DATE)
         .and_then(|d| d.to_str().ok())
         .and_then(|d| chrono::DateTime::parse_from_rfc2822(d).ok())
-        .map_or_else(|| chrono::Utc::now().timestamp(), |d| d.timestamp())
-}
-
-/// The client for requests the sync loop, Turn off sync and the status poll wait on: the
-/// transport's connect and read limits, so a relay that stops answering can't hold them.
-fn relay_client() -> reqwest::Client {
-    yapstack_sync::transport::client_with_limits(relay_limits())
-}
-
-#[cfg(not(test))]
-fn relay_limits() -> yapstack_sync::transport::Timeouts {
-    yapstack_sync::transport::Timeouts::default()
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Shorter limits for a test on this thread.
-    static TEST_RELAY_LIMITS: std::cell::Cell<Option<yapstack_sync::transport::Timeouts>> =
-        const { std::cell::Cell::new(None) };
-}
-
-#[cfg(test)]
-fn relay_limits() -> yapstack_sync::transport::Timeouts {
-    TEST_RELAY_LIMITS
-        .with(std::cell::Cell::get)
-        .unwrap_or_default()
-}
-
-/// The SSE wakeup stream, limited: a stream gone silent (no keep-alive within the read limit)
-/// ends, and the lane reconnects instead of waiting on it forever.
-async fn subscribe_wakeups(
-    server_url: &str,
-    bearer: &str,
-    on_wake: impl FnMut(i64),
-) -> Result<(), yapstack_sync::SyncError> {
-    yapstack_sync::transport::stream_wakeups(&relay_client(), server_url, bearer, on_wake).await
-}
-
-/// Send `POST /auth/refresh`, limited so a relay that stops answering doesn't hold the drain.
-/// `timeout` also bounds the whole request, since everyone who needs a fresh token waits on it.
-async fn post_refresh(
-    url: &str,
-    refresh_token: String,
-    timeout: Duration,
-) -> Result<reqwest::Response, RefreshFailure> {
-    relay_client()
-        .post(url)
-        .timeout(timeout)
-        .json(&RefreshRequest { refresh_token })
-        .send()
-        .await
-        // A connect/timeout failure means the relay is unreachable — NOT that the token is
-        // bad; the classification mirrors the T025 probe / transport layer (no string parse).
-        .map_err(|e| {
-            if e.is_connect() || e.is_timeout() {
-                RefreshFailure::Network(e.to_string())
-            } else {
-                RefreshFailure::Transient(e.to_string())
-            }
-        })
-}
-
-/// Classify a refresh response STATUS into the terminal-vs-transient decision (pure, so the
-/// "401 ⇒ sign out, 5xx ⇒ retry" rule is unit-tested without a live relay). `None` means the
-/// status is a success the caller should decode. A 401 is the relay rejecting the refresh
-/// token (reuse-detection family revocation on a spent token) → [`RefreshFailure::Rejected`];
-/// any other non-2xx is a server-side transient → [`RefreshFailure::Transient`].
-fn classify_refresh_status(status: reqwest::StatusCode) -> Option<RefreshFailure> {
-    if status.is_success() {
-        None
-    } else if status == reqwest::StatusCode::UNAUTHORIZED {
-        Some(RefreshFailure::Rejected(
-            "relay rejected the refresh token (401)".to_string(),
-        ))
-    } else {
-        Some(RefreshFailure::Transient(format!(
-            "relay error {}",
-            status.as_u16()
-        )))
-    }
+        .map(|d| d.timestamp())
 }
 
 /// The `DrainHealth` a failed refresh maps to WITHOUT signing out — i.e. for the retryable
@@ -4926,6 +3861,7 @@ fn spawn_drain(
             // direction. Flips the panel to a distinct failing state past the threshold; any
             // clean cycle resets it.
             let mut consecutive_errors: u32 = 0;
+            let mut ran_out_in_a_row = RanOutInARow::default();
 
             // Set whenever a cycle merged work; consumed by the next CLEAN (fully-drained) cycle
             // so deterministic maintenance still runs when the merge and the drained-to-tip cycle
@@ -5013,10 +3949,13 @@ fn spawn_drain(
 
                 // Bug A (T023), now covering BOTH directions (F1): a 401 in push OR pull →
                 // refresh the access token once and retry the whole cycle.
+                let mut lifetime = None;
+                let watermark_before = state::pull_watermark(conn).unwrap_or(i64::MAX);
                 if report.has_unauthorized() {
                     let retried = rt.block_on(async {
                         loop {
-                            let (token, renewed) = token_instead_of(&transport.bearer()).await?;
+                            let token;
+                            (token, lifetime) = token_instead_of(&transport.bearer()).await?;
                             transport.set_bearer(&token);
                             let again = outbox::drain_once_with_progress(
                                 conn,
@@ -5029,7 +3968,7 @@ fn spawn_drain(
                             )
                             .await;
                             let refused = again.as_ref().is_ok_and(|r| r.has_unauthorized());
-                            if renewed || !refused {
+                            if lifetime.is_some() || !refused {
                                 return Ok(again);
                             }
                         }
@@ -5079,9 +4018,16 @@ fn spawn_drain(
                         }
                     }
                 }
-                // Refresh succeeded but a direction STILL 401'd → the token is truly dead.
-                // Terminal, same treatment as a rejected refresh.
-                if report.has_unauthorized() {
+                // Refresh succeeded but a direction STILL 401'd. If the new token ran out during
+                // a long cycle or a sleep, the next cycle renews again. Refused while in date,
+                // the token is truly dead. Terminal, same treatment as a rejected refresh.
+                let refused = report.has_unauthorized();
+                let ran_out = refused && lifetime.is_some_and(Lifetime::ran_out);
+                if !refused {
+                    ran_out_in_a_row = RanOutInARow::default();
+                }
+                let worked = report.pushed > 0 || report.pull_watermark > watermark_before;
+                if refused && !(ran_out && ran_out_in_a_row.renew_again(worked)) {
                     if expire_session_terminally() {
                         tracing::warn!(
                             "sync drain: refreshed token still rejected — session expired; stopping drain"
@@ -5186,7 +4132,7 @@ fn spawn_drain(
                 // DrainHealth channel — before this the owner had ZERO feedback while a push or
                 // pull silently failed every cycle.
                 match reportable_error(&report) {
-                    _ if removed => consecutive_errors = 0,
+                    _ if removed || ran_out => consecutive_errors = 0,
                     // A transient relay error (push OR pull): count it, and after a
                     // short run flip the panel to a distinct state carrying the VERBATIM error.
                     // R3: a transport-layer CONNECTIVITY failure (typed
@@ -5687,51 +4633,6 @@ fn spawn_audio_uploader(
 // password, `master_key`, `vault_key`, `recovery_key`, and the recovery code itself
 // NEVER leave this process (CRYPTO_SPEC §3.1/§3.2).
 
-/// Split the 160-bit recovery code into the recovery WRAP key and the recovery AUTH
-/// key by HKDF-Expand over the `yapstack.recovery.v1` PRK (§6.2). Block 1 (`[0..32]`)
-/// is byte-identical to `kdf::recovery_key` (the vault-wrap key); block 2 (`[32..64]`)
-/// is the domain-separated `recovery_auth_key` sent to `/auth/recover`, mirroring the
-/// password path's auth/master split (§2.3) so the code's wrap key is never exposed as
-/// an auth token. Delegates to the shared `kdf::recovery_split` primitive so this ceremony
-/// and the §13.7 KAT vectors can never drift (no local crypto).
-fn recovery_key_and_auth(recovery_bytes: &[u8; 20]) -> ([u8; 32], [u8; 32]) {
-    yapstack_crypto::kdf::recovery_split(recovery_bytes)
-}
-
-/// Committing-envelope wrap of the vault key under `k_root` (master or recovery key),
-/// AAD = `LP(version, domain)` (§4.2, C1 version-first).
-fn wrap_vault_key(
-    k_root: &[u8; 32],
-    vault_key: &[u8; 32],
-    domain: &[u8],
-) -> Result<Vec<u8>, String> {
-    let mut nonce = [0u8; 24];
-    OsRng.fill_bytes(&mut nonce);
-    let aad = yapstack_crypto::aead::lp(&[&[yapstack_crypto::VERSION], domain]);
-    yapstack_crypto::aead::seal_committing(k_root, &nonce, vault_key, &aad)
-        .map_err(|e| e.to_string())
-}
-
-/// Unwrap a committing-envelope vault key blob (§4.2). Decrypt failure = quarantine
-/// (§11.3), surfaced verbatim; the caller never proceeds with a forged key.
-fn unwrap_vault_key(k_root: &[u8; 32], blob: &[u8], domain: &[u8]) -> Result<[u8; 32], String> {
-    let aad = yapstack_crypto::aead::lp(&[&[yapstack_crypto::VERSION], domain]);
-    let pt =
-        yapstack_crypto::aead::open_committing(k_root, blob, &aad).map_err(|e| e.to_string())?;
-    pt.try_into()
-        .map_err(|_| "unwrapped vault key has wrong length".to_string())
-}
-
-/// The CRYPTO_SPEC §7.5.5 fingerprint: `SHA-256(bytes)[..10]` → RFC4648 base32 (upper, no
-/// pad) → 16 chars, returned ungrouped (the UI groups it 4×4). Applied to a device's
-/// `ed25519_pub` (device fingerprint) and to a roster's canonical bytes (roster
-/// fingerprint / "security code", shown next to `vault_key_epoch`).
-fn sha256_fingerprint(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    let hash = Sha256::digest(bytes);
-    data_encoding::BASE32_NOPAD.encode(&hash[..10])
-}
-
 /// A friendly device label (best-effort; not security-relevant).
 /// The roster label for this device: the computer name the user knows it by ("Sam's
 /// MacBook Pro", "DESKTOP-4F2K"), falling back to the hostname. `HOSTNAME` is a shell
@@ -5744,100 +4645,6 @@ fn device_label() -> String {
         .and_then(nonblank)
         .or_else(|| whoami::fallible::hostname().ok().and_then(nonblank))
         .unwrap_or_else(|| format!("{} device", std::env::consts::OS))
-}
-
-// ----- Signed device roster (§7.3). The types and canonical encoder are shared with the
-// relay in `yapstack_crypto::roster`.
-
-/// The public half of the vault-derived Ed25519 roster signing key (§7.2). This is the
-/// key a bootstrapping device derives from the vault key it just unwrapped and verifies
-/// the served roster against (§7.5 step 2) — the relay holds no such key and cannot forge.
-fn roster_verifying_pub(vault_key: &[u8; 32]) -> [u8; 32] {
-    yapstack_crypto::sign::roster_signing_key(vault_key)
-        .verifying_key()
-        .to_bytes()
-}
-
-/// What [`verify_roster_signed`] says about a list that this vault key didn't sign.
-const LIST_NOT_SIGNED_BY_KEY: &str =
-    "roster signature verification FAILED — refusing hostile/forged roster";
-
-/// The verification core (§7.5 step 2), returning the FULLY
-/// PARSED verified roster and its fingerprint. The approval path needs the whole verified
-/// membership so it can carry it forward (never re-deriving membership from the untrusted
-/// `GET /devices` index). Derive the roster public key from the locally unwrapped vault key and
-/// check the Ed25519 signature over the canonical bytes. The §7.4 comparison with the saved
-/// list is `saved_list::save_list` and `saved_list::store_signed_in`.
-fn verify_roster_signed(
-    device_list: Option<&serde_json::Value>,
-    signature_b64: Option<&str>,
-    vault_key: &[u8; 32],
-) -> Result<(SignedRoster, String), String> {
-    let (Some(value), Some(sig_b64)) = (device_list, signature_b64) else {
-        return Err("relay served no signed roster for this account".into());
-    };
-    let roster: SignedRoster =
-        serde_json::from_value(value.clone()).map_err(|e| format!("malformed roster JSON: {e}"))?;
-    let canonical = roster::canonical_bytes(&roster)?;
-    let sig_bytes = B64
-        .decode(sig_b64.as_bytes())
-        .map_err(|_| "roster signature: invalid base64".to_string())?;
-    let sig: [u8; 64] = sig_bytes
-        .try_into()
-        .map_err(|_| "roster signature: expected 64 bytes".to_string())?;
-    let pubk = roster_verifying_pub(vault_key);
-    // §7.5 step 2: the vault-derived roster key must have authored this roster.
-    yapstack_crypto::sign::verify_roster(&pubk, &canonical, &sig)
-        .map_err(|_| LIST_NOT_SIGNED_BY_KEY.to_string())?;
-    // Whether it is older than or different from the saved one is checked where it is saved
-    // (`saved_list`), against what is saved at that moment.
-    let fp = sha256_fingerprint(&canonical);
-    Ok((roster, fp))
-}
-
-/// The signed list must be for the account the relay signed this device in to. The saved list
-/// is looked up by that account, so a relay must not be able to name another one.
-/// The first list of an account is signed before the relay assigns the tenant, so it names
-/// the nil tenant (signup, below). Returns whether the list is that one.
-fn check_roster_names_account(roster: &SignedRoster, tenant_id: Uuid) -> Result<bool, String> {
-    let first = roster.counter == 0 && roster.tenant_id.is_nil();
-    if roster.tenant_id != tenant_id && !first {
-        return Err(
-            "The device list on your Relay belongs to another account. Nothing was saved."
-                .to_string(),
-        );
-    }
-    Ok(first)
-}
-
-/// Tamper check on a fetched roster (§5.4): the relay's plaintext `counter` column must
-/// match the signature-bound counter inside the verified canonical roster. A mismatch means
-/// the advisory column diverged from the signed content (only possible via tampering or a
-/// relay bug) — refuse to sign on it and surface.
-fn check_relay_counter_matches_signed(plaintext: i64, verified: u64) -> Result<(), String> {
-    if plaintext as u64 != verified {
-        return Err(
-            "relay's plaintext roster counter disagrees with the signed \
-             roster — refusing to sign (possible tamper)"
-                .to_string(),
-        );
-    }
-    Ok(())
-}
-
-/// Canonicalise and sign a roster with the vault-derived key (CRYPTO_SPEC §7.2), returning
-/// the JSON `device_list`, the base64 signature and the roster fingerprint (§7.5.5) that
-/// every upload path (signup, approval, removal, recovery re-bootstrap) sends and persists.
-fn sign_roster_for_upload(
-    roster: &SignedRoster,
-    vault_key: &[u8; 32],
-) -> Result<(serde_json::Value, String, String), String> {
-    let canonical = roster::canonical_bytes(roster)?;
-    let signature = yapstack_crypto::sign::sign_roster(vault_key, &canonical);
-    let roster_fp = sha256_fingerprint(&canonical);
-    let device_list_value =
-        serde_json::to_value(roster).map_err(|e| format!("roster encode: {e}"))?;
-    Ok((device_list_value, B64.encode(signature), roster_fp))
 }
 
 /// Plain names for the rows too big to push. Shown to the user, never logged.
@@ -5964,192 +4771,6 @@ fn maintenance_ready(merged: bool, pull_error_none: bool, pending: &mut bool) ->
     false
 }
 
-/// Build the NEW roster membership for an approval (§7.5 step 3), from the VERIFIED
-/// previous roster carried forward + the single fingerprint-verified target device.
-///
-/// The relay's `GET /devices` index is used ONLY to discover the pending target's public
-/// material; it is NEVER the membership source (a compromised relay can flip any row's
-/// advisory `status` to `active`, so folding on that value would sign a membership the
-/// vault-key holder never intended). Existing members are copied verbatim from the last
-/// VERIFIED roster (no v1 eviction: every prior member carries forward), so their keys
-/// come solely from the signed roster and the relay's `/devices` view of them is never
-/// consulted.
-fn build_roster_membership(
-    verified_prev: &[RosterDeviceEntry],
-    get_devices: &[DeviceInfo],
-    target: &DeviceInfo,
-) -> Result<Vec<RosterDeviceEntry>, String> {
-    let mut entries: Vec<RosterDeviceEntry> = Vec::with_capacity(verified_prev.len() + 1);
-    for prev in verified_prev {
-        // Tamper check (§0 hostile-relay threat model): if the relay reports this member with a
-        // different key than the one the last verified roster bound, refuse to sign and surface.
-        if let Some(relay) = get_devices.iter().find(|d| d.client_id == prev.client_id) {
-            if relay.ed25519_pub != prev.ed25519_pub {
-                return Err(format!(
-                    "relay reports a different ed25519_pub for existing member {} than the \
-                     last signed roster — refusing to sign (possible tamper)",
-                    prev.client_id
-                ));
-            }
-        }
-        entries.push(prev.clone());
-    }
-    // Add the fingerprint-verified target (unless it is already a carried-forward member).
-    if !entries.iter().any(|e| e.client_id == target.client_id) {
-        entries.push(RosterDeviceEntry {
-            client_id: target.client_id,
-            ed25519_pub: target.ed25519_pub.clone(),
-            label: target.label.clone(),
-            added_at: target.added_at.clone(),
-        });
-    }
-    Ok(entries)
-}
-
-// ----- Two-round login state + HTTP helpers -----
-
-#[derive(Clone)]
-struct PendingLogin {
-    server_url: String,
-    email: String,
-    salt_enc: Vec<u8>,
-    /// A10 proof-of-possession nonce from `login/begin` — 32 bytes, valid 5 minutes.
-    nonce: Vec<u8>,
-    /// When the nonce was issued (local clock), so a stale one is refreshed transparently.
-    issued_at: Instant,
-}
-
-/// Decode the relay's A10 login nonce, failing closed when it is absent or malformed.
-fn decode_login_nonce(nonce_b64: Option<&str>) -> Result<Vec<u8>, String> {
-    let Some(n) = nonce_b64 else {
-        return Err(
-            "This relay didn't issue a sign-in challenge. It is older than this app — \
-             update the relay (deploy/), then try again."
-                .to_string(),
-        );
-    };
-    let bytes = B64
-        .decode(n.as_bytes())
-        .map_err(|_| "relay nonce: invalid base64".to_string())?;
-    if bytes.len() != 32 {
-        return Err("relay nonce: expected 32 bytes".to_string());
-    }
-    Ok(bytes)
-}
-
-/// Nonces are valid for 5 minutes relay-side; refresh ours before it gets close.
-const LOGIN_NONCE_MAX_AGE: Duration = Duration::from_secs(4 * 60);
-
-/// A10 proof of possession: `(nonce_b64, proof_b64)` for a login/recover request.
-fn login_pop(
-    nonce: &[u8],
-    dev_seed: &[u8; 32],
-    client_id: Uuid,
-    dev_pub: &[u8; 32],
-    email: &str,
-) -> (Option<String>, Option<String>) {
-    let msg = yapstack_crypto::sign::login_pop_message(
-        nonce,
-        client_id.as_bytes(),
-        dev_pub,
-        &email.to_lowercase(),
-    );
-    let sig = yapstack_crypto::sign::sign_login_pop(dev_seed, &msg);
-    (Some(B64.encode(nonce)), Some(B64.encode(sig)))
-}
-
-/// Re-run `login/begin` for a pending login to obtain a fresh nonce. The served salt MUST
-/// equal the one the pending login stretched under (C3 hard-stop otherwise — a changed salt
-/// mid-login is a substitution, not a refresh).
-async fn refresh_login_nonce(pending: &PendingLogin) -> Result<Vec<u8>, String> {
-    let url = format!("{}/auth/login/begin", pending.server_url);
-    let resp: LoginBeginResponse =
-        send_json(reqwest::Client::new().post(&url).json(&LoginBeginRequest {
-            email: pending.email.clone(),
-        }))
-        .await?;
-    let served_salt = B64
-        .decode(resp.salt_enc.as_bytes())
-        .map_err(|_| "relay salt_enc: invalid base64".to_string())?;
-    if served_salt != pending.salt_enc {
-        return Err(
-            "Your Relay returned a different encryption salt mid sign-in — stopping for \
-             your safety."
-                .to_string(),
-        );
-    }
-    decode_login_nonce(resp.nonce.as_deref())
-}
-
-fn pending_login_cell() -> &'static Mutex<Option<PendingLogin>> {
-    static CELL: OnceLock<Mutex<Option<PendingLogin>>> = OnceLock::new();
-    CELL.get_or_init(|| Mutex::new(None))
-}
-
-/// Canonicalize a relay base URL: lowercase the case-insensitive scheme + authority (RFC 3986)
-/// and strip any trailing slash, leaving the case-sensitive path verbatim. This is the SINGLE
-/// URL-normalization site — reused for request routing AND (via `anchor_account_name`) for the
-/// per-account keychain anchor key, so https://SYNC.example.com and https://sync.example.com
-/// resolve to ONE identity instead of silently splitting into two TOFU baselines.
-fn base_url(url: &str) -> String {
-    let trimmed = url.trim().trim_end_matches('/');
-    match trimmed.find("://") {
-        Some(sep) => {
-            let scheme = &trimmed[..sep];
-            let rest = &trimmed[sep + 3..];
-            let (authority, path) = match rest.find('/') {
-                Some(p) => (&rest[..p], &rest[p..]),
-                None => (rest, ""),
-            };
-            format!(
-                "{}://{}{}",
-                scheme.to_ascii_lowercase(),
-                authority.to_ascii_lowercase(),
-                path
-            )
-        }
-        None => trimmed.to_ascii_lowercase(),
-    }
-}
-
-/// Send a request and decode JSON, surfacing a relay error body VERBATIM on non-2xx
-/// (never auto-routed or masked — the user fixes a broken connection, per privacy posture).
-async fn send_json<Resp: serde::de::DeserializeOwned>(
-    rb: reqwest::RequestBuilder,
-) -> Result<Resp, String> {
-    let resp = rb.send().await.map_err(|e| e.to_string())?;
-    let status = resp.status();
-    if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        return Err(format!("relay error {}: {}", status.as_u16(), body.trim()));
-    }
-    resp.json::<Resp>().await.map_err(|e| e.to_string())
-}
-
-/// A relay ties this install to one account. Say so, instead of the refusal it sends for a
-/// second one. Creating an account can also get a bare 500 for that, which only means it when
-/// this install has had an account before.
-fn explain_second_account(error: String, creating: bool, had_account: bool) -> String {
-    if error.contains("already enrolled under a different account") {
-        "This device already has another account on this Relay. Sign in to that one, or use \
-         another Relay."
-            .to_string()
-    } else if creating && had_account && error.starts_with("relay error 500") {
-        "Your Relay couldn't create the account. If this device already has one there, sign in \
-         to that one or use another Relay."
-            .to_string()
-    } else {
-        error
-    }
-}
-
-/// `GET /devices` with the session bearer (§7.5 step 3).
-async fn http_get_devices(session: &Session) -> Result<DevicesResponse, String> {
-    let url = format!("{}/devices", base_url(&session.server_url));
-    // Limited: Turn off sync and the status poll wait on this.
-    send_json(relay_client().get(&url).bearer_auth(&session.bearer)).await
-}
-
 /// The relay won't renew the sign-in. The status shows it as the `auth_expired` phase.
 const SIGN_IN_EXPIRED: &str = "Your sign-in expired. Sign in again.";
 
@@ -6157,11 +4778,11 @@ const SIGN_IN_EXPIRED: &str = "Your sign-in expired. Sign in again.";
 /// only a refused renewal, or a refusal after it, is worth showing.
 async fn devices_renewing(session: &Session) -> Result<DevicesResponse, String> {
     let mut session = session.clone();
-    let mut renewed = false;
+    let mut renewed = None;
     loop {
         let devices = http_get_devices(&session).await;
         let refused = matches!(&devices, Err(e) if e.starts_with("relay error 401"));
-        if renewed || !refused {
+        if renewed.is_some() || !refused {
             return devices;
         }
         (session.bearer, renewed) =
@@ -6180,108 +4801,8 @@ async fn devices_renewing(session: &Session) -> Result<DevicesResponse, String> 
     }
 }
 
-/// `GET /devices/roster` with the session bearer (§7.5) — the authoritative signed roster
-/// and its anti-rollback watermarks, used to re-anchor the counter before an approval.
-async fn http_get_roster(session: &Session) -> Result<RosterFetchResponse, String> {
-    let url = format!("{}/devices/roster", base_url(&session.server_url));
-    send_json(
-        reqwest::Client::new()
-            .get(&url)
-            .timeout(Duration::from_secs(30))
-            .bearer_auth(&session.bearer),
-    )
-    .await
-}
-
-/// Outcome of a `PUT /devices/roster` attempt. `Conflict` is the §7.4 anti-rollback 409
-/// (our counter was not newer than the stored one) — a re-anchor-and-retry signal, not a
-/// hard error.
-enum RosterPutOutcome {
-    Ok(RosterUploadResponse),
-    Conflict,
-}
-
-/// `PUT /devices/roster`, distinguishing the anti-rollback 409 from other failures so the
-/// caller can re-anchor and retry ONCE. Non-2xx-non-409 bodies are surfaced verbatim
-/// (never auto-routed or masked, per privacy posture).
-async fn http_put_roster(
-    session: &Session,
-    req: &RosterUploadRequest,
-) -> Result<RosterPutOutcome, String> {
-    let url = format!("{}/devices/roster", base_url(&session.server_url));
-    let resp = reqwest::Client::new()
-        .put(&url)
-        .bearer_auth(&session.bearer)
-        .json(req)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    let status = resp.status();
-    if status == reqwest::StatusCode::CONFLICT {
-        // An approval that names a declined request is refused with its own code (§15.10).
-        // Retrying can't change that.
-        let body = resp.text().await.unwrap_or_default();
-        if refused_as_declined(&body) {
-            return Err(DECLINED_ON_ANOTHER_DEVICE.to_string());
-        }
-        return Ok(RosterPutOutcome::Conflict);
-    }
-    if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        return Err(format!("relay error {}: {}", status.as_u16(), body.trim()));
-    }
-    let parsed = resp
-        .json::<RosterUploadResponse>()
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(RosterPutOutcome::Ok(parsed))
-}
-
-/// The SINGLE SOURCE OF TRUTH for this install's device identity (§7.1) — used by signup,
-/// login, recovery, the roster, and the drain. Returns `(ed25519_seed, client_id)`.
-///
-/// Resolution order:
-///  1. the persistent IDENTITY keychain entry, if present (survives sign-out);
-///  2. MIGRATION — an existing session entry's identity (a pre-upgrade install whose id
-///     lived only in the session), promoted into and persisted as the identity entry;
-///  3. a freshly minted `client_id` + Ed25519 seed, PERSISTED to the identity entry before
-///     returning so it is stable from now on.
-///
-/// Because the identity survives sign-out, a re-login on the SAME install presents the SAME
-/// `client_id` and is recognised as the existing device — NOT re-enrolled as PENDING. A
-/// genuinely NEW install has neither entry, so it mints a fresh id and DOES enrol as a
-/// PENDING device (§7.5) — the approval flow for a new machine (e.g. a Windows join) is
-/// unaffected.
 fn load_or_create_device_identity() -> Result<([u8; 32], Uuid), String> {
-    // 1. Authoritative identity entry.
-    if let Some(id) = load_identity()? {
-        if let Ok(seed) = id.seed() {
-            return Ok((seed, id.client_id));
-        }
-        // Corrupt identity entry — fall through and re-mint below.
-    }
-    // 2. Migrate a pre-upgrade session-only identity into the identity entry.
-    if let Some(s) = load_session()? {
-        if !s.device_sk_b64.is_empty() {
-            let id = DeviceIdentity {
-                client_id: s.client_id,
-                device_sk_b64: s.device_sk_b64,
-            };
-            if let Ok(seed) = id.seed() {
-                store_identity(&id)?;
-                return Ok((seed, id.client_id));
-            }
-        }
-    }
-    // 3. Fresh install: mint + persist so the id is stable across sign-out from now on.
-    let mut seed = [0u8; 32];
-    OsRng.fill_bytes(&mut seed);
-    let id = DeviceIdentity {
-        client_id: Uuid::new_v4(),
-        device_sk_b64: B64.encode(seed),
-    };
-    store_identity(&id)?;
-    Ok((seed, id.client_id))
+    identity::load_or_create_device_identity(&DesktopStore)
 }
 
 /// Build the UI status DTO for a signed-in session, fetching the live device index
@@ -6479,254 +5000,6 @@ fn capability_notice_dto(
 }
 
 // ----- Tauri commands (contract mirrors apps/desktop/src/lib/sync.ts) -----
-
-/// Normalize a user-entered relay URL before probing: trim, prepend `https://` when
-/// schemeless (never downgrade an explicit scheme — an http retry is the user's choice,
-/// §1a), and strip trailing slashes so `{url}/sync/info` is well-formed.
-fn normalize_relay_url(input: &str) -> String {
-    let trimmed = input.trim();
-    let with_scheme = if trimmed.contains("://") {
-        trimmed.to_string()
-    } else {
-        format!("https://{trimmed}")
-    };
-    with_scheme.trim_end_matches('/').to_string()
-}
-
-/// A parsed semver-ish version: the `major.minor.patch` core (missing minor/patch read as 0)
-/// plus the dot-separated pre-release identifiers. Build metadata (`+…`) is dropped, as
-/// semver precedence ignores it. `None` on a non-numeric core, so an unparseable value
-/// yields NO advisory rather than a fake one.
-fn parse_semver(v: &str) -> Option<((u64, u64, u64), Vec<String>)> {
-    let v = v.trim();
-    let v = v.split('+').next().unwrap_or(v);
-    let (core, pre) = v.split_once('-').map_or((v, ""), |(c, p)| (c, p));
-    let mut parts = core.split('.');
-    let major = parts.next()?.trim().parse().ok()?;
-    let minor = parts.next().unwrap_or("0").trim().parse().ok()?;
-    let patch = parts.next().unwrap_or("0").trim().parse().ok()?;
-    let pre = if pre.is_empty() {
-        Vec::new()
-    } else {
-        pre.split('.').map(str::to_owned).collect()
-    };
-    Some(((major, minor, patch), pre))
-}
-
-/// Semver 2.0.0 §11 precedence of two pre-release identifier lists. An empty list (a
-/// release) ranks above any pre-release of the same core.
-fn cmp_prerelease(a: &[String], b: &[String]) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
-    match (a.is_empty(), b.is_empty()) {
-        (true, true) => return Ordering::Equal,
-        (true, false) => return Ordering::Greater,
-        (false, true) => return Ordering::Less,
-        (false, false) => {}
-    }
-    for (x, y) in a.iter().zip(b) {
-        let ord = match (x.parse::<u64>(), y.parse::<u64>()) {
-            (Ok(n), Ok(m)) => n.cmp(&m),
-            (Ok(_), Err(_)) => Ordering::Less,
-            (Err(_), Ok(_)) => Ordering::Greater,
-            (Err(_), Err(_)) => x.cmp(y),
-        };
-        if ord != Ordering::Equal {
-            return ord;
-        }
-    }
-    a.len().cmp(&b.len())
-}
-
-/// True when `app_version` is strictly older than the relay's published
-/// `min_client_version` (→ "update this app"), by semver precedence. Unparseable inputs →
-/// `false` (no advisory); we never manufacture an advisory from garbage.
-///
-/// Prerelease-aware (ADR 0006 §5.9): `1.0.0-alpha.11 < 1.0.0-alpha.12 < 1.0.0`. This
-/// replaces the T029 cores-only compare, under which every alpha compared equal and the
-/// relay couldn't express "at least alpha.12". The relay's default floor is a prerelease
-/// (`1.0.0-alpha.0`), so alpha builds aren't nagged by a relay left at its default.
-fn client_is_older(app_version: &str, min_client_version: &str) -> bool {
-    let (Some((a_core, a_pre)), Some((m_core, m_pre))) =
-        (parse_semver(app_version), parse_semver(min_client_version))
-    else {
-        return false;
-    };
-    a_core
-        .cmp(&m_core)
-        .then_with(|| cmp_prerelease(&a_pre, &m_pre))
-        .is_lt()
-}
-
-/// Build the version advisory when this client is behind the relay's minimum. Advisory
-/// only — the direction is "update this app" because the relay publishes the MINIMUM
-/// client version (§0.3), never "the server is behind".
-fn compute_version_advisory(
-    app_version: &str,
-    min_client_version: &str,
-) -> Option<VersionAdvisory> {
-    if client_is_older(app_version, min_client_version) {
-        Some(VersionAdvisory {
-            min_client_version: min_client_version.to_string(),
-            raw: format!(
-                "This app is version {app_version}; your Relay requires at least \
-                 {min_client_version}. Update YapStack to keep syncing."
-            ),
-        })
-    } else {
-        None
-    }
-}
-
-/// Flatten a reqwest error's full source chain into one verbatim string. The hard product
-/// rule is that the underlying detail (rustls alert, refused syscall, …) always reaches the
-/// UI, so we never collapse to just the top-level `Display`.
-fn error_chain(err: &reqwest::Error) -> String {
-    let mut parts = vec![err.to_string()];
-    let mut source = std::error::Error::source(err);
-    while let Some(s) = source {
-        parts.push(s.to_string());
-        source = s.source();
-    }
-    parts.join(": ")
-}
-
-/// Heuristic TLS classifier over the flattened error chain.
-///
-/// TLS DISTINGUISHABILITY (verified for this dep config): reqwest is built with
-/// `default-features = false, features = ["json", "rustls-tls"]` (Cargo.toml). In that
-/// config reqwest exposes NO typed TLS-error variant — a handshake/cert failure surfaces as
-/// a *connect* error (`err.is_connect() == true`) whose SOURCE chain terminates in a
-/// `rustls::Error`. So `is_connect()` alone cannot separate "certificate rejected" from
-/// "port refused"; the only signal available without adding a rustls dependency is the
-/// chain text. We match rustls' documented alert/cert phrasings here. When the chain
-/// carries none of these markers we fall back to `Unreachable` but keep the verbatim chain
-/// — per T025, TLS that is genuinely indistinguishable degrades to Unreachable, never to a
-/// swallowed error.
-fn chain_looks_like_tls(chain: &str) -> bool {
-    let c = chain.to_ascii_lowercase();
-    [
-        "certificate",
-        "tls handshake",
-        "handshakefailure",
-        "invalid peer certificate",
-        "unknownissuer",
-        "notvalidforname",
-        "received fatal alert",
-        "corrupt message",
-        "self-signed",
-        "self signed",
-        "rustls",
-        "bad certificate",
-    ]
-    .iter()
-    .any(|m| c.contains(m))
-}
-
-/// Map a send-time reqwest error to a typed probe error. Order matters: timeout first
-/// (explicit 5s budget), then TLS (chain heuristic), then everything else → Unreachable.
-fn classify_send_error(err: &reqwest::Error) -> RelayProbeError {
-    let raw = error_chain(err);
-    if err.is_timeout() {
-        return RelayProbeError::Unreachable { raw };
-    }
-    if chain_looks_like_tls(&raw) {
-        return RelayProbeError::TlsError { raw };
-    }
-    // `is_connect()` covers DNS/refused; anything else at send time (redirect loop, etc.)
-    // is still "couldn't complete the request" → Unreachable with the verbatim chain.
-    RelayProbeError::Unreachable { raw }
-}
-
-/// Cap a response body for inclusion in a verbatim `raw` message so an HTML error page
-/// can't blow up the surfaced string; the status/endpoint context is always kept.
-fn body_snippet(body: &str) -> String {
-    const MAX: usize = 300;
-    let trimmed = body.trim();
-    if trimmed.chars().count() > MAX {
-        let head: String = trimmed.chars().take(MAX).collect();
-        format!("{head}…")
-    } else {
-        trimmed.to_string()
-    }
-}
-
-/// Core of `sync_probe`, parameterized on the app version + request budget so tests can
-/// drive it against a local socket with a short timeout. See `sync_probe` for the contract.
-async fn probe_relay(
-    server_url: &str,
-    app_version: &str,
-    timeout: Duration,
-) -> Result<RelayProbeOk, RelayProbeError> {
-    let normalized_url = normalize_relay_url(server_url);
-    let endpoint = format!("{normalized_url}/sync/info");
-    let client = reqwest::Client::builder()
-        .timeout(timeout)
-        .build()
-        .map_err(|e| RelayProbeError::Unreachable { raw: e.to_string() })?;
-
-    let started = Instant::now();
-    let resp = match client.get(&endpoint).send().await {
-        Ok(r) => r,
-        Err(e) => return Err(classify_send_error(&e)),
-    };
-    let latency_ms = started.elapsed().as_millis() as u64;
-
-    let status = resp.status();
-    // Read the body verbatim regardless of status so `raw` can carry the real detail.
-    let body = resp.text().await.unwrap_or_default();
-
-    if !status.is_success() {
-        return Err(RelayProbeError::NotARelay {
-            raw: format!("HTTP {status} from {endpoint}: {}", body_snippet(&body)),
-        });
-    }
-
-    // Sentinel: a 2xx is a relay ONLY if the body carries protocol_version + engine_version.
-    let parsed: RelayProbeBody = match serde_json::from_str(&body) {
-        Ok(b) => b,
-        Err(e) => {
-            return Err(RelayProbeError::NotARelay {
-                raw: format!(
-                    "2xx from {endpoint} but the body is not a YapStack relay info document \
-                     ({e}): {}",
-                    body_snippet(&body)
-                ),
-            });
-        }
-    };
-
-    let version_advisory = parsed
-        .min_client_version
-        .as_deref()
-        .and_then(|min| compute_version_advisory(app_version, min));
-
-    Ok(RelayProbeOk {
-        engine_version: parsed.engine_version,
-        protocol_version: parsed.protocol_version,
-        latency_ms,
-        normalized_url,
-        version_advisory,
-    })
-}
-
-/// The relay's published `min_client_version` (`GET /sync/info`), for the per-cycle
-/// advisory refresh. `Ok(None)` when the relay publishes none; `Err` when it can't be read.
-async fn fetch_min_client_version(
-    client: reqwest::Client,
-    server_url: String,
-) -> Result<Option<String>, String> {
-    let endpoint = format!("{}/sync/info", normalize_relay_url(&server_url));
-    let resp = client
-        .get(&endpoint)
-        .timeout(Duration::from_secs(5))
-        .send()
-        .await
-        .map_err(|e| e.to_string())?
-        .error_for_status()
-        .map_err(|e| e.to_string())?;
-    let body: RelayProbeBody = resp.json().await.map_err(|e| e.to_string())?;
-    Ok(body.min_client_version)
-}
 
 /// The LIVE `yapstack.db` path from managed state — the one DB every sync command touches
 /// (post-A3 the live DB *is* the CRR database).
@@ -8792,28 +7065,6 @@ mod tests {
     }
 
     #[test]
-    fn advisory_refresh_keeps_the_last_seen_minimum_when_the_relay_is_unreachable() {
-        let last = Some("1.0.0-alpha.12".to_string());
-        assert_eq!(
-            refreshed_min_client_version(Ok(Some("1.0.0".into())), last.clone()),
-            Some("1.0.0".to_string())
-        );
-        assert_eq!(
-            refreshed_min_client_version(Ok(None), last.clone()),
-            None,
-            "a relay that publishes no minimum clears it"
-        );
-        assert_eq!(
-            refreshed_min_client_version(Err("connection refused".into()), last.clone()),
-            last,
-            "an unreachable relay keeps the last-seen value"
-        );
-        assert!(advisory_for("1.0.0-alpha.11", last.as_deref()).is_some());
-        assert!(advisory_for("1.0.0-alpha.12", last.as_deref()).is_none());
-        assert!(advisory_for("1.0.0-alpha.11", None).is_none());
-    }
-
-    #[test]
     fn capability_notice_ranks_refusal_then_held_push_then_nudge() {
         use yapstack_common::sync::{CapabilityBlocker, SyncCapabilityLevels};
         use yapstack_sync::SyncError;
@@ -9291,91 +7542,6 @@ mod tests {
         assert!(!keeps_sync_on(Some(&off), tenant, client, true));
     }
 
-    /// A relay that accepts and never answers holds none of the requests that use
-    /// `relay_client`: the token refresh (retry next cycle, never a sign-out), the device list
-    /// that Turn off sync and the status poll wait on, and the SSE stream.
-    #[test]
-    fn a_silent_relay_holds_none_of_the_loops_requests() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        std::thread::spawn(move || {
-            let held: Vec<_> = listener.incoming().collect();
-            drop(held);
-        });
-        TEST_RELAY_LIMITS.with(|l| {
-            l.set(Some(yapstack_sync::transport::Timeouts {
-                connect: Duration::from_millis(500),
-                read: Duration::from_millis(400),
-                upload_idle: Duration::from_millis(400),
-            }));
-        });
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let limit = Duration::from_secs(20);
-        let started = std::time::Instant::now();
-        rt.block_on(async {
-            let url = format!("{base}/auth/refresh");
-            let refresh = tokio::time::timeout(
-                limit,
-                post_refresh(&url, "a-refresh-token".into(), Duration::from_secs(60)),
-            )
-            .await
-            .expect("the refresh waited without a limit");
-            assert!(matches!(refresh, Err(RefreshFailure::Network(_))));
-
-            let session = Session {
-                server_url: base.clone(),
-                email: "a@b.com".into(),
-                vault_key_b64: String::new(),
-                epoch: 0,
-                tenant_id: Uuid::nil(),
-                bearer: "t".into(),
-                refresh_token: None,
-                device_fingerprint: None,
-                sync_enabled: true,
-                client_id: Uuid::nil(),
-                device_sk_b64: String::new(),
-                salt_enc_b64: None,
-                roster_counter: 0,
-                roster_fingerprint: None,
-            };
-            let devices = tokio::time::timeout(limit, http_get_devices(&session))
-                .await
-                .expect("the device list waited without a limit");
-            assert!(devices.is_err());
-
-            let stream = tokio::time::timeout(limit, subscribe_wakeups(&base, "t", |_| {}))
-                .await
-                .expect("the stream waited without a limit");
-            assert!(stream.is_err());
-        });
-        assert!(started.elapsed() < Duration::from_secs(10));
-    }
-
-    #[test]
-    fn refresh_status_401_is_terminal_others_transient() {
-        use reqwest::StatusCode;
-        // A success status is not a failure — the caller decodes the rotated pair.
-        assert!(classify_refresh_status(StatusCode::OK).is_none());
-        // 401 is the relay REJECTING the refresh token (reuse detection revoked the family on
-        // a spent token) — terminal, sign in again.
-        assert!(matches!(
-            classify_refresh_status(StatusCode::UNAUTHORIZED),
-            Some(RefreshFailure::Rejected(_))
-        ));
-        // Any other non-2xx is a server-side transient — retry; the refresh token is still valid.
-        assert!(matches!(
-            classify_refresh_status(StatusCode::INTERNAL_SERVER_ERROR),
-            Some(RefreshFailure::Transient(_))
-        ));
-        assert!(matches!(
-            classify_refresh_status(StatusCode::BAD_GATEWAY),
-            Some(RefreshFailure::Transient(_))
-        ));
-    }
-
     #[test]
     fn refresh_failure_maps_to_the_right_drain_health() {
         // R3 decision: rejected ⇒ terminal (None here → the expire/AuthExpired path); a network
@@ -9393,157 +7559,6 @@ mod tests {
             retryable_refresh_health(&RefreshFailure::Transient("x".into())),
             Some(DrainHealth::Failing(_))
         ));
-    }
-
-    #[test]
-    fn recovery_wrap_block_matches_kdf_recovery_key() {
-        // Block 1 of the 64-byte HKDF expansion MUST equal kdf::recovery_key (the vault
-        // wrap key), so the recovery code still unwraps a vault key wrapped under it.
-        let rb = [7u8; 20];
-        let (wrap, auth) = recovery_key_and_auth(&rb);
-        assert_eq!(wrap.to_vec(), yapstack_crypto::kdf::recovery_key(&rb));
-        // The auth key is domain-separated (block 2), never equal to the wrap key.
-        assert_ne!(wrap, auth);
-    }
-
-    #[test]
-    fn recovery_key_and_auth_matches_13_7_literal_vectors() {
-        // Pin this stack's ceremony split to the SAME LOCKED §13.7 literals the crypto-crate
-        // KAT asserts (input 000102..13), so the two stacks can never silently drift apart.
-        let rb: [u8; 20] = [
-            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
-            0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13,
-        ];
-        let (wrap, auth) = recovery_key_and_auth(&rb);
-        let to_hex = |b: &[u8; 32]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
-        assert_eq!(
-            to_hex(&wrap),
-            "39684df2364fab3f87645c80ad59c9eec298ea212c84f3fbb7c49f303f6557c5",
-            "recovery_key drifted from the LOCKED §13.7 vector"
-        );
-        assert_eq!(
-            to_hex(&auth),
-            "1e5ad1dbc106f5791bb28d514097f462fece2837b3b5a02b6708364d6655db8b",
-            "recovery_auth_key drifted from the LOCKED §13.7 vector"
-        );
-    }
-
-    #[test]
-    fn relay_plaintext_counter_must_match_the_signed_one() {
-        // §5.4: the relay's advisory `counter` column is never trusted, but a value that
-        // disagrees with the signature-bound counter is a tamper signal and stops the
-        // ceremony before anything is signed.
-        assert!(check_relay_counter_matches_signed(7, 7).is_ok());
-        assert!(check_relay_counter_matches_signed(6, 7).is_err());
-        assert!(check_relay_counter_matches_signed(8, 7).is_err());
-        assert!(check_relay_counter_matches_signed(-1, 0).is_err());
-    }
-
-    #[test]
-    fn a_saved_list_fingerprint_is_unchanged() {
-        // The fingerprint a saved anchor holds for this list, as the app's own encoder made it
-        // before the encoder moved to `yapstack_crypto::roster`. If it changed, every saved
-        // anchor would stop matching the list it was saved from.
-        let json = r#"{"counter":7,"devices":[{"added_at":"2026-12-01T09:30:00.123456+00:00","client_id":"6f1c2a4e-8b3d-4c5e-9f70-1a2b3c4d5e6f","ed25519_pub":"ERERERERERERERERERERERERERERERERERERERERERE=","label":"Studio Mac"},{"added_at":"2026-12-13T18:05:42+01:00","client_id":"a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d","ed25519_pub":"IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI=","label":"Büro-PC ✓"},{"added_at":"","client_id":"00000000-0000-4000-8000-000000000001","ed25519_pub":"MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM=","label":""}],"tenant_id":"0b9d6c1e-2f3a-4b5c-8d7e-9f0a1b2c3d4e","vault_key_epoch":1,"version":1}"#;
-        let roster: SignedRoster = serde_json::from_str(json).unwrap();
-        assert_eq!(
-            sha256_fingerprint(&roster::canonical_bytes(&roster).unwrap()),
-            "OSSJKSW6QKWXXIX3"
-        );
-    }
-
-    #[test]
-    fn roster_roundtrip_signs_and_verifies() {
-        // A roster authored under a vault key verifies against that vault's roster pubkey,
-        // and a different vault key's pubkey rejects it (§7.5 step 2).
-        let vault_key = [3u8; 32];
-        let dev_pub = SigningKey::from_bytes(&[9u8; 32])
-            .verifying_key()
-            .to_bytes();
-        let roster = SignedRoster {
-            version: 1,
-            tenant_id: Uuid::nil(),
-            vault_key_epoch: 0,
-            counter: 0,
-            devices: vec![RosterDeviceEntry {
-                client_id: Uuid::from_u128(1),
-                ed25519_pub: B64.encode(dev_pub),
-                label: "test".into(),
-                added_at: "2026-01-01T00:00:00Z".into(),
-            }],
-        };
-        let canonical = roster::canonical_bytes(&roster).unwrap();
-        let sig = yapstack_crypto::sign::sign_roster(&vault_key, &canonical);
-        let value = serde_json::to_value(&roster).unwrap();
-
-        let (verified, _fp) =
-            verify_roster_signed(Some(&value), Some(&B64.encode(sig)), &vault_key).unwrap();
-        assert_eq!((verified.vault_key_epoch, verified.counter), (0, 0));
-        assert!(verified
-            .devices
-            .iter()
-            .any(|d| d.client_id == Uuid::from_u128(1)));
-
-        // Wrong vault key → verification fails.
-        assert!(verify_roster_signed(Some(&value), Some(&B64.encode(sig)), &[4u8; 32]).is_err());
-    }
-
-    #[test]
-    fn build_roster_membership_carries_verified_prev_and_adds_target() {
-        // Finding #2 regression gate: the NEW roster's membership is authored from the
-        // VERIFIED previous roster carried forward (with ITS OWN key) + the single verified
-        // target — the relay's advisory `GET /devices` status is never a membership source.
-        let self_id = Uuid::from_u128(1);
-        let target_id = Uuid::from_u128(2);
-        let self_pub = B64.encode([0x11u8; 32]);
-        let target_pub = B64.encode([0x22u8; 32]);
-
-        let verified_prev = vec![RosterDeviceEntry {
-            client_id: self_id,
-            ed25519_pub: self_pub.clone(),
-            label: "self".into(),
-            added_at: "2026-01-01T00:00:00Z".into(),
-        }];
-        let target = DeviceInfo {
-            client_id: target_id,
-            ed25519_pub: target_pub.clone(),
-            label: "target".into(),
-            platform: String::new(),
-            status: "pending".into(),
-            added_at: "2026-02-01T00:00:00Z".into(),
-            sync_capability: 0,
-            capability_seen_at: None,
-            declined: false,
-            request_id: None,
-        };
-
-        let entries = build_roster_membership(&verified_prev, &[], &target).unwrap();
-        let ids: Vec<Uuid> = entries.iter().map(|e| e.client_id).collect();
-        assert_eq!(
-            ids,
-            vec![self_id, target_id],
-            "only the carried-forward verified member + the verified target are signed"
-        );
-
-        // A target that is already a carried-forward member is not duplicated.
-        let entries2 = build_roster_membership(
-            &verified_prev,
-            &[],
-            &DeviceInfo {
-                client_id: self_id,
-                ed25519_pub: self_pub.clone(),
-                label: "self".into(),
-                platform: String::new(),
-                status: "active".into(),
-                added_at: "2026-01-01T00:00:00Z".into(),
-                sync_capability: 0,
-                capability_seen_at: None,
-                declined: false,
-                request_id: None,
-            },
-        )
-        .unwrap();
-        assert_eq!(entries2.len(), 1);
     }
 
     #[test]
@@ -9724,47 +7739,6 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(replay_health(waiting_only.replay_failed), DrainHealth::Ok);
-    }
-
-    #[test]
-    fn build_roster_membership_hard_fails_on_member_pubkey_substitution() {
-        // Finding #2 (f): if the relay reports a DIFFERENT ed25519_pub for an existing
-        // verified member, refuse to sign — never carry the substituted key forward.
-        let self_id = Uuid::from_u128(1);
-        let target_id = Uuid::from_u128(2);
-        let verified_prev = vec![RosterDeviceEntry {
-            client_id: self_id,
-            ed25519_pub: B64.encode([0x11u8; 32]),
-            label: "self".into(),
-            added_at: "2026-01-01T00:00:00Z".into(),
-        }];
-        let target = DeviceInfo {
-            client_id: target_id,
-            ed25519_pub: B64.encode([0x22u8; 32]),
-            label: "target".into(),
-            platform: String::new(),
-            status: "pending".into(),
-            added_at: "2026-02-01T00:00:00Z".into(),
-            sync_capability: 0,
-            capability_seen_at: None,
-            declined: false,
-            request_id: None,
-        };
-        // Relay reports self with a SUBSTITUTED key.
-        let get_devices = vec![DeviceInfo {
-            client_id: self_id,
-            ed25519_pub: B64.encode([0xEEu8; 32]),
-            label: "self".into(),
-            platform: String::new(),
-            status: "active".into(),
-            added_at: "2026-01-01T00:00:00Z".into(),
-            sync_capability: 0,
-            capability_seen_at: None,
-            declined: false,
-            request_id: None,
-        }];
-        let err = build_roster_membership(&verified_prev, &get_devices, &target).unwrap_err();
-        assert!(err.contains("different ed25519_pub"), "got: {err}");
     }
 
     #[test]
@@ -10652,33 +8626,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_second_account_on_one_server_is_explained() {
-        let refused = || {
-            "relay error 409: {\"code\":\"conflict\",\"message\":\"client_id is already enrolled \
-             under a different account\"}"
-                .to_string()
-        };
-        let broken = || "relay error 500: {\"code\":\"internal\"}".to_string();
-        for creating in [true, false] {
-            let told = explain_second_account(refused(), creating, true);
-            assert!(
-                told.starts_with("This device already has another account"),
-                "{told}"
-            );
-        }
-        let told = explain_second_account(broken(), true, true);
-        assert!(
-            told.contains("If this device already has one there"),
-            "{told}"
-        );
-        // Anything else is the server's own problem, and stays as it was.
-        assert_eq!(explain_second_account(broken(), true, false), broken());
-        assert_eq!(explain_second_account(broken(), false, true), broken());
-        let taken = "relay error 409: {\"message\":\"email already registered\"}".to_string();
-        assert_eq!(explain_second_account(taken.clone(), true, true), taken);
-    }
-
     /// One library moves from account A to account B on another relay.
     #[tokio::test]
     async fn switching_account_sends_the_whole_library_and_none_of_the_old_upload_state() {
@@ -11088,10 +9035,7 @@ mod tests {
 
     /// Where those tests keep the signed-in session, instead of the owner's.
     fn use_test_store() {
-        static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
-        let dir = DIR.get_or_init(|| tempfile::tempdir().unwrap());
-        DEV_STORE_DIR.get_or_init(|| dir.path().to_path_buf());
-        assert_eq!(DEV_STORE_DIR.get().unwrap(), dir.path());
+        assert_eq!(DEV_STORE_DIR.get_or_init(fallback_dir), &fallback_dir());
     }
 
     /// One request: its head in lower case, and its body.
@@ -11119,7 +9063,8 @@ mod tests {
         let _ = write!(
             sock,
             "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n\
-             content-length: {}\r\nconnection: close\r\n\r\n{body}",
+             date: {}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            chrono::Utc::now().to_rfc2822(),
             body.len()
         );
     }
@@ -11390,6 +9335,57 @@ mod tests {
             open_streams: usize,
             /// The access token it takes. A stream opened with another one ends.
             token: &'static str,
+            /// Set for renewed tokens that say when they run out, instead of `token`.
+            renewals: Option<Renewals>,
+        }
+
+        /// The first `refused` renewed tokens are refused once a push or pull has used them
+        /// `after` times. The clock moves `secs` ahead just before.
+        #[derive(Default)]
+        struct Renewals {
+            refused: usize,
+            after: usize,
+            secs: u64,
+            /// The device is removed meanwhile, so only the first renewal works.
+            then_removed: bool,
+            token: String,
+            made: usize,
+            used: usize,
+        }
+
+        impl Renewals {
+            fn renew(&mut self) -> (&'static str, serde_json::Value) {
+                use serde_json::json;
+                if self.then_removed && self.made > 0 {
+                    return ("401 Unauthorized", json!({ "code": "device_removed" }));
+                }
+                (self.made, self.used) = (self.made + 1, 0);
+                let exp = chrono::Utc::now().timestamp() + 15 * 60;
+                let claims = json!({ "exp": exp, "n": self.made }).to_string();
+                let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+                self.token = format!("h.{}.s", b64.encode(claims));
+                let tokens = json!({
+                    "access_token": self.token,
+                    "refresh_token": "refresh",
+                    "tenant_id": Uuid::nil(),
+                });
+                ("200 OK", tokens)
+            }
+
+            fn takes(&mut self, path: &str, head: &str) -> bool {
+                let token = self.token.to_lowercase();
+                if token.is_empty() || !head.contains(&format!("bearer {token}\r\n")) {
+                    return false;
+                }
+                if !matches!(path, "/sync/push" | "/sync/pull") || self.made > self.refused {
+                    return true;
+                }
+                self.used += 1;
+                if self.used == self.after + 1 {
+                    TEST_CLOCK_AHEAD.fetch_add(self.secs, Ordering::SeqCst);
+                }
+                self.used <= self.after
+            }
         }
 
         type Shared = Arc<Mutex<Relay>>;
@@ -11474,8 +9470,17 @@ mod tests {
                     let mut relay = shared.lock().unwrap();
                     relay.asked.push(path.clone());
                     let token = relay.token;
-                    let expired = path != "/auth/refresh"
-                        && !head.contains(&format!("authorization: bearer {token}\r\n"));
+                    if let (Some(renewals), "/auth/refresh") = (&mut relay.renewals, &*path) {
+                        let (status, body) = renewals.renew();
+                        drop(relay);
+                        write_reply(sock.get_mut(), status, &body.to_string());
+                        continue;
+                    }
+                    let taken = match &mut relay.renewals {
+                        Some(renewals) => renewals.takes(&path, &head),
+                        None => head.contains(&format!("authorization: bearer {token}\r\n")),
+                    };
+                    let expired = path != "/auth/refresh" && !taken;
                     if expired {
                         drop(relay);
                         write_reply(sock.get_mut(), "401 Unauthorized", "{}");
@@ -11516,8 +9521,37 @@ mod tests {
             _dir: tempfile::TempDir,
         }
 
+        /// Also when a test fails, so its drain can't upset the next one.
+        impl Drop for Device {
+            fn drop(&mut self) {
+                self.drain.stop();
+                let _ = clear_session();
+                reset_published_lane_state(None);
+            }
+        }
+
         fn start(url: String) -> Device {
+            start_with(url, 0)
+        }
+
+        /// With `long` transcripts that don't compress, so a push takes few of them at a time.
+        fn start_with(url: String, long: usize) -> Device {
             let (dir, path, svc) = cutover_fixture();
+            for i in 0..long {
+                let text: String = (0..12_000)
+                    .map(|_| Uuid::new_v4().simple().to_string())
+                    .collect();
+                svc.execute(
+                    "INSERT INTO segments \
+                     (id, session_id, source, text, audio_offset_seconds, chunk_duration_seconds) \
+                     VALUES (?1, 's1', 'Mic', ?2, 0, 1)",
+                    &[
+                        serde_json::json!(format!("long{i}")),
+                        serde_json::json!(text),
+                    ],
+                )
+                .unwrap();
+            }
             // In a folder it records into, named after its session, so it is this device's own.
             let folder = dir.path().canonicalize().unwrap();
             let wav = folder.join("22222222222222222222222222222222.0.wav");
@@ -11618,6 +9652,7 @@ mod tests {
                 asked: Vec::new(),
                 open_streams: 0,
                 token: "access",
+                renewals: None,
             }
         }
 
@@ -11769,6 +9804,205 @@ mod tests {
                 this.drain.stop();
                 clear_session().unwrap();
             }
+        }
+
+        /// Whether the drain still pushes or pulls. The stream has a lane of its own.
+        async fn drain_asks(relay: &Shared) -> bool {
+            let asked = asked_in_three_seconds(relay).await;
+            asked.iter().any(|p| p == "/sync/push" || p == "/sync/pull")
+        }
+
+        /// What a failed test leaves to the next one.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_test_device_stops_when_it_goes() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            let (url, relay) = serve(relay());
+            {
+                let _this = start(url);
+                cycle_until(&relay, "listening", |r| r.open_streams == 1).await;
+            }
+            assert!(load_session().unwrap().is_none());
+            assert_eq!(asked_in_three_seconds(&relay).await, NOTHING);
+        }
+
+        async fn until_signed_out(relay: &Shared) -> SyncStatusDto {
+            cycle_until(relay, "signed out", |_| {
+                load_session().unwrap().unwrap().refresh_token.is_none()
+            })
+            .await;
+            build_status_dto(&load_session().unwrap().unwrap()).await
+        }
+
+        async fn assert_still_syncing(relay: &Shared) {
+            relay.lock().unwrap().asked.clear();
+            cycle_until(relay, "synced again", |r| {
+                r.asked.iter().filter(|p| *p == "/sync/pull").count() > 3
+            })
+            .await;
+            let session = load_session().unwrap().unwrap();
+            assert!(session.refresh_token.is_some());
+            let status = build_status_dto(&session).await;
+            assert_eq!(
+                (status.phase.as_str(), status.last_error),
+                ("connected", None)
+            );
+        }
+
+        const TWENTY_MINUTES: u64 = 20 * 60;
+
+        /// A first sync on a slow link: the renewed token takes the push and has run out by the
+        /// pull. The next one works.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_renewed_token_that_runs_out_during_the_cycle_is_renewed_again() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            let (url, relay) = serve(Relay {
+                renewals: Some(Renewals {
+                    refused: 1,
+                    after: 1,
+                    secs: TWENTY_MINUTES,
+                    ..Default::default()
+                }),
+                ..relay()
+            });
+            let _this = start(url);
+            cycle_until(&relay, "renewed twice", |r| made(r) == 2).await;
+            assert_still_syncing(&relay).await;
+            assert_eq!(made(&relay.lock().unwrap()), 2);
+        }
+
+        /// A first upload of hours: every token takes a few batches and runs out before the rest.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_long_first_upload_outlasts_its_tokens() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            let (url, relay) = serve(Relay {
+                renewals: Some(Renewals {
+                    refused: 8,
+                    after: 2,
+                    secs: TWENTY_MINUTES,
+                    ..Default::default()
+                }),
+                ..relay()
+            });
+            let _this = start_with(url, 40);
+            cycle_until(&relay, "past the eighth token", |r| made(r) == 9).await;
+            assert!(
+                relay.lock().unwrap().changes.len() < 40,
+                "the ninth had work left"
+            );
+            cycle_until(&relay, "uploaded", |r| r.changes.len() >= 40).await;
+            assert_still_syncing(&relay).await;
+            assert_eq!(DRAIN_PROGRESS.get().pending_entries, 0);
+            assert_eq!(made(&relay.lock().unwrap()), 9);
+        }
+
+        /// Two cycles in a row that end on a token that ran out are no error to show.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn nothing_shows_while_it_renews_again() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            let (url, relay) = serve(Relay {
+                renewals: Some(Renewals {
+                    refused: 2,
+                    secs: TWENTY_MINUTES,
+                    ..Default::default()
+                }),
+                ..relay()
+            });
+            let _this = start(url);
+            // At its own pace, so what a cycle leaves shows for the 5 s until the next one. The
+            // status only looks once the drain has renewed, so it doesn't renew itself.
+            let started = Instant::now();
+            while made(&relay.lock().unwrap()) == 0 {
+                assert!(started.elapsed() < Duration::from_secs(30), "never started");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            while made(&relay.lock().unwrap()) < 3 {
+                assert!(started.elapsed() < Duration::from_secs(30), "never renewed");
+                let session = load_session().unwrap().unwrap();
+                let status = build_status_dto(&session).await;
+                assert_eq!(status.last_error, None);
+                assert!(matches!(status.phase.as_str(), "connected" | "syncing"));
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert_still_syncing(&relay).await;
+        }
+
+        fn made(relay: &Relay) -> usize {
+            relay.renewals.as_ref().unwrap().made
+        }
+
+        /// The computer sleeps between renewing and the next request, twice in a row.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn sleeping_in_mid_cycle_signs_nobody_out() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            let (url, relay) = serve(relay());
+            let _this = start(url);
+            cycle_until(&relay, "listening", |r| r.open_streams == 1).await;
+            relay.lock().unwrap().renewals = Some(Renewals {
+                refused: 2,
+                secs: 8 * 60 * 60,
+                ..Default::default()
+            });
+            cycle_until(&relay, "renewed", |r| made(r) == 3).await;
+            assert_still_syncing(&relay).await;
+            assert_eq!(made(&relay.lock().unwrap()), 3);
+        }
+
+        /// A relay that refuses every token ends the sign-in: at once while they are in date,
+        /// and after three when they always run out first.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_relay_that_refuses_every_token_ends_the_sign_in() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            for (secs, renewed) in [(0, 1), (TWENTY_MINUTES, 3)] {
+                let (url, relay) = serve(Relay {
+                    renewals: Some(Renewals {
+                        refused: usize::MAX,
+                        secs,
+                        ..Default::default()
+                    }),
+                    ..relay()
+                });
+                let _this = start(url);
+                let status = until_signed_out(&relay).await;
+                assert_eq!(status.phase, "auth_expired");
+                assert!(!drain_asks(&relay).await);
+                assert_eq!(made(&relay.lock().unwrap()), renewed, "{secs}");
+            }
+        }
+
+        /// Removed while its renewed token ran out: the next renewal is refused and says so.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_device_removed_while_its_token_ran_out_is_signed_out_and_told() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            let (url, relay) = serve(Relay {
+                renewals: Some(Renewals {
+                    refused: 1,
+                    secs: TWENTY_MINUTES,
+                    then_removed: true,
+                    ..Default::default()
+                }),
+                ..relay()
+            });
+            let _this = start(url);
+            assert!(until_signed_out(&relay).await.removed);
+            assert_eq!(renewals(&relay), 2);
+            assert!(!drain_asks(&relay).await);
+        }
+
+        /// A first sync of many hours outlasts any number of tokens, as long as each one moves
+        /// it on.
+        #[test]
+        fn only_tokens_that_did_nothing_count_against_the_sign_in() {
+            let mut row = RanOutInARow::default();
+            assert!((0..50).all(|_| row.renew_again(true)));
+            assert!(row.renew_again(false));
+            assert!(!row.renew_again(false));
         }
 
         #[tokio::test(flavor = "multi_thread")]
@@ -11936,18 +10170,6 @@ mod tests {
         prepare_drain_connection(db.conn(), &failures).unwrap();
         assert!(schema::is_crr(db.conn(), "shares").unwrap());
         assert!(failures.tables().is_empty());
-    }
-
-    #[test]
-    fn relay_capability_dto_names_both_levels() {
-        let dto = RelayCapabilityDto::from(yapstack_common::sync::SyncCapabilityLevels {
-            required_sync_capability: 1,
-            requested_sync_capability: 2,
-        });
-        assert_eq!(
-            serde_json::to_value(dto).unwrap(),
-            serde_json::json!({ "required": 1, "requested": 2 })
-        );
     }
 
     /// Run the cutover with a failure injected at `step`.
@@ -12905,20 +11127,6 @@ mod tests {
         );
     }
 
-    /// `fsync_file` MUST open the file for WRITE before `sync_all`. On unix a read-only
-    /// open would also pass here, so this test's real job is to PIN the write-access open
-    /// (a read-only `File::open` returns ERROR_ACCESS_DENIED / os error 5 on Windows).
-    #[test]
-    fn fsync_file_succeeds_on_freshly_written_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("durable.bin");
-        std::fs::write(&path, b"payload").unwrap();
-        // The exact call `write_journal`/`copy_into_live` make: must not error.
-        fsync_file(&path).expect("fsync_file must succeed on a write-opened handle");
-        // Opening for write must not have truncated the existing content.
-        assert_eq!(std::fs::read(&path).unwrap(), b"payload");
-    }
-
     /// Boot-recovery matrix — (journal + BackupMoved, valid staging) → complete the swap.
     #[test]
     fn recovery_matrix_journal_backup_moved_valid_staging_completes() {
@@ -13248,7 +11456,7 @@ mod tests {
     #[ignore = "touches the real credential store (backs up + restores); run with --ignored"]
     fn identity_survives_session_clear() {
         let orig_session = load_session_from_store().ok().flatten();
-        let orig_identity = load_identity_from_store().ok().flatten();
+        let orig_identity = load_identity_from_store(&DesktopStore).ok().flatten();
         let _ = store_delete(KEYCHAIN_ACCOUNT, "test_reset");
         let _ = store_delete(KEYCHAIN_ACCOUNT_IDENTITY, "test_reset");
         reset_cache_for_test();
@@ -13333,115 +11541,7 @@ mod tests {
     // without perturbing the dev-file store.
     mod session_store {
         use super::super::*;
-        use std::cell::RefCell;
-
-        /// In-memory stand-in for the keychain (release) / dev file (debug): holds the tiny
-        /// wrapping key.
-        #[derive(Default)]
-        struct FakeKeyStore {
-            key: RefCell<Option<String>>,
-        }
-        impl SessionKeyStore for FakeKeyStore {
-            fn get_key(&self) -> Result<Option<String>, String> {
-                Ok(self.key.borrow().clone())
-            }
-            fn set_key(&self, b64: &str) -> Result<(), String> {
-                *self.key.borrow_mut() = Some(b64.to_string());
-                Ok(())
-            }
-            fn delete_key(&self, _reason: &str) -> Result<(), String> {
-                *self.key.borrow_mut() = None;
-                Ok(())
-            }
-        }
-
-        /// Thread-safe stand-in for the wrapping-key store, for the concurrency test (the
-        /// `RefCell`-backed `FakeKeyStore` is `!Sync` and cannot cross threads).
-        #[derive(Default)]
-        struct SyncFakeKeyStore {
-            key: std::sync::Mutex<Option<String>>,
-        }
-        impl SessionKeyStore for SyncFakeKeyStore {
-            fn get_key(&self) -> Result<Option<String>, String> {
-                Ok(self.key.lock().unwrap_or_else(|e| e.into_inner()).clone())
-            }
-            fn set_key(&self, b64: &str) -> Result<(), String> {
-                *self.key.lock().unwrap_or_else(|e| e.into_inner()) = Some(b64.to_string());
-                Ok(())
-            }
-            fn delete_key(&self, _reason: &str) -> Result<(), String> {
-                *self.key.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                Ok(())
-            }
-        }
-
-        fn temp_enc_path() -> PathBuf {
-            std::env::temp_dir().join(format!("yapstack-sess-test-{}.enc", Uuid::new_v4()))
-        }
-
-        /// True if any tmp sibling of `final_path` (`<final>.tmp.*`, the R10.1 unique-tmp scheme)
-        /// currently exists — a torn/leftover write. Used by the durability + cleanup tests.
-        fn any_session_tmp_present(final_path: &Path) -> bool {
-            let Some(dir) = final_path.parent() else {
-                return false;
-            };
-            let Some(name) = final_path.file_name().and_then(|n| n.to_str()) else {
-                return false;
-            };
-            let prefix = format!("{name}.tmp.");
-            let Ok(entries) = std::fs::read_dir(dir) else {
-                return false;
-            };
-            entries.flatten().any(|e| {
-                e.file_name()
-                    .to_str()
-                    .is_some_and(|n| n.starts_with(&prefix))
-            })
-        }
-
-        /// A session with realistically LARGE token/key material — the exact payload that
-        /// overflowed the Windows keychain when stored inline.
-        fn sample_session() -> Session {
-            Session {
-                server_url: "https://relay.example.com".into(),
-                email: "owner@example.com".into(),
-                vault_key_b64: B64.encode([9u8; 32]),
-                epoch: 3,
-                tenant_id: Uuid::from_u128(77),
-                // Two ~800-char JWT-shaped tokens: comfortably over the 2560-UTF-16 cap.
-                bearer: "h.".to_string() + &"A".repeat(800) + ".sig",
-                refresh_token: Some("r.".to_string() + &"B".repeat(800) + ".sig"),
-                device_fingerprint: Some("AAAABBBBCCCCDDDD".into()),
-                sync_enabled: true,
-                client_id: Uuid::from_u128(1234),
-                device_sk_b64: B64.encode([7u8; 32]),
-                salt_enc_b64: Some(B64.encode([2u8; 16])),
-                roster_counter: 5,
-                roster_fingerprint: Some("EEEEFFFFGGGGHHHH".into()),
-            }
-        }
-
-        fn json_of(s: &Session) -> String {
-            serde_json::to_string(s).unwrap()
-        }
-
-        #[test]
-        fn wrap_unwrap_roundtrip_through_file() {
-            let ks = FakeKeyStore::default();
-            let path = temp_enc_path();
-            let s = sample_session();
-            store_session_wrapped(&ks, &path, &s).unwrap();
-
-            // The on-disk bytes are ciphertext (version byte + nonce + AEAD ct), not plaintext.
-            let raw = std::fs::read(&path).unwrap();
-            assert_eq!(raw[0], yapstack_crypto::VERSION, "version byte first");
-            assert!(!raw.windows(5).any(|w| w == b"owner"), "no plaintext email");
-            assert!(!raw.windows(4).any(|w| w == b"relay"), "no plaintext URL");
-
-            let loaded = load_session_wrapped(&ks, &path).unwrap().unwrap();
-            assert_eq!(json_of(&loaded), json_of(&s));
-            let _ = std::fs::remove_file(&path);
-        }
+        use yapstack_sync_client::test_support::{sample_session, temp_enc_path, MemoryStore};
 
         #[test]
         fn sealed_path_is_identical_at_boot_read_and_signin_write() {
@@ -13480,75 +11580,7 @@ mod tests {
                 pre_init, post_init,
                 "pre-init temp fallback must NOT collide with the config-dir path (the mismatch)"
             );
-            assert_eq!(pre_init, std::env::temp_dir().join(SESSION_ENC_FILENAME));
-        }
-
-        #[test]
-        fn tampered_file_degrades_to_signed_out() {
-            let ks = FakeKeyStore::default();
-            let path = temp_enc_path();
-            store_session_wrapped(&ks, &path, &sample_session()).unwrap();
-
-            // Flip one ciphertext byte (past the version byte) → AEAD open must fail cleanly.
-            let mut raw = std::fs::read(&path).unwrap();
-            let last = raw.len() - 1;
-            raw[last] ^= 0x01;
-            std::fs::write(&path, &raw).unwrap();
-
-            assert!(
-                load_session_wrapped(&ks, &path).unwrap().is_none(),
-                "a tampered session file must degrade to signed-out, never a session"
-            );
-            let _ = std::fs::remove_file(&path);
-        }
-
-        #[test]
-        fn missing_file_degrades_and_preserves_stray_key() {
-            // R10 fix 1: a wrapping key with NO session file degrades signed-out but PRESERVES
-            // the key. A transiently-missing file (unsynced/rolled-back write, path hiccup, AV
-            // quarantine) is indistinguishable from a truly orphaned key here, and deleting the
-            // key would escalate a recoverable transient into permanent session destruction.
-            // Only sign-out / overwrite may delete — never a read/boot path.
-            let ks = FakeKeyStore::default();
-            let path = temp_enc_path();
-            store_session_wrapped(&ks, &path, &sample_session()).unwrap();
-            std::fs::remove_file(&path).unwrap();
-
-            assert!(load_session_wrapped(&ks, &path).unwrap().is_none());
-            // The wrapping key is PRESERVED (previously this arm deleted it).
-            assert!(
-                ks.get_key().unwrap().is_some(),
-                "the wrapping key must be preserved across a transiently-missing file"
-            );
-        }
-
-        #[test]
-        fn missing_key_degrades_but_preserves_the_file() {
-            // R5: a session file with NO wrapping-key entry degrades signed-out — but the file
-            // is PRESERVED, not deleted. A transient keychain miss (the Windows-persistence
-            // failure R5 fixes) is indistinguishable from a truly orphaned file at this point,
-            // and deleting would destroy the only recoverable artifact. If the key returns next
-            // boot, the session recovers.
-            let ks = FakeKeyStore::default();
-            let path = temp_enc_path();
-            store_session_wrapped(&ks, &path, &sample_session()).unwrap();
-            // Snapshot the entry so we can restore it (modelling a keychain miss that resolves).
-            let saved_key = ks.get_key().unwrap().unwrap();
-            ks.delete_key("test_reset").unwrap();
-
-            assert!(load_session_wrapped(&ks, &path).unwrap().is_none());
-            // The file must SURVIVE the key-miss degrade.
-            assert!(
-                read_session_blob(&path).unwrap().is_some(),
-                "the session file must be preserved across a wrapping-key miss"
-            );
-            // And when the wrapping key comes back, the same file opens the session again.
-            ks.set_key(&saved_key).unwrap();
-            assert!(
-                load_session_wrapped(&ks, &path).unwrap().is_some(),
-                "the session recovers once the wrapping-key entry returns"
-            );
-            let _ = std::fs::remove_file(&path);
+            assert_eq!(pre_init, fallback_dir().join(SESSION_ENC_FILENAME));
         }
 
         #[test]
@@ -13586,283 +11618,6 @@ mod tests {
         }
 
         #[test]
-        fn undecodable_wrap_entry_degrades_and_preserves() {
-            // R10 fix 1 (reverses the old R5 cleanup): a wrapping-key ENTRY that no longer
-            // parses degrades signed-out but is PRESERVED — no deletion on a read/boot path. A
-            // transient store returning a stale/garbled value is indistinguishable from a truly
-            // corrupt entry here, and deleting would destroy a recoverable component. A fresh
-            // sign-in overwrites it (the ONLY non-sign-out replacement), un-wedging the store
-            // without ever deleting on a read.
-            let ks = FakeKeyStore::default();
-            let path = temp_enc_path();
-            store_session_wrapped(&ks, &path, &sample_session()).unwrap();
-            // Overwrite the entry with a bare base64 string (not the `WrapKeyEntry` JSON).
-            ks.set_key(&B64.encode([4u8; 32])).unwrap();
-            assert!(
-                decode_wrap_entry(&ks.get_key().unwrap().unwrap()).is_err(),
-                "precondition: the entry is genuinely undecodable"
-            );
-
-            assert!(load_session_wrapped(&ks, &path).unwrap().is_none());
-            assert!(
-                ks.get_key().unwrap().is_some(),
-                "the undecodable wrapping-key entry must be PRESERVED (no delete on a read path)"
-            );
-            // A fresh sign-in overwrites the stale entry and the session opens again.
-            store_session_wrapped(&ks, &path, &sample_session()).unwrap();
-            assert!(
-                load_session_wrapped(&ks, &path).unwrap().is_some(),
-                "a fresh sign-in overwrites the stale entry and recovers the session"
-            );
-            let _ = std::fs::remove_file(&path);
-        }
-
-        #[test]
-        fn keychain_payload_stays_tiny_and_identity_has_headroom() {
-            let ks = FakeKeyStore::default();
-            let path = temp_enc_path();
-            store_session_wrapped(&ks, &path, &sample_session()).unwrap();
-
-            // What the keychain now holds for the session is ONLY the base64 wrapping key.
-            let key_val = ks.get_key().unwrap().expect("wrapping key persisted");
-            assert!(
-                key_val.chars().count() < 200,
-                "keychain session payload must be < 200 chars (was {})",
-                key_val.chars().count()
-            );
-
-            // `identity-v1` is unchanged and must keep comfortable headroom under the Windows
-            // 2560-UTF-16 credential cap.
-            let identity = DeviceIdentity {
-                client_id: Uuid::from_u128(1234),
-                device_sk_b64: B64.encode([7u8; 32]),
-            };
-            let id_len = serde_json::to_string(&identity).unwrap().chars().count();
-            assert!(
-                id_len < 2560,
-                "identity-v1 must stay under the Windows cap (was {id_len})"
-            );
-            let _ = std::fs::remove_file(&path);
-        }
-
-        #[cfg(unix)]
-        #[test]
-        fn sealed_file_is_owner_only_0600() {
-            use std::os::unix::fs::PermissionsExt;
-            let ks = FakeKeyStore::default();
-            let path = temp_enc_path();
-            store_session_wrapped(&ks, &path, &sample_session()).unwrap();
-            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-            assert_eq!(
-                mode, 0o600,
-                "sealed session file must be owner read/write only"
-            );
-            let _ = std::fs::remove_file(&path);
-        }
-
-        #[test]
-        fn two_seals_use_distinct_nonces_and_ciphertexts() {
-            // T029 Judge (nonce uniqueness): every seal draws a fresh 192-bit nonce, so two
-            // seals of the SAME session under the SAME key/epoch differ in the nonce region
-            // AND the ciphertext — never a nonce reuse (which XChaCha20-Poly1305 forbids).
-            let key = [5u8; 32];
-            let pt = json_of(&sample_session());
-            let a = seal_session(&key, 3, pt.as_bytes()).unwrap();
-            let b = seal_session(&key, 3, pt.as_bytes()).unwrap();
-            // Envelope: version(1) || nonce(24) || ct||tag. Nonce is bytes [1..25).
-            assert_ne!(a[1..25], b[1..25], "nonces must differ across seals");
-            assert_ne!(a, b, "ciphertexts must differ across seals");
-            // Both still open back to the same plaintext under the same key+epoch.
-            assert_eq!(open_session(&key, 3, &a).unwrap(), pt.as_bytes());
-            assert_eq!(open_session(&key, 3, &b).unwrap(), pt.as_bytes());
-        }
-
-        #[test]
-        fn rollback_to_older_epoch_is_rejected() {
-            // Anti-rollback (T029 Judge): the current session is sealed at epoch 3 and the
-            // keychain records epoch 3. An attacker with FILE access (but not keychain access)
-            // re-seals an OLDER session (epoch 2) under the SAME wrapping key and overwrites the
-            // file, leaving the keychain entry untouched (still epoch 3). Loading must REJECT:
-            // the old blob's AAD binds epoch 2, but we open under the recorded epoch 3 → AEAD
-            // failure → signed-out. Guarantee: a file-only attacker cannot roll back to an
-            // older sealed session under the same wrapping key.
-            let ks = FakeKeyStore::default();
-            let path = temp_enc_path();
-            let mut current = sample_session();
-            current.epoch = 3;
-            store_session_wrapped(&ks, &path, &current).unwrap();
-
-            // Recover the wrapping key the store minted (attacker has the FILE + can read the
-            // wrapping key only in this test harness; the real threat model is file-only, and
-            // even WITH the key the epoch binding blocks the rollback).
-            let (key, recorded_epoch) = decode_wrap_entry(&ks.get_key().unwrap().unwrap()).unwrap();
-            assert_eq!(recorded_epoch, 3);
-
-            // Forge an older (epoch 2) session sealed under the same key, overwrite the file.
-            let mut older = sample_session();
-            older.epoch = 2;
-            let forged = seal_session(&key, 2, json_of(&older).as_bytes()).unwrap();
-            write_session_blob(&path, &forged).unwrap();
-
-            // Keychain still says epoch 3 → open under epoch 3 → the epoch-2 blob is rejected.
-            assert!(
-                load_session_wrapped(&ks, &path).unwrap().is_none(),
-                "an older-epoch sealed session must not open under the recorded epoch"
-            );
-            let _ = std::fs::remove_file(&path);
-        }
-
-        /// Keeps what is on disk and in the keychain before and after each keychain write.
-        struct StopEverywhere {
-            inner: FakeKeyStore,
-            path: PathBuf,
-            seen: RefCell<Vec<(String, Vec<u8>)>>,
-        }
-        impl StopEverywhere {
-            fn note(&self) {
-                let entry = self.inner.get_key().unwrap();
-                if let (Some(entry), Ok(file)) = (entry, std::fs::read(&self.path)) {
-                    self.seen.borrow_mut().push((entry, file));
-                }
-            }
-        }
-        impl SessionKeyStore for StopEverywhere {
-            fn get_key(&self) -> Result<Option<String>, String> {
-                self.inner.get_key()
-            }
-            fn set_key(&self, b64: &str) -> Result<(), String> {
-                self.note();
-                self.inner.set_key(b64)?;
-                self.note();
-                Ok(())
-            }
-            fn delete_key(&self, reason: &str) -> Result<(), String> {
-                self.inner.delete_key(reason)
-            }
-        }
-
-        /// A session of another epoch replaces the one on disk, and the app stops at any point:
-        /// the next start opens one of the two, records which, and saves over it again.
-        #[test]
-        fn a_stop_while_the_epoch_changes_never_loses_the_session() {
-            for (from, to) in [(3, 4), (4, 3), (0, 1)] {
-                let path = temp_enc_path();
-                let ks = StopEverywhere {
-                    inner: FakeKeyStore::default(),
-                    path: path.clone(),
-                    seen: RefCell::default(),
-                };
-                let (mut before, mut after) = (sample_session(), sample_session());
-                before.epoch = from;
-                after.epoch = to;
-                store_session_wrapped(&ks, &path, &before).unwrap();
-                ks.seen.borrow_mut().clear();
-                store_session_wrapped(&ks, &path, &after).unwrap();
-                let seen = ks.seen.borrow().clone();
-                let mut opened = Vec::new();
-                for (entry, file) in &seen {
-                    for settle in [true, false] {
-                        let ks = FakeKeyStore::default();
-                        ks.set_key(entry).unwrap();
-                        write_session_blob(&path, file).unwrap();
-                        let s = load_session_wrapped(&ks, &path)
-                            .unwrap()
-                            .expect("still signed in");
-                        if settle {
-                            opened.push(s.epoch);
-                            settle_session_epoch(&ks, &path).unwrap();
-                            let now = ks.get_key().unwrap().unwrap();
-                            assert!(!now.contains("next_epoch"), "recorded");
-                            let s = load_session_wrapped(&ks, &path).unwrap().unwrap();
-                            assert_eq!(decode_wrap_entry(&now).unwrap().1, s.epoch);
-                        }
-                        // The next save, of this epoch or a third one, can be stopped too.
-                        for epoch in [from, to, 9] {
-                            let again = StopEverywhere {
-                                inner: FakeKeyStore::default(),
-                                path: path.clone(),
-                                seen: RefCell::default(),
-                            };
-                            again
-                                .inner
-                                .set_key(&ks.get_key().unwrap().unwrap())
-                                .unwrap();
-                            write_session_blob(&path, file).unwrap();
-                            let mut next = sample_session();
-                            next.epoch = epoch;
-                            store_session_wrapped(&again, &path, &next).unwrap();
-                            let s = load_session_wrapped(&again, &path).unwrap().unwrap();
-                            assert_eq!(s.epoch, epoch);
-                            for (entry, file) in again.seen.borrow().iter() {
-                                let ks = FakeKeyStore::default();
-                                ks.set_key(entry).unwrap();
-                                write_session_blob(&path, file).unwrap();
-                                assert!(load_session_wrapped(&ks, &path).unwrap().is_some());
-                            }
-                        }
-                    }
-                }
-                opened.dedup();
-                assert_eq!(opened, [from, to], "stopped before and after the file");
-                let _ = std::fs::remove_file(&path);
-            }
-        }
-
-        /// Alpha.14 and alpha.15 read `k` and `epoch` only. While the epoch stays what it is,
-        /// the entry is byte for byte the one they write, and is never anything else on the way.
-        #[test]
-        fn an_unchanged_epoch_writes_the_entry_earlier_versions_write() {
-            let path = temp_enc_path();
-            let ks = StopEverywhere {
-                inner: FakeKeyStore::default(),
-                path: path.clone(),
-                seen: RefCell::default(),
-            };
-            let mut s = sample_session();
-            s.epoch = 0;
-            store_session_wrapped(&ks, &path, &s).unwrap();
-            store_session_wrapped(&ks, &path, &s).unwrap();
-            let (key, _) = decode_wrap_entry(&ks.get_key().unwrap().unwrap()).unwrap();
-            let earlier = format!("{{\"k\":\"{}\",\"epoch\":0}}", B64.encode(key));
-            assert!(ks.seen.borrow().iter().all(|(entry, _)| *entry == earlier));
-            let _ = std::fs::remove_file(&path);
-        }
-
-        #[test]
-        fn old_domain_aad_blob_fails_to_open_cleanly() {
-            // A file sealed by an OLDER build (domain `v1`, no epoch field in the AAD) must not
-            // open under the current `v2` epoch-bound AAD — it degrades to signed-out, never a
-            // panic. No migration is owed (zero production installs; dev uses the debug store).
-            let ks = FakeKeyStore::default();
-            let path = temp_enc_path();
-            let s = sample_session();
-            let key = new_wrap_key();
-            // Reproduce the OLD v1 construction: AAD = LP(version, "yapstack.session.store.v1").
-            let mut nonce = [0u8; 24];
-            OsRng.fill_bytes(&mut nonce);
-            let old_aad = yapstack_crypto::aead::lp(&[
-                &[yapstack_crypto::VERSION],
-                b"yapstack.session.store.v1",
-            ]);
-            let old_blob = yapstack_crypto::aead::seal_standard(
-                &key,
-                &nonce,
-                json_of(&s).as_bytes(),
-                &old_aad,
-            )
-            .unwrap();
-            write_session_blob(&path, &old_blob).unwrap();
-            ks.set_key(&encode_wrap_entry(&key, s.epoch).unwrap())
-                .unwrap();
-
-            assert!(
-                load_session_wrapped(&ks, &path).unwrap().is_none(),
-                "a v1-AAD blob must fail cleanly under the v2 epoch-bound AAD"
-            );
-            let _ = std::fs::remove_file(&path);
-        }
-
-        #[test]
         fn release_resolution_without_store_dir_is_error_not_temp() {
             // R10 fix 2: model the RELEASE build via the seam (allow_temp_fallback = false). An
             // unresolved store dir must be an Err — NEVER a silent %TEMP% path — so a sign-in
@@ -13886,258 +11641,8 @@ mod tests {
             // The DEBUG seam retains the temp fallback (dev ergonomics + unit tests).
             assert_eq!(
                 resolve_session_enc_path_seam(None, true).unwrap(),
-                std::env::temp_dir().join(SESSION_ENC_FILENAME)
+                fallback_dir().join(SESSION_ENC_FILENAME)
             );
-        }
-
-        #[test]
-        fn boot_read_error_leaves_cache_unloaded_for_retry() {
-            // R10 fix 3: a transient store READ error (Err) must NOT be cached as signed-out —
-            // `resolve_cache_from_reads` returns loaded=false so a later poll-driven access
-            // retries. A clean Ok(None) IS a genuine signed-out and marks the cache loaded.
-            let (s, i, loaded) = resolve_cache_from_reads(Err("boom".into()), Ok(None));
-            assert!(s.is_none() && i.is_none());
-            assert!(
-                !loaded,
-                "a read Err must leave the cache UNLOADED (retry), not cache signed-out"
-            );
-
-            // A clean signed-out marks the cache loaded (no needless retry).
-            let (_, _, loaded_clean) = resolve_cache_from_reads(Ok(None), Ok(None));
-            assert!(
-                loaded_clean,
-                "a clean Ok(None) is a genuine signed-out → cache it"
-            );
-
-            // A subsequent SUCCESSFUL read populates the cache.
-            let (s3, _, loaded3) = resolve_cache_from_reads(Ok(Some(sample_session())), Ok(None));
-            assert!(
-                s3.is_some() && loaded3,
-                "a later successful read populates the cache"
-            );
-
-            // An identity-read error alone also blocks marking loaded.
-            let (_, _, loaded4) = resolve_cache_from_reads(Ok(None), Err("id-boom".into()));
-            assert!(
-                !loaded4,
-                "an identity read Err also leaves the cache unloaded"
-            );
-        }
-
-        #[test]
-        fn session_write_is_durable_tmp_gone_final_present_roundtrips() {
-            // R10 fix 4: the write is tmp → fsync file → rename → fsync parent dir (fsync by
-            // construction via the shared helpers). Behaviourally: the temp file is gone (renamed
-            // away, never left torn), the final file is present, and the content round-trips.
-            let ks = FakeKeyStore::default();
-            let path = temp_enc_path();
-            let s = sample_session();
-            store_session_wrapped(&ks, &path, &s).unwrap();
-
-            // R10.1 N1: the tmp name is now unique (`<final>.tmp.<pid>.<seq>`), so assert NO tmp
-            // sibling of the final file survives the write (renamed away + swept), rather than
-            // checking one fixed legacy name.
-            assert!(
-                !any_session_tmp_present(&path),
-                "no atomic-write temp file may survive the write (renamed away, never left torn)"
-            );
-            assert!(
-                path.exists(),
-                "the final sealed file must be present after the write"
-            );
-            let loaded = load_session_wrapped(&ks, &path).unwrap().unwrap();
-            assert_eq!(json_of(&loaded), json_of(&s), "content must round-trip");
-            let _ = std::fs::remove_file(&path);
-        }
-
-        #[test]
-        fn sign_out_removes_both_components_and_reason_inventory_is_exact() {
-            // R10 fix 5: sign-out (`clear_session_wrapped`) removes BOTH the sealed file and the
-            // wrapping-key entry, carrying the `user_sign_out` reason. After fix 1 the ONLY two
-            // production deletion/replacement reasons are sign-out and overwrite — assert that
-            // exact inventory here.
-            let ks = FakeKeyStore::default();
-            let path = temp_enc_path();
-            store_session_wrapped(&ks, &path, &sample_session()).unwrap();
-            assert!(ks.get_key().unwrap().is_some());
-            assert!(path.exists());
-
-            clear_session_wrapped(&ks, &path).unwrap();
-            assert!(
-                ks.get_key().unwrap().is_none(),
-                "sign-out must clear the wrapping-key entry"
-            );
-            assert!(
-                !path.exists(),
-                "sign-out must remove the sealed session file"
-            );
-
-            // The exhaustive production reason inventory.
-            assert_eq!(DELETE_REASON_SIGN_OUT, "user_sign_out");
-            assert_eq!(DELETE_REASON_OVERWRITE, "overwrite");
-        }
-
-        #[test]
-        fn concurrent_session_writes_never_tear_the_final_file() {
-            // R10.1 N1: two threads write DIFFERENT sessions to the SAME file+key pair in a
-            // tight loop. `session_store_lock` (inside `store_session_wrapped`) serializes them,
-            // and each write owns a unique tmp — so no write ever errors on a tmp collision and
-            // the final file is ALWAYS one of the two sessions, INTACT (round-trips), never torn.
-            let ks = std::sync::Arc::new(SyncFakeKeyStore::default());
-            let path = temp_enc_path();
-
-            let mut s_a = sample_session();
-            s_a.email = "aaa@example.com".into();
-            s_a.tenant_id = Uuid::from_u128(0xA);
-            let mut s_b = sample_session();
-            s_b.email = "bbb@example.com".into();
-            s_b.tenant_id = Uuid::from_u128(0xB);
-            // Same epoch so either session opens under the shared wrapping-key entry's epoch.
-            assert_eq!(s_a.epoch, s_b.epoch);
-
-            const N: usize = 60;
-            let handles: Vec<_> = [s_a.clone(), s_b.clone()]
-                .into_iter()
-                .map(|s| {
-                    let ks = ks.clone();
-                    let path = path.clone();
-                    std::thread::spawn(move || {
-                        for _ in 0..N {
-                            // Must NEVER Err (no tmp collisions, no torn intermediate).
-                            store_session_wrapped(&*ks, &path, &s).unwrap();
-                        }
-                    })
-                })
-                .collect();
-            for h in handles {
-                h.join().unwrap();
-            }
-
-            // The published file must open cleanly and equal exactly ONE of the two sessions.
-            let loaded = load_session_wrapped(&*ks, &path)
-                .unwrap()
-                .expect("a fully-written session must be present, never torn");
-            assert!(
-                json_of(&loaded) == json_of(&s_a) || json_of(&loaded) == json_of(&s_b),
-                "the surviving session must be one of the two writers' sessions, intact"
-            );
-            // No tmp litter after the storm.
-            assert!(
-                !any_session_tmp_present(&path),
-                "no tmp sibling may survive concurrent writes"
-            );
-            let _ = std::fs::remove_file(&path);
-        }
-
-        #[test]
-        fn session_tmp_path_is_unique_per_write_and_prefixed_by_final() {
-            // R10.1 N1 fix 2: each write gets a private tmp `<final>.tmp.<pid>.<seq>` — distinct
-            // per seq and unambiguously a sibling of (prefixed by) the final file name.
-            let final_path = std::env::temp_dir().join(SESSION_ENC_FILENAME);
-            let t0 = session_tmp_path(&final_path, 0);
-            let t1 = session_tmp_path(&final_path, 1);
-            assert_ne!(t0, t1, "different seqs → different tmp files");
-            let prefix = format!("{SESSION_ENC_FILENAME}.tmp.");
-            for t in [&t0, &t1] {
-                let name = t.file_name().unwrap().to_str().unwrap();
-                assert!(
-                    name.starts_with(&prefix),
-                    "tmp name {name} must be prefixed by the final file name"
-                );
-                assert_eq!(t.parent(), final_path.parent(), "tmp is a sibling of final");
-            }
-        }
-
-        #[test]
-        fn stale_session_tmp_is_swept_on_successful_write() {
-            // R10.1 N1 fix 2: a stray tmp from a prior crashed write is harmless litter and is
-            // cleaned by the next successful write of the SAME final file.
-            let ks = FakeKeyStore::default();
-            let path = temp_enc_path();
-            // Plant a stale tmp as if a previous write had crashed after write() before rename().
-            let stale = session_tmp_path(&path, 999);
-            std::fs::write(&stale, b"garbage-from-a-crashed-write").unwrap();
-            assert!(stale.exists());
-
-            store_session_wrapped(&ks, &path, &sample_session()).unwrap();
-
-            assert!(
-                !stale.exists(),
-                "a stale tmp must be swept on the next successful write"
-            );
-            assert!(
-                !any_session_tmp_present(&path),
-                "no tmp sibling may remain after a successful write"
-            );
-            assert!(path.exists(), "the final sealed file is present");
-            let _ = std::fs::remove_file(&path);
-        }
-
-        #[test]
-        fn read_log_step_logs_first_failure_and_recovery_only() {
-            // R10.1 N3: transition-gated — the FIRST failure and the recovery log; steady-state
-            // failing polls and steady-state healthy polls are silent (bounded log growth).
-            let mut prev = false;
-            // First failure surfaces.
-            assert_eq!(read_log_step(&mut prev, true), ReadLogEdge::Failure);
-            // Repeated failures are silent (this is the unbounded-warn fix).
-            assert_eq!(read_log_step(&mut prev, true), ReadLogEdge::Silent);
-            assert_eq!(read_log_step(&mut prev, true), ReadLogEdge::Silent);
-            // Recovery surfaces once.
-            assert_eq!(read_log_step(&mut prev, false), ReadLogEdge::Recovery);
-            // Steady healthy is silent.
-            assert_eq!(read_log_step(&mut prev, false), ReadLogEdge::Silent);
-            // A fresh failure edge surfaces again (no permanent suppression).
-            assert_eq!(read_log_step(&mut prev, true), ReadLogEdge::Failure);
-        }
-
-        /// Item 4 (fix): the GREEN counterpart to `command_writeback_...` above — the same
-        /// concurrent interleaving driven through the ACTUAL fix, `update_session_wrapped`.
-        /// A command that owns only {roster_counter, roster_fingerprint} merges under the
-        /// store lock: it re-reads the session (observing the drain's rotated tokens) and
-        /// writes only its own fields, so the rotated {bearer, refresh_token} survive.
-        #[test]
-        fn update_session_wrapped_merges_owned_fields_over_rotated_tokens() {
-            let ks = FakeKeyStore::default();
-            let path = temp_enc_path();
-
-            let mut base = sample_session();
-            base.bearer = "access0".into();
-            base.refresh_token = Some("refresh0".into());
-            base.roster_counter = 5;
-            store_session_wrapped(&ks, &path, &base).unwrap();
-
-            // The drain rotates tokens concurrently (load → rotate → store).
-            {
-                let mut drain = load_session_wrapped(&ks, &path).unwrap().unwrap();
-                drain.bearer = "access1".into();
-                drain.refresh_token = Some("refresh1".into());
-                store_session_wrapped(&ks, &path, &drain).unwrap();
-            }
-
-            // The command merges ONLY its roster fields — re-reading first, so it cannot
-            // clobber the rotated tokens.
-            let merged = update_session_wrapped(&ks, &path, |s| {
-                s.roster_counter = 6;
-                s.roster_fingerprint = Some("NEWFINGERPRINT00".into());
-            })
-            .unwrap();
-            assert_eq!(merged.roster_counter, 6, "command advanced its own field");
-            assert_eq!(
-                merged.refresh_token.as_deref(),
-                Some("refresh1"),
-                "merge preserved the drain's rotated refresh token"
-            );
-            assert_eq!(
-                merged.bearer, "access1",
-                "merge preserved the rotated access token"
-            );
-
-            let final_session = load_session_wrapped(&ks, &path).unwrap().unwrap();
-            assert_eq!(final_session.roster_counter, 6);
-            assert_eq!(final_session.refresh_token.as_deref(), Some("refresh1"));
-            assert_eq!(final_session.bearer, "access1");
-            let _ = std::fs::remove_file(&path);
         }
 
         /// Item 1 (fix): the GREEN counterpart to `signout_erases_...` — the per-account anchor
@@ -14147,7 +11652,7 @@ mod tests {
         #[test]
         fn account_anchor_survives_signout_keeping_c3_and_counter_baselines() {
             let _slot = super::SESSION_SLOT.blocking_lock();
-            let ks = FakeKeyStore::default();
+            let ks = KeychainSessionKeyStore(MemoryStore::default());
             let path = temp_enc_path();
             let server = "https://anchor-survive-test.invalid";
             let email = "known-device@example.test";
@@ -14209,265 +11714,6 @@ mod tests {
             let forgotten = load_account_anchor(server, email).unwrap().unwrap();
             assert!(forgotten.forgotten && forgotten.roster_counter == 7);
             let _ = std::fs::remove_file(&path);
-        }
-    }
-
-    // ----- Typed relay connection probe (T025) -----
-    //
-    // Live-server cases use a one-shot raw-HTTP responder over a loopback socket (no extra
-    // deps; mirrors the `yapstack-sync` transport.rs idiom). Plain-HTTP servers are probed
-    // via explicit `http://` URLs so URL normalization does not force `https` onto them;
-    // normalization itself is covered by a pure unit test.
-    mod probe {
-        use super::super::*;
-        use std::io::{Read, Write};
-        use std::net::{TcpListener, TcpStream};
-        use std::thread;
-
-        const APP: &str = "1.0.0";
-
-        /// Read the request until end-of-headers so the client's write completes before we
-        /// reply and close.
-        fn drain_request(sock: &mut TcpStream) {
-            let mut buf = Vec::new();
-            let mut chunk = [0u8; 1024];
-            loop {
-                let n = sock.read(&mut chunk).unwrap_or(0);
-                if n == 0 {
-                    break;
-                }
-                buf.extend_from_slice(&chunk[..n]);
-                if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-                    break;
-                }
-            }
-        }
-
-        /// Spawn a one-shot responder that serves `response` to the first connection.
-        fn serve_once(response: String) -> (String, thread::JoinHandle<()>) {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let addr = listener.local_addr().unwrap();
-            let handle = thread::spawn(move || {
-                if let Ok((mut sock, _)) = listener.accept() {
-                    drain_request(&mut sock);
-                    let _ = sock.write_all(response.as_bytes());
-                    let _ = sock.flush();
-                }
-            });
-            (format!("http://{addr}"), handle)
-        }
-
-        fn http_response(status_line: &str, content_type: &str, body: &str) -> String {
-            format!(
-                "HTTP/1.1 {status_line}\r\ncontent-type: {content_type}\r\n\
-                 content-length: {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
-            )
-        }
-
-        #[tokio::test(flavor = "current_thread")]
-        async fn ok_returns_versions_latency_and_normalized_url() {
-            let body =
-                r#"{"protocol_version":1,"min_client_version":"1.0.0","engine_version":"0.16.3"}"#;
-            let (base, handle) = serve_once(http_response("200 OK", "application/json", body));
-            // Pass a trailing slash: normalization must strip it before `/sync/info`.
-            let ok = probe_relay(&format!("{base}/"), APP, Duration::from_secs(5))
-                .await
-                .expect("a valid relay must probe ok");
-            assert_eq!(ok.engine_version, "0.16.3");
-            assert_eq!(ok.protocol_version, 1);
-            assert_eq!(ok.normalized_url, base);
-            assert!(ok.latency_ms < 5_000);
-            assert!(ok.version_advisory.is_none());
-            handle.join().unwrap();
-        }
-
-        #[tokio::test(flavor = "current_thread")]
-        async fn version_gap_is_advisory_not_failure() {
-            let body =
-                r#"{"protocol_version":1,"min_client_version":"2.0.0","engine_version":"0.16.3"}"#;
-            let (base, handle) = serve_once(http_response("200 OK", "application/json", body));
-            let ok = probe_relay(&base, "1.0.0", Duration::from_secs(5))
-                .await
-                .expect("a version gap must still succeed (advisory, not failure)");
-            let adv = ok
-                .version_advisory
-                .expect("older client than min_client_version → advisory");
-            assert_eq!(adv.min_client_version, "2.0.0");
-            assert!(adv.raw.contains("2.0.0"));
-            handle.join().unwrap();
-        }
-
-        #[tokio::test(flavor = "current_thread")]
-        async fn html_200_is_not_a_relay() {
-            let (base, handle) =
-                serve_once(http_response("200 OK", "text/html", "<html>hello</html>"));
-            let err = probe_relay(&base, APP, Duration::from_secs(5))
-                .await
-                .unwrap_err();
-            match err {
-                RelayProbeError::NotARelay { raw } => assert!(raw.contains("html")),
-                other => panic!("expected NotARelay for an HTML 200, got {other:?}"),
-            }
-            handle.join().unwrap();
-        }
-
-        #[tokio::test(flavor = "current_thread")]
-        async fn wrong_json_200_is_not_a_relay() {
-            let (base, handle) = serve_once(http_response(
-                "200 OK",
-                "application/json",
-                r#"{"res":"pong"}"#,
-            ));
-            let err = probe_relay(&base, APP, Duration::from_secs(5))
-                .await
-                .unwrap_err();
-            assert!(matches!(err, RelayProbeError::NotARelay { .. }));
-            handle.join().unwrap();
-        }
-
-        #[tokio::test(flavor = "current_thread")]
-        async fn partial_sentinel_200_is_not_a_relay() {
-            // engine_version present but protocol_version missing → sentinel must still fail.
-            let (base, handle) = serve_once(http_response(
-                "200 OK",
-                "application/json",
-                r#"{"engine_version":"0.16.3"}"#,
-            ));
-            let err = probe_relay(&base, APP, Duration::from_secs(5))
-                .await
-                .unwrap_err();
-            assert!(matches!(err, RelayProbeError::NotARelay { .. }));
-            handle.join().unwrap();
-        }
-
-        #[tokio::test(flavor = "current_thread")]
-        async fn non_2xx_is_not_a_relay() {
-            let (base, handle) = serve_once(http_response("404 Not Found", "text/plain", "nope"));
-            let err = probe_relay(&base, APP, Duration::from_secs(5))
-                .await
-                .unwrap_err();
-            match err {
-                RelayProbeError::NotARelay { raw } => assert!(raw.contains("404")),
-                other => panic!("expected NotARelay for a 404, got {other:?}"),
-            }
-            handle.join().unwrap();
-        }
-
-        #[tokio::test(flavor = "current_thread")]
-        async fn connection_refused_is_unreachable() {
-            // Bind then immediately drop → a closed port on loopback (refused on connect).
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let addr = listener.local_addr().unwrap();
-            drop(listener);
-            let err = probe_relay(&format!("http://{addr}"), APP, Duration::from_secs(5))
-                .await
-                .unwrap_err();
-            assert!(
-                matches!(err, RelayProbeError::Unreachable { .. }),
-                "refused connect must be Unreachable, got {err:?}"
-            );
-        }
-
-        #[tokio::test(flavor = "current_thread")]
-        async fn hanging_handler_times_out_as_unreachable() {
-            // Accept but never respond; a short budget must trip reqwest's is_timeout().
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let addr = listener.local_addr().unwrap();
-            let handle = thread::spawn(move || {
-                if let Ok((mut sock, _)) = listener.accept() {
-                    drain_request(&mut sock);
-                    thread::sleep(Duration::from_millis(500));
-                    // Drop without responding — the client times out first.
-                    drop(sock);
-                }
-            });
-            let err = probe_relay(&format!("http://{addr}"), APP, Duration::from_millis(150))
-                .await
-                .unwrap_err();
-            assert!(
-                matches!(err, RelayProbeError::Unreachable { .. }),
-                "timeout must be Unreachable, got {err:?}"
-            );
-            handle.join().unwrap();
-        }
-
-        #[test]
-        fn normalize_prepends_https_and_strips_trailing_slashes() {
-            assert_eq!(
-                normalize_relay_url("sync.yapstack.app"),
-                "https://sync.yapstack.app"
-            );
-            assert_eq!(
-                normalize_relay_url("  sync.yapstack.app/  "),
-                "https://sync.yapstack.app"
-            );
-            assert_eq!(
-                normalize_relay_url("https://relay.test///"),
-                "https://relay.test"
-            );
-            // An explicit http scheme is a deliberate user choice — never silently upgraded.
-            assert_eq!(
-                normalize_relay_url("http://192.168.1.9:8080/"),
-                "http://192.168.1.9:8080"
-            );
-        }
-
-        #[test]
-        fn version_advisory_direction_and_edges() {
-            // Older core → advisory ("update this app"). (T029: this genuine gap still nags.)
-            assert!(compute_version_advisory("0.9.0", "1.0.0").is_some());
-            // Equal or newer → no advisory (never "the server is behind").
-            assert!(compute_version_advisory("1.0.0", "1.0.0").is_none());
-            assert!(compute_version_advisory("1.2.0", "1.0.0").is_none());
-            // ADR 0006 §5.9: semver precedence, prerelease-aware. A pre-release is older than
-            // its release, so the relay's default floor is itself a prerelease
-            // (`1.0.0-alpha.0`) and the owner's alpha builds aren't nagged.
-            assert!(compute_version_advisory("1.0.0-alpha.12", "1.0.0-alpha.0").is_none());
-            assert!(compute_version_advisory("1.0.0-alpha.12", "1.0.0").is_some());
-            assert!(client_is_older("1.0.0-alpha.11", "1.0.0-alpha.12"));
-            assert!(!client_is_older("1.0.0-alpha.12", "1.0.0-alpha.12"));
-            assert!(client_is_older("1.0.0-alpha.12", "1.0.0"));
-            assert!(
-                client_is_older("1.0.0-alpha.9", "1.0.0-alpha.10"),
-                "numeric identifiers"
-            );
-            assert!(
-                client_is_older("1.0.0-alpha", "1.0.0-alpha.1"),
-                "fewer fields is lower"
-            );
-            assert!(
-                client_is_older("1.0.0-alpha.1", "1.0.0-beta"),
-                "alphanumeric order"
-            );
-            assert!(
-                !client_is_older("1.0.0+build.5", "1.0.0"),
-                "build metadata is ignored"
-            );
-            // A release is NOT older than its own pre-release.
-            assert!(compute_version_advisory("1.0.0", "1.0.0-alpha.1").is_none());
-            // A genuinely older core is still flagged even when it carries a pre-release tag.
-            assert!(compute_version_advisory("0.9.0-beta.1", "1.0.0").is_some());
-            // Unparseable server value → no manufactured advisory.
-            assert!(compute_version_advisory("1.0.0", "not-a-version").is_none());
-        }
-
-        #[test]
-        fn tls_classifier_matches_rustls_phrasings_only() {
-            assert!(chain_looks_like_tls(
-                "error sending request: invalid peer certificate: UnknownIssuer"
-            ));
-            assert!(chain_looks_like_tls(
-                "received fatal alert: HandshakeFailure"
-            ));
-            assert!(chain_looks_like_tls("rustls: corrupt message"));
-            // A plain refused / DNS connect error must NOT be read as TLS.
-            assert!(!chain_looks_like_tls(
-                "tcp connect error: Connection refused (os error 61)"
-            ));
-            assert!(!chain_looks_like_tls(
-                "dns error: failed to lookup address information"
-            ));
         }
     }
 

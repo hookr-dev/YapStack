@@ -33,6 +33,7 @@ const SCOPES = {
     // Files outside the app that the interface tests read.
     "crates/yapstack-library/vectors/",
     "crates/yapstack-schema/vectors/",
+    "crates/yapstack-sync-client/",
     "docs/DESIGN.md",
     "scripts/check-model-catalogue.mjs",
     "package.json",
@@ -43,6 +44,8 @@ const SCOPES = {
   ],
 };
 const FRONTEND_EXCLUDED = "apps/desktop/src-tauri/";
+// The exception: an interface test reads the sentences these files write for people.
+const FRONTEND_READS = /^apps\/desktop\/src-tauri\/src\/sync(_\w+)?\.rs$/;
 
 // The one registry of repo-hygiene checks. `pnpm check` (via `check:repo`),
 // `check:changed` and CI's Rust Format job all run this list.
@@ -59,7 +62,8 @@ function scopesOf(path) {
   return {
     rust: SCOPES.rust.some((p) => matches(path, p)),
     frontend:
-      !path.startsWith(FRONTEND_EXCLUDED) && SCOPES.frontend.some((p) => matches(path, p)),
+      FRONTEND_READS.test(path) ||
+      (!path.startsWith(FRONTEND_EXCLUDED) && SCOPES.frontend.some((p) => matches(path, p))),
   };
 }
 
@@ -150,7 +154,7 @@ if (rustFiles.length > 0) {
   });
   if (!crates || crates.includes("yapstack-desktop")) {
     plan.at(-1).note =
-      "The desktop crate is in scope; CI also runs `cargo test -p yapstack-desktop -p yapstack-schema --features yapstack-desktop/sync`. Run it locally if you touched sync integration or migrations.";
+      "The desktop crate is in scope; CI also runs `cargo test -p yapstack-desktop -p yapstack-schema -p yapstack-sync-client --features yapstack-desktop/sync`. Run it locally if you touched sync integration or migrations.";
   }
 }
 

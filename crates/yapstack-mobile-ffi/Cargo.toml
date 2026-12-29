@@ -27,10 +27,11 @@ full = [
   "dep:thiserror",
   "dep:uuid",
 ]
-# The library as a synced database (docs/SYNC_SPEC.md §4). The app doesn't build it yet.
+# `full`, and the library as a synced database (docs/SYNC_SPEC.md §4). The app builds this.
 sync = [
   "full",
   "yapstack-schema/sync",
+  "dep:libc",
   "dep:yapstack-common",
   "dep:yapstack-sync",
 ]
@@ -46,6 +47,8 @@ rusqlite = { version = "0.32", features = ["bundled"], optional = true }
 chrono = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
 uuid = { workspace = true, optional = true }
+# The free space left on the phone.
+libc = { version = "0.2", optional = true }
 yapstack-common = { path = "../yapstack-common", optional = true }
 yapstack-sync = { path = "../yapstack-sync", optional = true }
 

@@ -9,6 +9,7 @@ members = [
     "crates/yapstack-entitlements",
     "crates/yapstack-server",
     "crates/yapstack-sync",
+    "crates/yapstack-sync-client",
     "crates/yapstack-schema",
     "crates/yapstack-library",
     "crates/yapstack-mcp",

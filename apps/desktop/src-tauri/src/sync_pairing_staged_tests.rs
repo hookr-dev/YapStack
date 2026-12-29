@@ -27,7 +27,9 @@ fn forget_identity() {
 }
 
 fn identity_id() -> Option<Uuid> {
-    load_identity_from_store().unwrap().map(|id| id.client_id)
+    load_identity_from_store(&DesktopStore)
+        .unwrap()
+        .map(|id| id.client_id)
 }
 
 async fn settle() {

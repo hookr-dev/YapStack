@@ -137,7 +137,7 @@ Parakeet is the only engine (ADR 0005). A `--no-default-features` build has no e
 
 - **`YAPSTACK_PARAKEET_ACCEL=auto|cpu|webgpu`** — selects the Parakeet ORT execution provider. Default `auto` resolves per model graph and platform: graphs whose heavy ops all run on WebGPU (the fp32 export) use WebGPU everywhere; the default int8 bundle (dynamic quantization, ~20% of heavy ops on WebGPU) runs on CPU on macOS, where WebGPU measured half CPU speed, and on WebGPU on Windows, where Gate C measured it faster than CPU. The placement table and policy live in `gpu_placement` / `resolve_auto` in `engines/parakeet.rs`. On an M5 Pro, int8 ran at 32.9× realtime on CPU vs 16.9× on WebGPU (2026-10-31). An explicit value is honored regardless of the model, so `webgpu` still attempts WebGPU on int8 for comparison. For a CoreML model folder (`fluidaudio` builds), `auto` runs on the CPU and Neural Engine, `cpu` on the CPU alone, and `webgpu` is a load error.
 - **`YAPSTACK_PARAKEET_THREADS=N`** — overrides the Parakeet ORT intra-op thread count (for benching). Default: physical cores capped at 8 (`hw.physicalcpu` on macOS, `GetLogicalProcessorInformationEx` on Windows), 4 when unknown; 8 measured fastest on an 18-core M5 Pro. Intra- and inter-op spinning are off; inter-op threads are 1.
-- **`RUST_LOG`** — standard tracing override. Default sidecar filter is `info,yapstack_transcription_sidecar=debug`; default desktop filter is `info` with `yapstack_desktop`, `yapstack_transcription`, the frontend bridge and the sidecar at `debug` (so every sync trace line lands in the log file), `yapstack_audio` at `info`, and `warn` for noisy upstream deps (`tao`, `wry`, `hyper`, `reqwest`). Example: `RUST_LOG=debug,ort=warn npm run dev`.
+- **`RUST_LOG`** — standard tracing override. Default sidecar filter is `info,yapstack_transcription_sidecar=debug`; default desktop filter is `info` with `yapstack_desktop`, `yapstack_sync_client`, `yapstack_transcription`, the frontend bridge and the sidecar at `debug` (so every sync trace line lands in the log file), `yapstack_audio` at `info`, and `warn` for noisy upstream deps (`tao`, `wry`, `hyper`, `reqwest`). Example: `RUST_LOG=debug,ort=warn npm run dev`.
 
 System audio capture is always compiled in via cpal loopback — no feature flag needed. Available on macOS (CoreAudio) and Windows (WASAPI). On Linux, `SystemAudioCapture::is_available()` returns false at runtime. On Windows, WASAPI loopback delivers zero packets during system silence (no audio playing) — this is normal, and the ring buffer counts that time as silence.
 
@@ -169,10 +169,12 @@ The `tauri.conf.json` has `externalBin` configured to bundle `binaries/yapstack-
 
 ## Building the iOS Rust library
 
-`crates/yapstack-mobile-ffi` exports Rust crates to the iOS app through UniFFI. Cargo features choose what a build carries: `polish` (only `yapstack-polish`, for the keyboard extension) and `full` (for the app: polish plus `yapstack-schema`, `yapstack-library` and the library writes, so the phone keeps its library in the desktop's `yapstack.db` schema). A third, `sync`, adds cr-sqlite so `full` can also write a library turned into a synced database; the app doesn't build it yet. The keyboard's build never links sync, crypto or cr-sqlite; check with `cargo tree -e normal -p yapstack-mobile-ffi --features polish`.
+`crates/yapstack-mobile-ffi` exports Rust crates to the iOS app through UniFFI. Cargo features choose what a build carries: `polish` (only `yapstack-polish`, for the keyboard extension) and `full` (for the app: polish plus `yapstack-schema`, `yapstack-library` and the library writes, so the phone keeps its library in the desktop's `yapstack.db` schema). A third, `sync`, is `full` plus cr-sqlite, so the app can also write a library turned into a synced database. The script's `full` build uses it. The keyboard's build never links sync, crypto or cr-sqlite; check with `cargo tree -e normal -p yapstack-mobile-ffi --features polish`.
 
 ```bash
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+rustup toolchain install nightly-2023-10-05 --profile minimal \
+  --target aarch64-apple-ios,aarch64-apple-ios-sim   # cr-sqlite, for full
 ./scripts/build-ios-ffi.sh          # polish: apps/ios/Packages/YapPolish
 ./scripts/build-ios-ffi.sh full     # full: apps/ios/Packages/YapLibrary
 ./scripts/check-ios-ffi-size.sh     # linked size of each; fails if polish passes 3 MB

@@ -11,13 +11,17 @@ extension DictationEntry: Identifiable {}
 public final class LibraryStore: Sendable {
     public let database: LibraryDatabase
     public let recordings: RecordingStore
+    let databaseURL: URL
     let kinds: RecordingKinds
 
     /// Opens, creating if needed, the database at `databaseURL` and applies its migrations.
-    public init(databaseURL: URL, recordings: RecordingStore) throws {
-        database = try LibraryDatabase.open(path: databaseURL.path)
+    /// `phoneID` is `PhoneIdentity().id()`, nil when that can't be read.
+    public init(databaseURL: URL, recordings: RecordingStore, phoneID: String?) throws {
+        database = try LibraryDatabase.openOnDevice(path: databaseURL.path, deviceId: phoneID)
+        self.databaseURL = databaseURL
         self.recordings = recordings
         kinds = RecordingKinds(directory: recordings.directory)
+        keepCopiesOutOfBackups()
     }
 
     // MARK: Reads

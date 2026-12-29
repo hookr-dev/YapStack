@@ -201,7 +201,7 @@ fn starting_point_holds_locked(r: &StagedRecord) -> Result<bool, String> {
     if load_session_from_store()?.is_some() {
         return Ok(false);
     }
-    let current = load_identity_from_store()?.map(|id| id.client_id);
+    let current = load_identity_from_store(&DesktopStore)?.map(|id| id.client_id);
     Ok(current == r.started_with || current == Some(r.session.client_id))
 }
 
