@@ -36,7 +36,7 @@ use rusqlite::{Connection, OptionalExtension};
 use crate::transport::SyncTransport;
 use crate::SyncError;
 use yapstack_common::write_turnstile::WriteTurnstile;
-use yapstack_crypto::audio_stream::{open_blob, seal_blob, AudioIdentity};
+use yapstack_crypto::audio_stream::{open_blob, seal_blob, AudioIdentity, AudioKeys};
 
 /// Filename prefix for the encrypted download temp files the fetch path writes (S3). A
 /// distinct prefix (separate from the upload [`SEAL_TEMP_PREFIX`]) lets a startup sweep
@@ -1140,9 +1140,9 @@ fn space_shortfall(
 ///   verification"; a tamper signal, logged at warn per the spec posture).
 /// - other [`SyncError`] — transport/IO faults, surfaced verbatim.
 #[allow(clippy::too_many_arguments)] // the fetch context is irreducible: transport+key+identity+paths+progress+probe
-pub async fn fetch_blob_to_cache<T: SyncTransport + ?Sized>(
+pub async fn fetch_blob_to_cache<'a, T: SyncTransport + ?Sized>(
     transport: &T,
-    vault_key: &[u8; 32],
+    keys: impl Into<AudioKeys<'a>>,
     id: &AudioIdentity,
     part_id: &str,
     temp_dir: &Path,
@@ -1239,7 +1239,7 @@ pub async fn fetch_blob_to_cache<T: SyncTransport + ?Sized>(
                 .map_err(|e| SyncError::Transport(format!("create cache temp: {e}")))?,
         );
         // CryptoError → SyncError::Crypto (verification/tamper); IO wrapped by open_blob.
-        open_blob(vault_key, id, src, &mut w)?;
+        open_blob(keys, id, src, &mut w)?;
         use std::io::Write;
         w.flush()
             .map_err(|e| SyncError::Transport(format!("flush cache temp: {e}")))?;

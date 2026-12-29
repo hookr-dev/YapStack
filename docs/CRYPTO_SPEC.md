@@ -2744,6 +2744,9 @@ stages or sends anything (`start_recovery` and `resend_missing` in `outbox.rs`).
 verify, it stops as in §16.5. Otherwise a device on a lost key with the same epoch would send its
 library again under that key.
 
+A **lower** epoch than the device's own, in a pull or in `key_epoch_stale`, is not a change to
+follow. The relay was restored from before the change (below).
+
 **Saving the key.** The session gains the keyring as an optional field. The session file opens only
 with the epoch recorded beside its sealing key, and the two are saved separately (A8, `sync.rs`).
 So: write the keychain entry with the old `epoch` and an optional `next_epoch`, replace the file,
@@ -2897,6 +2900,11 @@ place of the trust-model test of §15.13.
    7.** Needs a test from a real saved anchor to the refusal of a list that brings back a removed
    device (§16.5), with the removed devices of every anchor for the address and email, forgotten
    ones included.
+   **Not in this step:** accepting a restore on a signed-in device. The prompt, the record with
+   `hold` and the key change that ends it come together in step 7. Until then the password sign-in
+   in place goes on only if the new keyring proves the device's key (§16.2). Otherwise, and when
+   the relay's epoch is lower than the device's (§16.9), sync stops, keeps every key, sends nothing
+   and says that this computer needs a newer YapStack.
 7. Desktop: Remove rotates, and Change the key. **First, someone checks §16.4 against Thormarker's
    paper**: that it covers this construction, and that its result carries over to `Npsk0`.
 
