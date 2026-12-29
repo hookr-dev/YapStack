@@ -13,7 +13,8 @@ use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 use yapstack_common::auth::{
-    PasswordCheckRequest, PasswordCheckResponse, RecoveryCodeInfo, ReplaceRecoveryCodeRequest,
+    PasswordCheckRequest, PasswordCheckResponse, RecoveryCodeInfo, RecoveryCodeSavedRequest,
+    ReplaceRecoveryCodeRequest,
 };
 use yapstack_crypto::recovery::ReplaceClaim;
 use zeroize::Zeroizing;
@@ -162,13 +163,9 @@ pub async fn replace(
     require_live_sign_in(&mut tx, &auth).await?;
     let caller = auth.client_id.ok_or(AppError::Forbidden)?;
 
-    let (epoch,): (i64,) =
-        sqlx::query_as("SELECT vault_key_epoch FROM device_roster WHERE workspace_id = $1")
-            .bind(auth.tenant_id)
-            .fetch_one(&mut *tx)
-            .await?;
-    if i64::from(req.vault_key_epoch) != epoch {
-        return Err(AppError::KeyEpochStale);
+    let epoch = crate::rotation::stored_epoch(&mut tx, auth.tenant_id).await?;
+    if req.vault_key_epoch != epoch {
+        return Err(AppError::KeyEpochStale(epoch));
     }
     let again = version == stored_version && wrap == stored_wrap;
     if !again && stored_version.checked_add(1) != Some(version) {
@@ -231,5 +228,36 @@ pub async fn replace(
     let info = read_info(&mut tx, auth.user_id).await?;
     tx.commit().await?;
     tracing::info!("recovery code replaced");
+    Ok(Json(info))
+}
+
+/// `POST /auth/recovery-code/saved` — the user confirmed the code that a rotation made (§16.6).
+/// Confirming it twice succeeds.
+pub async fn saved(
+    State(st): State<AppState>,
+    auth: AuthTenant,
+    ClientIp(ip): ClientIp,
+    Json(req): Json<RecoveryCodeSavedRequest>,
+) -> Result<Json<RecoveryCodeInfo>, AppError> {
+    if !st.ratelimit.check(auth.tenant_id, &ip) {
+        return Err(AppError::RateLimited);
+    }
+    let mut tx = db::begin_tenant_tx(&st.pool, auth.tenant_id).await?;
+    // Locked, so that a rotation can't put another code there in between.
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
+        .bind(auth.user_id)
+        .execute(&mut *tx)
+        .await?;
+    require_active_caller_locked(&mut tx, auth.tenant_id, auth.client_id).await?;
+    require_live_sign_in(&mut tx, &auth).await?;
+    if read_info(&mut tx, auth.user_id).await?.version != req.version {
+        return Err(AppError::RecoveryCodeChanged);
+    }
+    sqlx::query("UPDATE users SET recovery_saved = true WHERE id = $1")
+        .bind(auth.user_id)
+        .execute(&mut *tx)
+        .await?;
+    let info = read_info(&mut tx, auth.user_id).await?;
+    tx.commit().await?;
     Ok(Json(info))
 }

@@ -115,6 +115,7 @@ pub async fn pull(
     let count = page_len(&sizes, limit as usize, MAX_PULL_BYTES);
     let has_more = sizes.len() > count;
     let rows = read_changes(&mut tx, auth.tenant_id, q.since, count as i64).await?;
+    let vault_key_epoch = crate::rotation::stored_epoch(&mut tx, auth.tenant_id).await?;
     tx.commit().await?;
 
     let changes: Vec<PulledChange> = rows
@@ -138,6 +139,7 @@ pub async fn pull(
         has_more,
         required_sync_capability: levels.required_sync_capability,
         requested_sync_capability: levels.requested_sync_capability,
+        vault_key_epoch,
     }))
 }
 

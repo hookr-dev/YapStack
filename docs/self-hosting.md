@@ -132,6 +132,7 @@ deployed before the device-lifecycle work:
 | `0018` | `pair_permissions` table, `devices.removed_at`, and the `yapstack_sweep_pair_permissions()` function | none. Holds the enrolment permissions of device pairing, which the relay deletes within 15 minutes. Removals from now on record when they happened |
 | `0019` | `refresh_tokens.reissued` | none. A device that lost the reply when it renewed its sign-in can ask again, where before it had to sign in again |
 | `0020` | `users.recovery_version`, `recovery_saved`, `recovery_changed_at`, `recovery_changed_by` | none. Lets an approved device replace the account's recovery code |
+| `0021` | `device_roster.wrapped_keyring` and the `vault_key_envelopes` table | none. Prepares the relay for changing an account's encryption key, which no app does yet |
 
 From the release with `0015` on, the relay checks its own storage at `MINIO_ENDPOINT`. About a
 minute after it starts it goes back to the earlier copy of any recording whose re-upload never

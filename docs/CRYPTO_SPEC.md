@@ -2364,9 +2364,9 @@ Phones follow only after key rotation and a replaceable recovery code (PD8, §16
 > **Status: owner-ratified 2026-12-28, after independent review. Of A14, this is built:** the
 > relay routes `POST /auth/password/check` and `GET` and `PUT /auth/recovery-code`, migration 0020,
 > and the desktop commands of §16.7, for epoch 0 and v1 wraps. The screen is SYNC_SPEC §10.1. Of
-> A13, only step 1 of the build order is built: the key check of §16.2 without the keyring, `next_epoch`
-> (§16.9), and the fixed epoch of `PUT /devices/roster` (§16.6). The shared crypto of step 4 is
-> built too, but nothing uses it. No key changes yet.
+> A13, the apps have only step 1 of the build order: the key check of §16.2 without the keyring, `next_epoch`
+> (§16.9), and the fixed epoch of `PUT /devices/roster` (§16.6). The shared crypto of step 4 and
+> the relay of step 5 are built too, but no app uses them. No key changes yet.
 > `wrap_hash` (§16.6), and in §16.7 "What the app may say" and what counts as a change, were
 > owner-ratified 2026-12-29.
 > A13 (rotation) amends §4.2 to §4.4, §7.4 and §7.5. A14 (recovery code) amends §6.3 and §15.10.
@@ -2886,10 +2886,9 @@ place of the trust-model test of §15.13.
    `recovery_code`. Migration 0020.
 3. Desktop: the check before a password change, make a new recovery code, and the notice on other
    devices.
-4. Shared crypto: wraps v2, envelope, keyring, proofs, conversion, vectors (§16.13). (Built.
-   Nothing uses it yet.)
+4. Shared crypto: wraps v2, envelope, keyring, proofs, conversion, vectors (§16.13). (Built.)
 5. Relay: rotation, `GET /account/keys`, epoch and level checks, `wrapped_keyring` at sign-in,
-   phones, `key_rotation`. Migration 0021.
+   phones, `key_rotation`. Migration 0021. (Built. No app uses it yet.)
 6. Engine and desktop: everything in level 2, claimed in the last commit. **Released before step
    7.**
 7. Desktop: Remove rotates, and Change the key.

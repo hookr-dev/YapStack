@@ -975,6 +975,7 @@ impl SyncTransport for MockRelay {
             has_more,
             required_sync_capability: g.floor,
             requested_sync_capability: g.requested,
+            vault_key_epoch: 0,
         })
     }
 

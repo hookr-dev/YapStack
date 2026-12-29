@@ -8416,6 +8416,7 @@ pub async fn sync_change_password(
         current_auth_key: current_auth_key.clone(),
         auth_key: B64.encode(auth_key),
         wrapped_vault_key_password: B64.encode(&wrapped_pw),
+        vault_key_epoch: session.epoch,
     };
     let send = |bearer: String| {
         let url = url.clone();
