@@ -8,6 +8,8 @@
 //! The codec is deterministic length-prefixed binary so the SAME bytes are what the
 //! outbox encrypts and what a peer decrypts and replays.
 
+use std::collections::VecDeque;
+
 use rusqlite::types::{Value, ValueRef};
 use rusqlite::Connection;
 
@@ -227,31 +229,162 @@ pub(crate) fn read_own_row(
     .rows)
 }
 
+const CHANGE_COLUMNS: &str =
+    "\"table\", pk, cid, val, col_version, db_version, site_id, cl, seq FROM crsql_changes";
+
+fn change_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChangeRow> {
+    Ok(ChangeRow {
+        table: r.get(0)?,
+        pk: r.get(1)?,
+        cid: r.get(2)?,
+        val: value_from_ref(r.get_ref(3)?),
+        col_version: r.get(4)?,
+        db_version: r.get(5)?,
+        site_id: r.get(6)?,
+        cl: r.get(7)?,
+        seq: r.get(8)?,
+    })
+}
+
 fn read_changes(
     conn: &Connection,
     filter: &str,
     params: impl rusqlite::Params,
 ) -> Result<Changeset, SyncError> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT \"table\", pk, cid, val, col_version, db_version, site_id, cl, seq \
-         FROM crsql_changes WHERE {filter} ORDER BY db_version, seq"
+        "SELECT {CHANGE_COLUMNS} WHERE {filter} ORDER BY db_version, seq"
     ))?;
     let rows = stmt
-        .query_map(params, |r| {
-            Ok(ChangeRow {
-                table: r.get(0)?,
-                pk: r.get(1)?,
-                cid: r.get(2)?,
-                val: value_from_ref(r.get_ref(3)?),
-                col_version: r.get(4)?,
-                db_version: r.get(5)?,
-                site_id: r.get(6)?,
-                cl: r.get(7)?,
-                seq: r.get(8)?,
-            })
-        })?
+        .query_map(params, change_row)?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Changeset { rows })
+}
+
+/// How many changes one read of `crsql_changes` may match. It sorts all of them in memory, so
+/// a whole library in one read takes hundreds of MiB even if only its first rows are wanted.
+const READ_ROWS: i64 = if cfg!(test) { 10 } else { 200_000 };
+
+/// The changes above `after` and at or below `through`, compared as `db_version` and `seq`
+/// separately, not as a pair.
+struct Range {
+    after: (i64, i64),
+    through: (i64, i64),
+}
+
+/// Reads this device's changes in pieces, in `(db_version, seq)` order. Turning sync on gives
+/// a whole table one `db_version`, so a piece can end inside a version. Each piece is a read of
+/// its own: a change made in between has a higher version, so the last piece returns it.
+pub(crate) struct LocalChanges {
+    left: VecDeque<Range>,
+}
+
+impl LocalChanges {
+    /// Start after every change at or below `db_version`.
+    pub(crate) fn after(conn: &Connection, db_version: i64) -> Result<Self, SyncError> {
+        let clocks: Vec<String> = crate::schema::crr_tables(conn)?
+            .iter()
+            .map(|t| format!("SELECT db_version, seq FROM \"{t}__crsql_clock\""))
+            .collect();
+        let mut left = VecDeque::new();
+        let mut at = db_version;
+        if !clocks.is_empty() {
+            let clocks = clocks.join(" UNION ALL ");
+            let mut sizes = conn.prepare(&format!(
+                "SELECT db_version, count(*) FROM ({clocks}) WHERE db_version > ?1 \
+                 GROUP BY db_version ORDER BY db_version"
+            ))?;
+            let mut sizes = sizes.query([db_version])?;
+            let (mut through, mut rows) = (at, 0);
+            while let Some(r) = sizes.next()? {
+                let (version, count): (i64, i64) = (r.get(0)?, r.get(1)?);
+                if rows + count > READ_ROWS && through > at {
+                    left.push_back(Range {
+                        after: (at, -1),
+                        through: (through, i64::MAX),
+                    });
+                    (at, rows) = (through, 0);
+                }
+                if count > READ_ROWS {
+                    let last: i64 = conn.query_row(
+                        &format!("SELECT max(seq) FROM ({clocks}) WHERE db_version = ?1"),
+                        [version],
+                        |r| r.get(0),
+                    )?;
+                    let mut seq = -1;
+                    while seq < last {
+                        left.push_back(Range {
+                            after: (version - 1, seq),
+                            through: (version, seq + READ_ROWS),
+                        });
+                        seq += READ_ROWS;
+                    }
+                    at = version;
+                } else {
+                    rows += count;
+                }
+                through = version;
+            }
+        }
+        left.push_back(Range {
+            after: (at, -1),
+            through: (i64::MAX, i64::MAX),
+        });
+        Ok(Self { left })
+    }
+
+    pub(crate) fn finished(&self) -> bool {
+        self.left.is_empty()
+    }
+
+    /// The next changes, at least `max_bytes` of them unless they run out first.
+    pub(crate) fn next(
+        &mut self,
+        conn: &Connection,
+        max_bytes: usize,
+    ) -> Result<Vec<ChangeRow>, SyncError> {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {CHANGE_COLUMNS} WHERE site_id = crsql_site_id() \
+             AND db_version > ?1 AND db_version <= ?2 AND seq > ?3 AND seq <= ?4 \
+             ORDER BY db_version, seq"
+        ))?;
+        let mut rows: Vec<ChangeRow> = Vec::new();
+        let mut bytes = 0;
+        while let Some(Range { after, through }) = self.left.pop_front() {
+            let mut found = stmt.query([after.0, through.0, after.1, through.1])?;
+            while let Some(r) = found.next()? {
+                let row = change_row(r)?;
+                let last = rows.last().map(|r| (r.db_version, r.seq));
+                if let Some((version, seq)) = last.filter(|l| *l != (row.db_version, row.seq)) {
+                    if bytes >= max_bytes {
+                        // What is left: the rest of this version, then the ones after it.
+                        self.left.push_front(Range {
+                            after: (version, after.1),
+                            through,
+                        });
+                        self.left.push_front(Range {
+                            after: (version - 1, seq),
+                            through: (version, through.1),
+                        });
+                        return Ok(rows);
+                    }
+                }
+                bytes += crate::outbox::row_encoded_size(&row);
+                rows.push(row);
+            }
+        }
+        #[cfg(test)]
+        if let Some(hook) = AFTER_LAST_READ.take() {
+            hook();
+        }
+        Ok(rows)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Runs once, right after the last piece of a capture on this thread is read.
+    pub(crate) static AFTER_LAST_READ: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// The current local max `db_version` (the outbox push watermark).

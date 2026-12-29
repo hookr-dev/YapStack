@@ -1330,7 +1330,10 @@ async fn signing_out_or_a_reused_refresh_token_ends_the_open_permission() {
     let stolen = a.sign_in(a.t).await;
     let theirs = Pairing::new();
     assert_eq!(a.open(&stolen, &theirs).await, StatusCode::OK);
-    assert_eq!(a.renew(&stolen).await, StatusCode::OK);
+    // Once the token it was exchanged for is renewed too: until then it could be a lost reply.
+    let body = json!({ "refresh_token": stolen["refresh_token"] });
+    let (_, next) = r.call("POST", "/auth/refresh", None, None, body).await;
+    assert_eq!(a.renew(&next).await, StatusCode::OK);
     assert_eq!(a.renew(&stolen).await, StatusCode::UNAUTHORIZED);
     assert_eq!(r.rows(a.tenant).await, [("open".to_string(), None)]);
     assert_eq!(a.enrol(&fresh, t2, n, kept).await.0, StatusCode::OK);
