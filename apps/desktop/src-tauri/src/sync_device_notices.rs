@@ -119,7 +119,7 @@ pub(super) async fn decline_device(
 ) -> Result<SyncStatusDto, String> {
     let session = load_session()?.ok_or_else(|| "Sign in first.".to_string())?;
     let request_id = Uuid::parse_str(request_id).map_err(|_| REQUEST_GONE.to_string())?;
-    let devices = devices_for_status(&session).await?;
+    let devices = devices_renewing(&session).await?;
     let target = devices
         .devices
         .into_iter()
