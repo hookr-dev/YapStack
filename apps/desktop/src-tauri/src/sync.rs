@@ -11491,7 +11491,12 @@ mod tests {
         type Shared = Arc<Mutex<Relay>>;
 
         impl Relay {
-            fn reply(&mut self, path: &str, body: &str) -> (&'static str, serde_json::Value) {
+            fn reply(
+                &mut self,
+                path: &str,
+                since: usize,
+                body: &str,
+            ) -> (&'static str, serde_json::Value) {
                 use serde_json::json;
                 let refused = match path {
                     "/sync/pull" | "/sync/completeness" | "/sync/stream" => self.refuses_reads,
@@ -11532,7 +11537,7 @@ mod tests {
                         json!({ "acks": acks, "max_changeset_seq": self.changes.len() })
                     }
                     "/sync/pull" => json!({
-                        "changes": self.changes,
+                        "changes": self.changes[since.min(max)..],
                         "next_seq": max,
                         "has_more": false,
                     }),
@@ -11558,6 +11563,10 @@ mod tests {
                     let mut sock = BufReader::new(sock.unwrap());
                     let (head, body) = read_request(&mut sock);
                     let path = head.split([' ', '?']).nth(1).unwrap().to_string();
+                    let since = head.split("since=").nth(1).map_or(0, |rest| {
+                        let digits = rest.split(|c: char| !c.is_ascii_digit()).next();
+                        digits.unwrap().parse().unwrap()
+                    });
                     let mut relay = shared.lock().unwrap();
                     relay.asked.push(path.clone());
                     let token = relay.token;
@@ -11588,7 +11597,7 @@ mod tests {
                         });
                         continue;
                     }
-                    let (status, body) = relay.reply(&path, &body);
+                    let (status, body) = relay.reply(&path, since, &body);
                     drop(relay);
                     write_reply(sock.get_mut(), status, &body.to_string());
                 }
