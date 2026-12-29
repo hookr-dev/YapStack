@@ -121,7 +121,7 @@ apps/desktop/src/…              React front end
   components/SyncStatusGlyph.tsx  sidebar glyph + app-wide poll + approval toast
   stores/appStore.ts              syncConfig (persisted, no secrets), syncStatus, relayConn, sync://applied refresh
 apps/desktop/src-tauri/src/sync.rs   desktop integration: credential store, ceremonies, cutover, drain lanes, commands
-crates/yapstack-sync              engine: CRR schema migration, outbox, quarantine, cascade/uniqueness, audio queue + fetch, transport
+crates/yapstack-sync              engine: library conversion, CRR schema migration, outbox, quarantine, cascade/uniqueness, audio queue + fetch, transport
 crates/yapstack-crypto            RustCrypto implementation of CRYPTO_SPEC (+ KATs)
 crates/yapstack-common            wire DTOs shared by client and relay (auth.rs, sync.rs)
 crates/yapstack-entitlements      Limit types, AllowAll / StoredLimits, admin wire types
@@ -168,6 +168,12 @@ app-layer passes reinstate what was stripped after each converged merge:
 - `uniqueness::enforce_uniqueness` — the three dropped UNIQUEs (`notes.session_id`,
   `tags.name` NOCASE, `session_audio_parts(session_id, part_index)`), resolved to a
   deterministic winner from **proven-merged** columns; losers tombstone through the CRDT.
+
+**The iPhone's library** (`yapstack-mobile-ffi`, feature `sync`; the app doesn't build it
+yet). All its writes go through one `Writer`, which uses cr-sqlite only once the library is
+synced and takes the process write turn. Deleting a session deletes its rows in every child
+table in the same transaction, so they reach other devices without waiting for `cascade_gc`.
+A migration that fails stops the open, as in an unsynced phone library.
 
 ### 4.2 Local sync bookkeeping (never synced)
 

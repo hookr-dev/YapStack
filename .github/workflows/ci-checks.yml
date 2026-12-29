@@ -193,8 +193,15 @@ jobs:
       - name: Clippy (desktop and schema, sync)
         run: cargo clippy -p yapstack-desktop -p yapstack-schema --features yapstack-desktop/sync --all-targets -- -D warnings
 
+      - name: Clippy (iPhone library, sync)
+        run: cargo clippy -p yapstack-mobile-ffi --features sync --all-targets -- -D warnings
+
       - name: Run tests (desktop and schema, sync)
         run: cargo test -p yapstack-desktop -p yapstack-schema --features yapstack-desktop/sync
+
+      - name: Run tests (iPhone library, sync)
+        # The same tests as the Rust (macos-latest) job, on a library turned into a synced one.
+        run: cargo test -p yapstack-mobile-ffi --features sync
 
   rust-fluidaudio:
     name: Rust fluidaudio feature (macos-26)
