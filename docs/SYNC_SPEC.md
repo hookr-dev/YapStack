@@ -502,7 +502,9 @@ running. When its sign-in can't be renewed either, the drain ends.
 
 A status poll that meets an access token that has run out renews it and asks again, with sync on
 or off, so an ordinary expiry never shows. A refused renewal reports `auth_expired`; a refusal of
-the renewed token, or a Relay that doesn't answer, is an error.
+the renewed token, or a Relay that doesn't answer, is an error. The poll and the drain hold the
+same token when it runs out, so each first tries the saved one, which the other may have renewed,
+and renews only if that is refused too. A refused saved token never ends the sign-in by itself.
 
 Once its access token has run out, a removed device can't read the list. The relay then
 refuses its renewal with the code `device_removed` in the 401 of `POST /auth/refresh`. It

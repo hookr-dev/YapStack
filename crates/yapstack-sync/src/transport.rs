@@ -470,6 +470,14 @@ impl HttpTransport {
     pub fn set_bearer(&self, bearer: &str) {
         *self.bearer.write().unwrap_or_else(|e| e.into_inner()) = bearer.to_string();
     }
+
+    /// The access token in use.
+    pub fn bearer(&self) -> String {
+        self.bearer
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
 }
 
 #[async_trait]

@@ -727,6 +727,19 @@ fn quiet_renewal(w: &mut World, r: &mut Report) -> Result<(), String> {
         w.write_note(a, "before")?;
         w.settle(&url, &account, &[a, b], SOON)?;
 
+        // Every renewal leaves a new token at the relay.
+        let tokens = |w: &mut World| -> Result<Vec<i64>, String> {
+            [a, b]
+                .map(|dev| {
+                    let client = w.on(dev).client_id()?;
+                    w.own()?.number(&format!(
+                        "SELECT count(*) FROM refresh_tokens WHERE client_id = '{client}'"
+                    ))
+                })
+                .into_iter()
+                .collect()
+        };
+        let before = tokens(w)?;
         let spent = [w.on(a).bearer()?, w.on(b).bearer()?];
         expire_tokens(w, "+20m", &[a, b])?;
         let mut shown = None;
@@ -750,6 +763,11 @@ fn quiet_renewal(w: &mut World, r: &mut Report) -> Result<(), String> {
                 "a token is still the old one".into()
             }),
             "both have renewed",
+        );
+        let made: Vec<i64> = tokens(w)?.iter().zip(&before).map(|(n, b)| n - b).collect();
+        r.check(
+            ensure(made == [1, 1], || format!("{made:?} renewals")),
+            "each renewed once",
         );
         let after = w.write_note(b, "after")?;
         w.settle(&url, &account, &[a, b], SOON)?;
