@@ -194,7 +194,7 @@ final class CaptureModel {
         journal = RecordingJournal(directory: directory)
         var openFailure: LibraryFailure?
         do {
-            library = try LibraryStore(databaseURL: databaseURL, recordings: store)
+            library = try LibraryStore(databaseURL: databaseURL, recordings: store, phoneID: PhoneIdentity().id())
         } catch {
             library = nil
             openFailure = LibraryFailure(error)

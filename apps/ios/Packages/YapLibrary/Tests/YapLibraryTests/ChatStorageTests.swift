@@ -11,7 +11,7 @@ struct ChatStorageTests {
     func launch() throws -> LibraryStore {
         try LibraryStore(
             databaseURL: directory.appending(path: "Library/yapstack.db"),
-            recordings: RecordingStore(directory: directory.appending(path: "Recordings"))
+            recordings: RecordingStore(directory: directory.appending(path: "Recordings")), phoneID: nil
         )
     }
 

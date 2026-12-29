@@ -6,8 +6,8 @@ name: iOS sync engine
 # crate alone proves little: a cr-sqlite archive for the wrong platform only
 # fails when something links it.
 #
-# Its own workflow because the iPhone app doesn't carry the engine yet, so ios.yml
-# has no reason to run for these paths. Advisory: not in ci-ok's needs.
+# ios.yml builds the engine into the iPhone app but doesn't run a sync; this does,
+# without building the app. Advisory: not in ci-ok's needs.
 
 on:
   pull_request:

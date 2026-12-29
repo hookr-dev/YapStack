@@ -169,11 +169,11 @@ app-layer passes reinstate what was stripped after each converged merge:
   `tags.name` NOCASE, `session_audio_parts(session_id, part_index)`), resolved to a
   deterministic winner from **proven-merged** columns; losers tombstone through the CRDT.
 
-**The iPhone's library** (`yapstack-mobile-ffi`, feature `sync`; the app doesn't build it
-yet). All its writes go through one `Writer`, which uses cr-sqlite only once the library is
-synced and takes the process write turn. Deleting a session deletes its rows in every child
-table in the same transaction, so they reach other devices without waiting for `cascade_gc`.
-A migration that fails stops the open, as in an unsynced phone library.
+**The iPhone's library** (`yapstack-mobile-ffi`, feature `sync`). All its writes go
+through one `Writer`, which uses cr-sqlite only once the library is synced and takes the
+process write turn. Deleting a session deletes its rows in every child table in the same
+transaction, so they reach other devices without waiting for `cascade_gc`. A migration
+that fails stops the open, as in an unsynced phone library.
 
 ### 4.2 Local sync bookkeeping (never synced)
 
@@ -686,7 +686,8 @@ before its first write, its watermarks and outbox start over, and the whole libr
 to the relay (§6.4.1), which covers what the first phone had not sent. The account binding
 stays. The same id, or none because the app couldn't read it, changes nothing; a library with
 no id yet takes the first it is given; and a library isn't converted without one. If the app
-stops halfway, the next open starts the change again. The desktop doesn't use this.
+stops halfway, the next open starts the change again. The iPhone keeps the id in the app's own
+Keychain group, for this device only (`PhoneIdentity`). The desktop doesn't use this.
 
 There is no reverse path: once prepared, a database stays CRR-prepared. Turning sync
 off (`sync_disable`) stops the lanes and clears `sync_enabled`; it does not touch the

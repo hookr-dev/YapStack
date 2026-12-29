@@ -27,7 +27,7 @@ full = [
   "dep:thiserror",
   "dep:uuid",
 ]
-# The library as a synced database (docs/SYNC_SPEC.md §4). The app doesn't build it yet.
+# `full`, and the library as a synced database (docs/SYNC_SPEC.md §4). The app builds this.
 sync = [
   "full",
   "yapstack-schema/sync",
