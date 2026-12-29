@@ -226,7 +226,7 @@ pub fn refusal_code(body: &str) -> Option<String> {
 }
 
 /// Whether a relay refusal says the request was declined.
-pub fn refused_as_declined(body: &str) -> bool {
+fn refused_as_declined(body: &str) -> bool {
     refusal_code(body).as_deref() == Some("device_declined")
 }
 

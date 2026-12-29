@@ -13226,8 +13226,6 @@ mod tests {
         }
     }
 
-    // ----- Typed relay connection probe (T025) -----
-
     /// SSE-latency tranche: the wake gate, the reconnect backoff schedule, the write-kick
     /// debounce settle logic, and the wake-coalescing invariant.
     mod liveness {
