@@ -21,6 +21,8 @@ const SECOND_AGAIN: (u32, [u8; 32]) = (1, [0x22; 32]);
 const CURRENT: (u32, [u8; 32]) = (2, [0x30; 32]);
 /// The current epoch and another key.
 const UNKNOWN: (u32, [u8; 32]) = (2, [0x3f; 32]);
+/// Earlier than the current key, with a higher number, as after a relay restore.
+const HIGHER: (u32, [u8; 32]) = (3, [0x40; 32]);
 
 fn only((epoch, key): (u32, [u8; 32])) -> ChangesetCipher {
     ChangesetCipher::new(
@@ -131,7 +133,7 @@ async fn new_changes_are_sealed_under_the_current_key_only() {
     let relay = MockRelay::new();
     let db = library();
     write(&db, "note");
-    let cipher = only(CURRENT).with_older_keys(keyring(&[FIRST, SECOND, UNKNOWN]));
+    let cipher = only(CURRENT).with_older_keys(keyring(&[FIRST, SECOND, UNKNOWN, HIGHER]));
     sync(&db, &cipher, &relay).await;
 
     let page = relay.pull(0, 10).await.unwrap();
@@ -144,7 +146,7 @@ async fn new_changes_are_sealed_under_the_current_key_only() {
             .is_ok()
     };
     assert!(opens(CURRENT));
-    for key in [FIRST, SECOND, UNKNOWN] {
+    for key in [FIRST, SECOND, UNKNOWN, HIGHER] {
         assert!(!opens(key));
     }
 }
@@ -152,8 +154,8 @@ async fn new_changes_are_sealed_under_the_current_key_only() {
 #[test]
 fn a_changed_blob_opens_under_no_key() {
     let me = Uuid::from_u128(1);
-    let cipher = only(CURRENT).with_older_keys(keyring(&[FIRST, SECOND]));
-    for key in [FIRST, SECOND, CURRENT] {
+    let cipher = only(CURRENT).with_older_keys(keyring(&[FIRST, SECOND, HIGHER]));
+    for key in [FIRST, SECOND, HIGHER, CURRENT] {
         let blob = only(key).encrypt(me, 1, b"row").unwrap();
         assert_eq!(cipher.decrypt(me, 1, &blob).unwrap(), b"row");
         assert!(cipher.decrypt(me, 2, &blob).is_err(), "another number");

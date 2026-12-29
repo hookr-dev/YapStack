@@ -2366,7 +2366,8 @@ Phones follow only after key rotation and a replaceable recovery code (PD8, §16
 > and the desktop commands of §16.7, for epoch 0 and v1 wraps. The screen is SYNC_SPEC §10.1. Of
 > A13, only step 1 of the build order is built: the key check of §16.2 without the keyring, `next_epoch`
 > (§16.9), and the fixed epoch of `PUT /devices/roster` (§16.6). The shared crypto of step 4 is
-> built too, but nothing uses it. No key changes yet.
+> built too, but no app calls it yet. Of step 6, the reading of §16.3 is built in the sync engine;
+> no app gives it an earlier key yet. No key changes yet.
 > `wrap_hash` (§16.6), and in §16.7 "What the app may say" and what counts as a change, were
 > owner-ratified 2026-12-29.
 > A13 (rotation) amends §4.2 to §4.4, §7.4 and §7.5. A14 (recovery code) amends §6.3 and §15.10.
@@ -2811,7 +2812,8 @@ that still holds the key signs in in place and changes the key.
 ### 16.11 Capability gate, older apps and limits
 
 **Level 2** means: this app does everything in §16.2, §16.3 (reading), §16.5 and §16.9. A build MUST
-NOT claim it before. Only two things raise the floor to 2: a rotation, and admitting a phone, each
+NOT claim it before. One exception: until step 7 it may stop where a signed-in device would accept
+a restore, as §16.12 says under step 6. Only two things raise the floor to 2: a rotation, and admitting a phone, each
 in its own transaction (§16.6). So **alpha.14 and alpha.15 work as today until the account changes
 its key or adds a phone.** A key change that fails leaves them working.
 
@@ -2893,18 +2895,20 @@ place of the trust-model test of §15.13.
 3. Desktop: the check before a password change, make a new recovery code, and the notice on other
    devices.
 4. Shared crypto: wraps v2, envelope, keyring, proofs, conversion, vectors (§16.13). (Built.
-   Nothing uses it yet.)
+   No app calls it yet.)
 5. Relay: rotation, `GET /account/keys`, epoch and level checks, `wrapped_keyring` at sign-in,
    phones, `key_rotation`. Migration 0021.
-6. Engine and desktop: everything in level 2, claimed in the last commit. **Released before step
-   7.** Needs a test from a real saved anchor to the refusal of a list that brings back a removed
+6. Engine and desktop: everything in level 2, claimed in the last commit. (Reading with earlier
+   keys is built in the engine.) **Released before step 7.** Needs a test from a real saved anchor to the refusal of a list that brings back a removed
    device (§16.5), with the removed devices of every anchor for the address and email, forgotten
    ones included.
    **Not in this step:** accepting a restore on a signed-in device. The prompt, the record with
    `hold` and the key change that ends it come together in step 7. Until then the password sign-in
-   in place goes on only if the new keyring proves the device's key (§16.2). Otherwise, and when
-   the relay's epoch is lower than the device's (§16.9), sync stops, keeps every key, sends nothing
-   and says that this computer needs a newer YapStack.
+   in place goes on if the key is the one the device has, or if the new keyring proves the
+   device's key (§16.2). Otherwise, and when the relay's epoch is lower than the device's (§16.9),
+   sync stops, keeps every key, sends nothing and says that this computer needs a newer YapStack.
+   This covers only a device that is still signed in. On a signed-out one the restore prompt of
+   §7.4 stays as it is: signing out has already deleted that device's keys.
 7. Desktop: Remove rotates, and Change the key. **First, someone checks §16.4 against Thormarker's
    paper**: that it covers this construction, and that its result carries over to `Npsk0`.
 
