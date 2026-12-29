@@ -4435,30 +4435,14 @@ static RENEWING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// An access token to use instead of `old`, and whether it was renewed for this. The status poll
 /// and the drain hold the same token when it runs out, so the second one gets what the first one
-/// saved. A saved token can have run out as well: only a refusal of a renewed one means anything.
+/// saved. A saved token can have run out as well, so the caller asks again until it was renewed:
+/// only a refusal of a renewed token is final.
 async fn token_instead_of(old: &str) -> Result<(String, bool), RefreshFailure> {
     let _one_at_a_time = RENEWING.lock().await;
     let saved = load_session().map_err(RefreshFailure::Transient)?;
     match saved {
         Some(s) if !s.bearer.is_empty() && s.bearer != old => Ok((s.bearer, false)),
         _ => renew().await.map(|access| (access, true)),
-    }
-}
-
-/// Repeat a request that was refused with `token`: with the saved token if that is another one,
-/// and with a renewed one if that is refused too. What this returns is final.
-async fn retry_refused<T>(
-    mut token: String,
-    refused: impl Fn(&T) -> bool,
-    mut send: impl AsyncFnMut(&str) -> T,
-) -> Result<T, RefreshFailure> {
-    loop {
-        let renewed;
-        (token, renewed) = token_instead_of(&token).await?;
-        let answer = send(&token).await;
-        if renewed || !refused(&answer) {
-            return Ok(answer);
-        }
     }
 }
 
@@ -5174,14 +5158,11 @@ fn spawn_drain(
                 // Bug A (T023), now covering BOTH directions (F1): a 401 in push OR pull →
                 // refresh the access token once and retry the whole cycle.
                 if report.has_unauthorized() {
-                    let retried = rt.block_on(retry_refused(
-                        transport.bearer(),
-                        |r: &Result<outbox::DrainReport, _>| {
-                            r.as_ref().is_ok_and(outbox::DrainReport::has_unauthorized)
-                        },
-                        async |token| {
-                            transport.set_bearer(token);
-                            outbox::drain_once_with_progress(
+                    let retried = rt.block_on(async {
+                        loop {
+                            let (token, renewed) = token_instead_of(&transport.bearer()).await?;
+                            transport.set_bearer(&token);
+                            let again = outbox::drain_once_with_progress(
                                 conn,
                                 &cipher,
                                 &transport,
@@ -5190,9 +5171,13 @@ fn spawn_drain(
                                 ev,
                                 &mut on_progress,
                             )
-                            .await
-                        },
-                    ));
+                            .await;
+                            let refused = again.as_ref().is_ok_and(|r| r.has_unauthorized());
+                            if renewed || !refused {
+                                return Ok(again);
+                            }
+                        }
+                    });
                     match retried {
                         Ok(again) => {
                             report = match again {
@@ -6312,32 +6297,28 @@ const SIGN_IN_EXPIRED: &str = "Your sign-in expired. Sign in again.";
 /// [`http_get_devices`], renewing the sign-in if it expired. That happens every 15 minutes, so
 /// only a refused renewal, or a refusal after it, is worth showing.
 async fn devices_renewing(session: &Session) -> Result<DevicesResponse, String> {
-    let refused = |devices: &Result<DevicesResponse, String>| {
-        devices
-            .as_ref()
-            .is_err_and(|e| e.starts_with("relay error 401"))
-    };
-    let devices = http_get_devices(session).await;
-    if !refused(&devices) {
-        return devices;
-    }
-    let retried = retry_refused(session.bearer.clone(), refused, async |token| {
+    let mut session = session.clone();
+    let mut renewed = false;
+    loop {
+        let devices = http_get_devices(&session).await;
+        let refused = matches!(&devices, Err(e) if e.starts_with("relay error 401"));
+        if renewed || !refused {
+            return devices;
+        }
+        (session.bearer, renewed) =
+            token_instead_of(&session.bearer)
+                .await
+                .map_err(|e| match e {
+                    RefreshFailure::Rejected(_) => SIGN_IN_EXPIRED.to_string(),
+                    RefreshFailure::Network(e) | RefreshFailure::Transient(e) => e,
+                })?;
         // Someone may have signed in elsewhere while this waited. That token is only for the
         // relay it came from.
-        let stayed = |s: Session| same_account(&s, session) && s.server_url == session.server_url;
+        let stayed = |s: Session| same_account(&s, &session) && s.server_url == session.server_url;
         if !load_session()?.is_some_and(stayed) {
             return Err("the sign-in changed meanwhile".to_string());
         }
-        http_get_devices(&Session {
-            bearer: token.to_string(),
-            ..session.clone()
-        })
-        .await
-    });
-    retried.await.map_err(|e| match e {
-        RefreshFailure::Rejected(_) => SIGN_IN_EXPIRED.to_string(),
-        RefreshFailure::Network(e) | RefreshFailure::Transient(e) => e,
-    })?
+    }
 }
 
 /// `GET /devices/roster` with the session bearer (§7.5) — the authoritative signed roster
