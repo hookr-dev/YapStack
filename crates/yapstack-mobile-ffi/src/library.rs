@@ -3,12 +3,14 @@
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use rusqlite::Connection;
 use yapstack_library::{
     HitKind, Library, NotesQuery, SearchQuery, SessionQuery, SessionType, TranscriptQuery, View,
 };
+
+use crate::writer::Writer;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum LibraryError {
@@ -65,12 +67,12 @@ pub struct TranscriptTurn {
     pub text: String,
 }
 
-/// The library at one path. Reads open their own read-only connection; writes
-/// share the one connection that ran the migrations.
+/// The library at one path. Most reads open their own read-only connection; every
+/// write goes through the one [`Writer`], which also ran the migrations.
 #[derive(uniffi::Object)]
 pub struct LibraryDatabase {
     pub(crate) reader: Library,
-    pub(crate) writer: Mutex<Connection>,
+    pub(crate) writer: Writer,
 }
 
 /// Search reaches sessions only. Dictations join the list with dictation history.
@@ -89,13 +91,17 @@ impl LibraryDatabase {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(LibraryError::new)?;
         }
-        let mut conn = Connection::open(path)?;
-        yapstack_schema::apply_pragmas(&conn)?;
-        migrate(&mut conn)?;
-        let renumber = yapstack_schema::search_index::needs_renumber(&conn)?;
+        let writer = Writer::open(path)?;
+        let renumber = {
+            let conn = writer.lock()?;
+            migrate(&conn, &yapstack_schema::migrations())?;
+            #[cfg(feature = "sync")]
+            crate::writer::create_sync_tables(&conn)?;
+            yapstack_schema::search_index::needs_renumber(&conn)?
+        };
         let db = Arc::new(LibraryDatabase {
             reader: Library::new(path),
-            writer: Mutex::new(conn),
+            writer,
         });
         if renumber {
             let weak = Arc::downgrade(&db);
@@ -238,10 +244,12 @@ const SEARCH_RENUMBER_PAUSE: std::time::Duration = std::time::Duration::from_mil
 fn renumber_search(db: &std::sync::Weak<LibraryDatabase>) {
     loop {
         let Some(db) = db.upgrade() else { return };
-        let more = match db.writer.lock() {
-            Ok(conn) => yapstack_schema::search_index::renumber_step(&conn, SEARCH_RENUMBER_ROWS),
-            Err(_) => return,
-        };
+        let more = db.writer.in_turn(|conn| {
+            Ok(yapstack_schema::search_index::renumber_step(
+                conn,
+                SEARCH_RENUMBER_ROWS,
+            )?)
+        });
         drop(db);
         match more {
             Ok(true) => std::thread::sleep(SEARCH_RENUMBER_PAUSE),
@@ -252,52 +260,44 @@ fn renumber_search(db: &std::sync::Weak<LibraryDatabase>) {
 
 /// The migration that adds `dictation_history.recording_device_type` (ADR 0017).
 /// The phone labels the dictations it already has in the same transaction. They
-/// are all its own: it has no sync, so no other device's row can be here. Once it
-/// syncs, a library must still pass this version before its first download.
+/// are all its own: a library only syncs once every migration has run, so no other
+/// device's row can be here yet.
 const DEVICE_TYPE_VERSION: i64 = 38;
 
-/// Applies the migrations `conn` hasn't recorded, each in its own transaction
-/// with its bookkeeping row, in the table shape the desktop keeps. The phone
-/// only ever opens databases this function created, so any failure stops the
-/// open rather than being skipped as the desktop's runner does for old dev
+/// Applies the migrations `conn` hasn't recorded, with the runner the desktop uses.
+/// The phone only ever opens databases this function created, so any failure
+/// stops the open rather than being skipped as the desktop does for old dev
 /// databases.
-fn migrate(conn: &mut Connection) -> Result<(), LibraryError> {
-    conn.execute_batch(yapstack_schema::SQLX_MIGRATIONS_DDL)?;
-    let applied: HashSet<i64> = {
-        let mut stmt = conn.prepare("SELECT version FROM _sqlx_migrations")?;
-        let rows = stmt.query_map([], |r| r.get(0))?;
-        rows.collect::<rusqlite::Result<_>>()?
-    };
-    let newest = yapstack_schema::newest_version();
-    if let Some(found) = applied.iter().copied().max().filter(|v| *v > newest) {
+pub(crate) fn migrate(
+    conn: &Connection,
+    migrations: &[yapstack_schema::Migration],
+) -> Result<(), LibraryError> {
+    let newest = migrations.last().map_or(0, |m| m.version);
+    let found = yapstack_schema::recorded_versions(conn)?.into_iter().max();
+    if let Some(found) = found.filter(|v| *v > newest) {
         return Err(LibraryError::new(format!(
             "The library is at schema v{found}, newer than this version of YapStack \
              (v{newest}). Update YapStack to open it."
         )));
     }
-    for m in yapstack_schema::migrations() {
-        if applied.contains(&m.version) {
-            continue;
-        }
-        let tx = conn.transaction()?;
-        tx.execute_batch(m.sql).map_err(|e| {
-            LibraryError::new(format!(
-                "migration v{} ({}) failed: {e}",
-                m.version, m.description
-            ))
-        })?;
-        if m.version == DEVICE_TYPE_VERSION {
-            tx.execute(
-                "UPDATE dictation_history SET recording_device_type = ?1",
-                [yapstack_schema::DeviceType::Iphone.as_str()],
-            )?;
-        }
-        tx.execute(
-            "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) \
-             VALUES (?1, ?2, 1, x'', 0)",
-            rusqlite::params![m.version, m.description],
+    yapstack_schema::run_migrations(conn, migrations, &label_existing_dictations, |m, e| {
+        Err(LibraryError::new(format!(
+            "migration v{} ({}) failed: {e}",
+            m.version, m.description
+        )))
+    })?;
+    Ok(())
+}
+
+fn label_existing_dictations(
+    conn: &Connection,
+    m: &yapstack_schema::Migration,
+) -> rusqlite::Result<()> {
+    if m.version == DEVICE_TYPE_VERSION {
+        conn.execute(
+            "UPDATE dictation_history SET recording_device_type = ?1",
+            [yapstack_schema::DeviceType::Iphone.as_str()],
         )?;
-        tx.commit()?;
     }
     Ok(())
 }
@@ -309,7 +309,15 @@ pub(crate) mod tests {
     pub(crate) fn open_temp() -> (tempfile::TempDir, Arc<LibraryDatabase>) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Library").join("yapstack.db");
-        let db = LibraryDatabase::open(path.to_string_lossy().into_owned()).unwrap();
+        let path = path.to_string_lossy().into_owned();
+        let db = LibraryDatabase::open(path.clone()).unwrap();
+        // With `sync`, every test in this crate that starts here runs on a synced library.
+        #[cfg(feature = "sync")]
+        let db = {
+            drop(db);
+            crate::writer::tests::convert(path.as_ref());
+            LibraryDatabase::open(path).unwrap()
+        };
         (dir, db)
     }
 

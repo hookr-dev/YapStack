@@ -40,7 +40,7 @@ extern "C" {
 /// error (T023 Judge). Paired with `BEGIN IMMEDIATE` on the write transactions
 /// ([`crate::outbox::enqueue_local`]) so the write lock is taken up front rather than being
 /// upgraded mid-transaction into a busy/PK-conflict on the `client_seq` counter.
-const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+pub(crate) const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Apply the shared connection pragmas every on-disk sync connection needs. Today that is a
 /// generous `busy_timeout` (see [`BUSY_TIMEOUT`]). Crate-internal so the write path can prove

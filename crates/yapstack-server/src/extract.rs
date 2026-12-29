@@ -29,6 +29,8 @@ pub struct AuthTenant {
     /// The sign-in (refresh family) the token was issued for. `None` for tokens from before
     /// relays put it in, which [`crate::auth::require_live_sign_in`] refuses.
     pub sign_in: Option<Uuid>,
+    /// When the token runs out (Unix seconds), for what stays open after the request.
+    pub expires_at: i64,
 }
 
 impl FromRequestParts<AppState> for AuthTenant {
@@ -50,6 +52,7 @@ impl FromRequestParts<AppState> for AuthTenant {
             tenant_id: claims.tenant,
             client_id: claims.client_id,
             sign_in: claims.sid,
+            expires_at: claims.exp,
         })
     }
 }

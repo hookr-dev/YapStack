@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The local `yapstack.db` schema (ADR 0014): the numbered migration list, and how
-//! a connection to the database is opened. The desktop app runs the migrations;
-//! external readers open the database read-only through [`open_read_only`].
+//! a connection to the database is opened. The desktop app and the iPhone library apply
+//! them with [`run_migrations`]; external readers open the database read-only through [`open_read_only`].
 
 use std::path::Path;
 use std::time::Duration;
@@ -11,10 +11,12 @@ use rusqlite::{Connection, OpenFlags};
 mod device_type;
 mod migrations;
 pub mod paths;
+mod runner;
 pub mod search_index;
 
 pub use device_type::DeviceType;
 pub use migrations::{migrations, Migration, MigrationKind, SchemaObject};
+pub use runner::{recorded_versions, run_migrations, schema_is_in_place, sql_preview};
 
 /// SQL that is true for a `segments` row the user should see: not deleted, not hidden
 /// by them, and not hidden by the app unless they chose to show it (ADR 0016). Search,

@@ -181,6 +181,7 @@ export function SessionHeader({
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [titleText, setTitleText] = useState(session.title);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const focusBeforeDelete = useRef<Element | null>(null);
 
   // Hidden segments are excluded from copy/export.
   const exportable = segments.filter((s) => !isSegmentHidden(s));
@@ -590,7 +591,7 @@ export function SessionHeader({
           ) : (
             <DropdownMenuItem
               className="text-destructive"
-              onClick={() => setDeleteDialogOpen(true)}
+              onClick={() => afterClose(() => setDeleteDialogOpen(true))}
             >
               <Trash2 />
               Delete session
@@ -600,7 +601,18 @@ export function SessionHeader({
       </DropdownMenu>
 
       <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
-        <AlertDialogContent>
+        <AlertDialogContent
+          onOpenAutoFocus={() => {
+            focusBeforeDelete.current = document.activeElement;
+          }}
+          onCloseAutoFocus={(e) => {
+            // Radix returns focus only to a dialog's own trigger; this has none.
+            e.preventDefault();
+            if (focusBeforeDelete.current instanceof HTMLElement) {
+              focusBeforeDelete.current.focus({ preventScroll: true });
+            }
+          }}
+        >
           <AlertDialogHeader>
             <AlertDialogTitle>Delete session?</AlertDialogTitle>
             <AlertDialogDescription>

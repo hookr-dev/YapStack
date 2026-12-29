@@ -47,8 +47,6 @@
 #[cfg(feature = "sync-e2e")]
 pub mod e2e;
 
-use std::collections::BTreeMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Once, OnceLock, RwLock};
@@ -58,7 +56,6 @@ use base64::Engine as _;
 use ed25519_dalek::SigningKey;
 use rand::rngs::OsRng;
 use rand::RngCore;
-use rusqlite::types::ValueRef;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
@@ -71,6 +68,10 @@ use yapstack_common::auth::{
     TokenResponse,
 };
 use yapstack_crypto::roster::{self, RosterDeviceEntry, SignedRoster};
+use yapstack_sync::conversion::{
+    all_user_table_row_counts, convert_library, copy_library, heal_crr_trigger_arity,
+    live_is_crr_prepared, remove_db_files, remove_sidecars, row_hashes, RowHashes,
+};
 use yapstack_sync::crypto::ChangesetCipher;
 use yapstack_sync::transport::SyncTransport;
 use yapstack_sync::{
@@ -1881,28 +1882,6 @@ fn sync_db_path(live_db: &Path) -> PathBuf {
     live_db.with_file_name("yapstack.sync.db")
 }
 
-/// Repair any CRR table whose cr-sqlite triggers drifted out of arity with its column
-/// list, logging the outcome. Detect-then-heal: on a healthy DB this is a couple of
-/// catalog reads per table and heals nothing.
-///
-/// NON-FATAL by construction. A failure here leaves exactly the pre-existing behaviour
-/// (direct UPDATEs on the affected table keep failing) rather than blocking sync
-/// startup or aborting a cutover — but it is logged at `error` so it is never silent.
-/// Every caller passes a connection with the crsql extension loaded and holding no
-/// other open transaction, which is what the begin/commit_alter dance requires.
-fn heal_crr_trigger_arity(conn: &Connection) {
-    match schema::heal_stale_crr_triggers(conn) {
-        Ok(healed) if healed.is_empty() => {}
-        Ok(healed) => tracing::warn!(
-            "sync: rebuilt stale cr-sqlite trigger machinery for {} table(s): {} \
-             (direct UPDATEs on them were failing with an arity error)",
-            healed.len(),
-            healed.join(", ")
-        ),
-        Err(e) => tracing::error!("sync: crsql trigger-arity self-heal failed: {e}"),
-    }
-}
-
 /// Convert every `SYNC_TABLES` table that exists here but isn't a CRR yet (ADR 0006 §3):
 /// one a `CreateSyncTable` migration created but didn't convert, when the migration's own
 /// rerun at launch didn't finish it either (a backstop: a run can stop or fail between the
@@ -1974,22 +1953,6 @@ fn prepare_drain_connection(
     // that already exist. This pass detects the drift and rebuilds the machinery
     // for the CURRENT shape, with no schema change and no sync-state reset.
     heal_crr_trigger_arity(conn);
-    Ok(())
-}
-
-fn ensure_prep_table(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS _yapstack_sync_prep(schema_version INTEGER NOT NULL);",
-    )
-}
-
-fn mark_prepared(conn: &Connection) -> rusqlite::Result<()> {
-    ensure_prep_table(conn)?;
-    conn.execute("DELETE FROM _yapstack_sync_prep", [])?;
-    conn.execute(
-        "INSERT INTO _yapstack_sync_prep(schema_version) VALUES (?1)",
-        [SYNC_SCHEMA_VERSION as i64],
-    )?;
     Ok(())
 }
 
@@ -2451,55 +2414,6 @@ fn restore_or_report(src: &Path, live_db: &Path, restore: fn(&Path, &Path) -> st
     }
 }
 
-/// `Ok(true)` once the live DB is itself CRR-prepared at the current schema version (the
-/// idempotency gate); `Ok(false)` when the probe POSITIVELY establishes it is not.
-/// Inspected via a read-only connection — extension-less reads on a CRR DB are safe (A1
-/// spike) and never create/mutate anything.
-///
-/// `Err(cause)` means the probe could not answer at all (metadata error, open failure,
-/// busy timeout, unreadable file). That is NOT `false`: answering `false` there would run
-/// a full cutover — swapping the file and zeroing the sync watermarks — on a DB that may
-/// already be prepared and is merely locked. Every caller must refuse to act on `Err`.
-fn live_is_crr_prepared(live_db: &Path) -> Result<bool, String> {
-    match live_db.try_exists() {
-        Ok(true) => {}
-        Ok(false) => return Ok(false),
-        Err(e) => return Err(format!("cannot stat {}: {e}", live_db.display())),
-    }
-    let conn = Connection::open_with_flags(
-        live_db,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
-    )
-    .map_err(|e| format!("cannot open {} read-only: {e}", live_db.display()))?;
-    let _ = conn.busy_timeout(AD_HOC_BUSY_TIMEOUT);
-    // A missing table is the answer "not prepared" (QueryReturnedNoRows); ANY other
-    // sqlite error (busy, not-a-database, I/O) leaves the question open.
-    let has_table = |name: &str| -> Result<bool, String> {
-        match conn.query_row(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1",
-            [name],
-            |_| Ok(()),
-        ) {
-            Ok(()) => Ok(true),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(false),
-            Err(e) => Err(format!("probing {} for `{name}`: {e}", live_db.display())),
-        }
-    };
-    if !has_table("sessions__crsql_clock")? || !has_table("_yapstack_sync_prep")? {
-        return Ok(false);
-    }
-    let ver: i64 = match conn.query_row(
-        "SELECT schema_version FROM _yapstack_sync_prep LIMIT 1",
-        [],
-        |r| r.get(0),
-    ) {
-        Ok(v) => v,
-        Err(rusqlite::Error::QueryReturnedNoRows) => 0,
-        Err(e) => return Err(format!("reading the sync-prep schema version: {e}")),
-    };
-    Ok(ver == SYNC_SCHEMA_VERSION as i64)
-}
-
 /// Per-table row counts for every synced table (read-only). Used to assert the swap
 /// preserved data exactly (step 7). Sorted for a stable comparison.
 fn synced_table_row_counts(db: &Path) -> rusqlite::Result<Vec<(String, i64)>> {
@@ -2527,84 +2441,6 @@ fn synced_table_row_counts(db: &Path) -> rusqlite::Result<Vec<(String, i64)>> {
     }
     out.sort();
     Ok(out)
-}
-
-/// The tables a cutover must carry over unchanged: EVERY table in `sqlite_master` except
-/// SQLite internals (`sqlite_%`), our own underscore-prefixed bookkeeping
-/// (`_sqlx_migrations`, `_yapstack_sync_%`), cr-sqlite's bookkeeping/shadow tables
-/// (`crsql_%`, `%__crsql_%`), and the storage behind a search index (`%_fts_%`). Triggers
-/// fill that storage, and how many rows it takes depends on the order of the writes, so
-/// only the index itself (`%_fts`, one row per indexed item) can be compared.
-const USER_TABLES: &str = "type='table' \
-    AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
-    AND name NOT LIKE '\\_%' ESCAPE '\\' \
-    AND name NOT LIKE 'crsql\\_%' ESCAPE '\\' \
-    AND name NOT LIKE '%\\_\\_crsql\\_%' ESCAPE '\\' \
-    AND name NOT LIKE '%\\_fts\\_%' ESCAPE '\\'";
-
-/// Per-user-table row counts (F5) over [`USER_TABLES`]. This is the swap's data-preservation
-/// oracle — identical before and after the cutover — and is broader than
-/// [`synced_table_row_counts`] (which counts only the CRR tables) so a dropped/renamed local
-/// table is caught too. Sorted for a stable comparison. [`row_hashes`] covers what a count
-/// can't: an edit that only reached the old file.
-fn all_user_table_row_counts(db: &Path) -> rusqlite::Result<Vec<(String, i64)>> {
-    let conn = Connection::open_with_flags(
-        db,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
-    )?;
-    let _ = conn.busy_timeout(AD_HOC_BUSY_TIMEOUT);
-    let names: Vec<String> = {
-        let mut stmt = conn.prepare(&format!(
-            "SELECT name FROM sqlite_master WHERE {USER_TABLES}"
-        ))?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-        rows.collect::<rusqlite::Result<_>>()?
-    };
-    let mut out = Vec::new();
-    for t in names {
-        let n: i64 = conn.query_row(&format!("SELECT count(*) FROM \"{t}\""), [], |r| r.get(0))?;
-        out.push((t, n));
-    }
-    out.sort();
-    Ok(out)
-}
-
-/// A hash of every row in the [`USER_TABLES`], by table and rowid. The search indexes are
-/// left out: they follow their tables through triggers.
-type RowHashes = BTreeMap<String, BTreeMap<i64, u64>>;
-
-/// Read [`RowHashes`] from the attached database `db`. Each table is read once from start to
-/// end, so even a very large library takes about a second.
-fn row_hashes(conn: &Connection, db: &str) -> rusqlite::Result<RowHashes> {
-    let names = conn
-        .prepare(&format!(
-            "SELECT name FROM {db}.sqlite_master \
-             WHERE {USER_TABLES} AND sql NOT LIKE 'CREATE VIRTUAL%'"
-        ))?
-        .query_map([], |r| r.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut tables = RowHashes::new();
-    for name in names {
-        let mut stmt = conn.prepare(&format!("SELECT rowid, * FROM {db}.\"{name}\""))?;
-        let columns = stmt.column_count();
-        let mut rows = stmt.query([])?;
-        let mut hashes = BTreeMap::new();
-        while let Some(row) = rows.next()? {
-            let mut hasher = DefaultHasher::new();
-            for i in 1..columns {
-                match row.get_ref(i)? {
-                    ValueRef::Null => 0u8.hash(&mut hasher),
-                    ValueRef::Integer(v) => (1u8, v).hash(&mut hasher),
-                    ValueRef::Real(v) => (2u8, v.to_bits()).hash(&mut hasher),
-                    ValueRef::Text(v) => (3u8, v).hash(&mut hasher),
-                    ValueRef::Blob(v) => (4u8, v).hash(&mut hasher),
-                }
-            }
-            hashes.insert(row.get(0)?, hasher.finish());
-        }
-        tables.insert(name, hashes);
-    }
-    Ok(tables)
 }
 
 /// Bring the cutover copy up to date with the live DB. `copied` is what the copy's rows hashed
@@ -2670,12 +2506,6 @@ fn catch_up_copy(
     Ok(saved)
 }
 
-/// Remove a DB file plus its `-wal`/`-shm` sidecars (best-effort).
-fn remove_db_files(db: &Path) {
-    let _ = std::fs::remove_file(db);
-    remove_sidecars(db);
-}
-
 /// How long the cutover waits for reads already running when it starts the swap. An agent's
 /// call holds nothing the cutover waits on until its first read has its lock, which can take
 /// up to the 10-second `yapstack_schema::BUSY_TIMEOUT`; from then on it has a 2-second lock
@@ -2699,15 +2529,6 @@ fn keep_readers_out(db: &Path, wait: Duration) -> rusqlite::Result<Connection> {
         r.get::<_, i64>(0)
     })?;
     Ok(only)
-}
-
-/// Remove only the `-wal`/`-shm` sidecars for `db` (best-effort).
-fn remove_sidecars(db: &Path) {
-    for ext in ["-wal", "-shm"] {
-        let mut s = db.as_os_str().to_owned();
-        s.push(ext);
-        let _ = std::fs::remove_file(PathBuf::from(s));
-    }
 }
 
 /// Discard the legacy copy-architecture database (`yapstack.sync.db`) and its stale
@@ -2887,19 +2708,7 @@ fn cutover_with_steps(
     // Step 2 (spike): VACUUM INTO reads the live DB and writes a fresh compacted copy;
     // the live DB is never opened for write. The rows are hashed from the copy itself, so
     // step 3b compares the live DB with what was really copied.
-    let copied = {
-        let live = Connection::open(live_db).map_err(|e| e.to_string())?;
-        let target = staging
-            .to_str()
-            .ok_or_else(|| "non-UTF8 staging path".to_string())?;
-        live.execute("VACUUM INTO ?1", [target]).map_err(|e| {
-            remove_db_files(&staging); // a full disk leaves part of the copy
-            format!("VACUUM INTO staging: {e}")
-        })?;
-        Connection::open(&staging)
-            .and_then(|copy| row_hashes(&copy, "main"))
-            .map_err(|e| format!("reading the copied rows: {e}"))?
-    };
+    let copied = copy_library(live_db, &staging)?;
 
     if let Err(e) = at_step(CutoverStep::AfterVacuum) {
         remove_db_files(&staging);
@@ -2912,30 +2721,7 @@ fn cutover_with_steps(
     let prep = (|| {
         let db = CrsqlDb::open(&staging).map_err(|e| e.to_string())?;
         let conn = db.conn();
-        schema::crr_migrate(conn).map_err(|e| format!("crr_migrate: {e}"))?;
-        // (Bug fix) crr_migrate CRRifies whatever column shape the live copy currently
-        // has — on a device whose ledger skipped the column migrations (v13, v14, v31)
-        // that is the base-migration shape (13-col segments, 6-col chat_messages). Apply the
-        // codified out-of-band ALTERs through the crsql alter dance NOW, while the table
-        // is CRR but before it becomes live, so those columns are CRR-tracked instead of
-        // being added later by a bare (and swallowed) frontend ALTER that desyncs the
-        // clock and quarantines every incoming change for them forever. Idempotent: a
-        // long-lived DB that already carries the columns is skipped (schema.rs:329,332).
-        schema::apply_out_of_band_alters(conn)
-            .map_err(|e| format!("apply_out_of_band_alters: {e}"))?;
-        // Trigger-arity self-heal (see the drain seam for the full rationale). The
-        // staging copy was just CRRified at its current shape so nothing should be
-        // stale here; run it anyway so the cutover can never HAND OFF a broken table.
-        heal_crr_trigger_arity(conn);
-        cascade::cascade_gc(conn).map_err(|e| format!("cascade_gc: {e}"))?;
-        uniqueness::enforce_uniqueness(conn).map_err(|e| format!("enforce_uniqueness: {e}"))?;
-        mark_prepared(conn).map_err(|e| e.to_string())?;
-        // Uniform state reset: full re-capture/re-push (0) + full re-pull (0). cr-sqlite
-        // merge is idempotent/convergent so re-applying pulled changes is safe.
-        state::ensure_meta_table(conn).map_err(|e| e.to_string())?;
-        state::set_push_watermark(conn, 0).map_err(|e| e.to_string())?;
-        state::set_pull_watermark(conn, 0).map_err(|e| e.to_string())?;
-        yapstack_sync::relay_history::reset(conn).map_err(|e| e.to_string())?;
+        convert_library(conn)?;
         // Step 3b: the app has been writing to the live DB all along. Carry those writes over
         // while it goes on, then the last few with the write turn held. Every writer of the
         // file takes that turn, so from here until it is released, when this function is done
@@ -4495,10 +4281,29 @@ enum RefreshFailure {
 /// so no caller takes the expired token for the end of the sign-in. Only once: a relay that
 /// keeps sending expired tokens is not asked again and again.
 async fn refresh_access_token() -> Result<String, RefreshFailure> {
-    // One at a time: a spent refresh token that comes back can make the relay end the session.
-    // Everyone who needs a fresh token waits behind the one request.
-    static RENEWING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one_at_a_time = RENEWING.lock().await;
+    renew().await
+}
+
+/// One renewal at a time: a spent refresh token that comes back can make the relay end the
+/// session. Everyone who needs a fresh token waits behind the one request.
+static RENEWING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// An access token to use instead of `old`, and whether it was renewed for this. The status poll
+/// and the drain hold the same token when it runs out, so the second one gets what the first one
+/// saved. A saved token can have run out as well, so the caller asks again until it was renewed:
+/// only a refusal of a renewed token is final.
+async fn token_instead_of(old: &str) -> Result<(String, bool), RefreshFailure> {
+    let _one_at_a_time = RENEWING.lock().await;
+    let saved = load_session().map_err(RefreshFailure::Transient)?;
+    match saved {
+        Some(s) if !s.bearer.is_empty() && s.bearer != old => Ok((s.bearer, false)),
+        _ => renew().await.map(|access| (access, true)),
+    }
+}
+
+/// [`refresh_access_token`] for a caller that holds [`RENEWING`].
+async fn renew() -> Result<String, RefreshFailure> {
     let (access, ran_out) = renew_once().await?;
     if !ran_out {
         return Ok(access);
@@ -5024,8 +4829,8 @@ fn spawn_drain(
                 last_min_client_version.as_deref(),
             ));
             if stale {
-                match rt.block_on(refresh_access_token()) {
-                    Ok(new_access) => transport.set_bearer(&new_access),
+                match rt.block_on(token_instead_of(&transport.bearer())) {
+                    Ok((new_access, _)) => transport.set_bearer(&new_access),
                     // R3 (HIGH — crash-window lockout): a stale access token we cannot refresh
                     // at BOOT because the relay REJECTED the refresh token is terminal. This is
                     // the exact crash-window case — the persisted refresh token was already
@@ -5209,10 +5014,11 @@ fn spawn_drain(
                 // Bug A (T023), now covering BOTH directions (F1): a 401 in push OR pull →
                 // refresh the access token once and retry the whole cycle.
                 if report.has_unauthorized() {
-                    match rt.block_on(refresh_access_token()) {
-                        Ok(new_access) => {
-                            transport.set_bearer(&new_access);
-                            report = match rt.block_on(outbox::drain_once_with_progress(
+                    let retried = rt.block_on(async {
+                        loop {
+                            let (token, renewed) = token_instead_of(&transport.bearer()).await?;
+                            transport.set_bearer(&token);
+                            let again = outbox::drain_once_with_progress(
                                 conn,
                                 &cipher,
                                 &transport,
@@ -5220,7 +5026,17 @@ fn spawn_drain(
                                 sv,
                                 ev,
                                 &mut on_progress,
-                            )) {
+                            )
+                            .await;
+                            let refused = again.as_ref().is_ok_and(|r| r.has_unauthorized());
+                            if renewed || !refused {
+                                return Ok(again);
+                            }
+                        }
+                    });
+                    match retried {
+                        Ok(again) => {
+                            report = match again {
                                 Ok(r) => r,
                                 Err(e) => {
                                     tracing::warn!("sync drain cycle failed after refresh: {e}");
@@ -6337,38 +6153,30 @@ async fn http_get_devices(session: &Session) -> Result<DevicesResponse, String> 
 /// The relay won't renew the sign-in. The status shows it as the `auth_expired` phase.
 const SIGN_IN_EXPIRED: &str = "Your sign-in expired. Sign in again.";
 
-/// [`http_get_devices`], first renewing an expired sign-in if sync is off. Once sync is on its
-/// drain does that, but a device can wait for approval much longer than an access token lasts.
-async fn devices_for_status(session: &Session) -> Result<DevicesResponse, String> {
-    if session.sync_enabled {
-        http_get_devices(session).await
-    } else {
-        devices_renewing(session).await
-    }
-}
-
-/// [`http_get_devices`], renewing the sign-in if it expired.
+/// [`http_get_devices`], renewing the sign-in if it expired. That happens every 15 minutes, so
+/// only a refused renewal, or a refusal after it, is worth showing.
 async fn devices_renewing(session: &Session) -> Result<DevicesResponse, String> {
-    match http_get_devices(session).await {
-        Err(e) if e.starts_with("relay error 401") => {
-            let bearer = refresh_access_token().await.map_err(|e| match e {
-                RefreshFailure::Rejected(_) => SIGN_IN_EXPIRED.to_string(),
-                RefreshFailure::Network(e) | RefreshFailure::Transient(e) => e,
-            })?;
-            // Someone may have signed in elsewhere while this waited. That token is only for
-            // the relay it came from.
-            let stayed =
-                |s: Session| same_account(&s, session) && s.server_url == session.server_url;
-            if !load_session()?.is_some_and(stayed) {
-                return Err("the sign-in changed meanwhile".to_string());
-            }
-            http_get_devices(&Session {
-                bearer,
-                ..session.clone()
-            })
-            .await
+    let mut session = session.clone();
+    let mut renewed = false;
+    loop {
+        let devices = http_get_devices(&session).await;
+        let refused = matches!(&devices, Err(e) if e.starts_with("relay error 401"));
+        if renewed || !refused {
+            return devices;
         }
-        devices => devices,
+        (session.bearer, renewed) =
+            token_instead_of(&session.bearer)
+                .await
+                .map_err(|e| match e {
+                    RefreshFailure::Rejected(_) => SIGN_IN_EXPIRED.to_string(),
+                    RefreshFailure::Network(e) | RefreshFailure::Transient(e) => e,
+                })?;
+        // Someone may have signed in elsewhere while this waited. That token is only for the
+        // relay it came from.
+        let stayed = |s: Session| same_account(&s, &session) && s.server_url == session.server_url;
+        if !load_session()?.is_some_and(stayed) {
+            return Err("the sign-in changed meanwhile".to_string());
+        }
     }
 }
 
@@ -6487,7 +6295,7 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
     let mut declined = was_declined(session).unwrap_or(false);
     let mut fingerprints: std::collections::HashMap<Uuid, String> =
         std::collections::HashMap::new();
-    match devices_for_status(session).await {
+    match devices_renewing(session).await {
         Ok(devs) => {
             let offers_decline = devs.devices.iter().any(|d| d.status == "pending")
                 && relay_offers_decline(&session.server_url).await;
@@ -7012,7 +6820,7 @@ pub async fn sync_status() -> Result<SyncStatusDto, String> {
 /// Sync page reads the same device index and shows the waiting state instead of the
 /// control; this is the decision at the command boundary.
 async fn require_approved(session: &Session) -> Result<(), String> {
-    let devices = devices_for_status(session).await?;
+    let devices = devices_renewing(session).await?;
     let me = devices
         .devices
         .iter()
@@ -11333,6 +11141,8 @@ mod tests {
             listed: u32,
             /// Takes renewals and never answers them.
             silent: bool,
+            /// Refuses the renewed tokens too.
+            refuses: bool,
         }
 
         fn serve(me: Uuid) -> (String, Arc<Mutex<Relay>>) {
@@ -11371,8 +11181,9 @@ mod tests {
                         if let Some(f) = &relay.while_listing {
                             f();
                         }
-                        let valid =
-                            head.contains("bearer access-") && !head.contains("bearer access-0\r");
+                        let valid = head.contains("bearer access-")
+                            && !head.contains("bearer access-0\r")
+                            && !relay.refuses;
                         valid.then(|| {
                             serde_json::json!({ "devices": [{
                                 "client_id": me,
@@ -11394,32 +11205,33 @@ mod tests {
             (url, relay)
         }
 
+        fn sign_in(url: String) -> Session {
+            let session = Session {
+                server_url: url,
+                email: "waiting@example.com".into(),
+                vault_key_b64: B64.encode([1u8; 32]),
+                epoch: 0,
+                tenant_id: Uuid::nil(),
+                bearer: "access-0".into(),
+                refresh_token: Some("refresh-0".into()),
+                device_fingerprint: None,
+                sync_enabled: false,
+                client_id: Uuid::from_u128(7),
+                device_sk_b64: B64.encode([7u8; 32]),
+                salt_enc_b64: None,
+                roster_counter: 0,
+                roster_fingerprint: None,
+            };
+            store_session(&session).unwrap();
+            session
+        }
+
         /// One test, because the signed-in session is shared by the whole process.
         #[tokio::test]
         async fn the_sign_in_is_renewed_so_approval_is_noticed_and_sync_can_start() {
             let _slot = SESSION_SLOT.lock().await;
             use_test_store();
             let me = Uuid::from_u128(7);
-            let sign_in = |url: String| {
-                let session = Session {
-                    server_url: url,
-                    email: "waiting@example.com".into(),
-                    vault_key_b64: B64.encode([1u8; 32]),
-                    epoch: 0,
-                    tenant_id: Uuid::nil(),
-                    bearer: "access-0".into(),
-                    refresh_token: Some("refresh-0".into()),
-                    device_fingerprint: None,
-                    sync_enabled: false,
-                    client_id: me,
-                    device_sk_b64: B64.encode([7u8; 32]),
-                    salt_enc_b64: None,
-                    roster_counter: 0,
-                    roster_fingerprint: None,
-                };
-                store_session(&session).unwrap();
-                session
-            };
 
             let (url, relay) = serve(me);
             let expired = sign_in(url);
@@ -11461,8 +11273,8 @@ mod tests {
             assert!(build_status_dto(&expired).await.last_error.is_some());
             assert!(load_session().unwrap().is_none());
 
-            // Signing in on another server meanwhile: neither the renewal that was on its way
-            // nor the one that uses the new sign-in mixes the two up.
+            // Signing in on another server meanwhile doesn't mix the two up, whether that comes
+            // before the renewal, which then isn't needed, or during it.
             let (new_url, new_relay) = serve(me);
             let newer = Session {
                 server_url: new_url,
@@ -11479,7 +11291,7 @@ mod tests {
             let expired = sign_in(url);
             relay.lock().unwrap().while_listing = sign_in_there();
             assert!(build_status_dto(&expired).await.last_error.is_some());
-            assert_eq!(new_relay.lock().unwrap().renewals, 1);
+            assert_eq!(new_relay.lock().unwrap().renewals, 0);
             assert_eq!(
                 relay.lock().unwrap().listed,
                 1,
@@ -11510,6 +11322,55 @@ mod tests {
             assert!(load_session().unwrap().unwrap().refresh_token.is_some());
             clear_session().unwrap();
         }
+
+        /// With sync on, a token running out is no news, and everything else still is.
+        #[tokio::test]
+        async fn with_sync_on_only_a_real_failure_shows() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            DRAIN_HEALTH.reset();
+            let me = Uuid::from_u128(7);
+            let syncing = |url: String| {
+                let session = Session {
+                    sync_enabled: true,
+                    ..sign_in(url)
+                };
+                store_session(&session).unwrap();
+                session
+            };
+
+            let (url, relay) = serve(me);
+            relay.lock().unwrap().approved = true;
+            let status = build_status_dto(&syncing(url)).await;
+            assert_eq!(
+                (status.phase.as_str(), status.last_error),
+                ("connected", None)
+            );
+            assert_eq!(status.roster.len(), 1);
+            assert_eq!(relay.lock().unwrap().renewals, 1);
+
+            // The renewal is refused.
+            let (url, relay) = serve(me);
+            relay.lock().unwrap().ended = true;
+            let status = build_status_dto(&syncing(url)).await;
+            assert_eq!(status.phase, "auth_expired");
+
+            // The renewed token is refused as well. It doesn't keep trying.
+            let (url, relay) = serve(me);
+            relay.lock().unwrap().refuses = true;
+            let status = build_status_dto(&syncing(url)).await;
+            assert!(status.last_error.unwrap().starts_with("relay error 401"));
+            assert_eq!(relay.lock().unwrap().renewals, 1);
+
+            // The relay is down.
+            let gone = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", gone.local_addr().unwrap());
+            drop(gone);
+            let status = build_status_dto(&syncing(url)).await;
+            assert_eq!(status.phase, "connected");
+            assert!(status.last_error.is_some());
+            clear_session().unwrap();
+        }
     }
 
     mod removed_device {
@@ -11526,12 +11387,19 @@ mod tests {
             changes: Vec<serde_json::Value>,
             asked: Vec<String>,
             open_streams: usize,
+            /// The access token it takes. A stream opened with another one ends.
+            token: &'static str,
         }
 
         type Shared = Arc<Mutex<Relay>>;
 
         impl Relay {
-            fn reply(&mut self, path: &str, body: &str) -> (&'static str, serde_json::Value) {
+            fn reply(
+                &mut self,
+                path: &str,
+                since: usize,
+                body: &str,
+            ) -> (&'static str, serde_json::Value) {
                 use serde_json::json;
                 let refused = match path {
                     "/sync/pull" | "/sync/completeness" | "/sync/stream" => self.refuses_reads,
@@ -11547,7 +11415,7 @@ mod tests {
                 let max = self.changes.len();
                 let body = match path {
                     "/auth/refresh" => json!({
-                        "access_token": "access",
+                        "access_token": self.token,
                         "refresh_token": "refresh",
                         "tenant_id": Uuid::nil(),
                     }),
@@ -11572,7 +11440,7 @@ mod tests {
                         json!({ "acks": acks, "max_changeset_seq": self.changes.len() })
                     }
                     "/sync/pull" => json!({
-                        "changes": self.changes,
+                        "changes": self.changes[since.min(max)..],
                         "next_seq": max,
                         "has_more": false,
                     }),
@@ -11598,22 +11466,41 @@ mod tests {
                     let mut sock = BufReader::new(sock.unwrap());
                     let (head, body) = read_request(&mut sock);
                     let path = head.split([' ', '?']).nth(1).unwrap().to_string();
+                    let since = head.split("since=").nth(1).map_or(0, |rest| {
+                        let digits = rest.split(|c: char| !c.is_ascii_digit()).next();
+                        digits.unwrap().parse().unwrap()
+                    });
                     let mut relay = shared.lock().unwrap();
                     relay.asked.push(path.clone());
+                    let token = relay.token;
+                    let expired = path != "/auth/refresh"
+                        && !head.contains(&format!("authorization: bearer {token}\r\n"));
+                    if expired {
+                        drop(relay);
+                        write_reply(sock.get_mut(), "401 Unauthorized", "{}");
+                        continue;
+                    }
                     if path == "/sync/stream" && !relay.refuses_reads && !relay.signed_out {
-                        // Stays open until the app hangs up.
+                        // Stays open until the app hangs up or the token changes.
                         relay.open_streams += 1;
                         let shared = shared.clone();
                         std::thread::spawn(move || {
                             let _ = sock.get_mut().write_all(
                                 b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n",
                             );
-                            let _ = sock.read(&mut [0; 1]);
+                            let wait = Some(Duration::from_millis(50));
+                            sock.get_mut().set_read_timeout(wait).unwrap();
+                            while shared.lock().unwrap().token == token
+                                && sock.read(&mut [0; 1]).is_err_and(|e| {
+                                    use std::io::ErrorKind::{TimedOut, WouldBlock};
+                                    matches!(e.kind(), TimedOut | WouldBlock)
+                                })
+                            {}
                             shared.lock().unwrap().open_streams -= 1;
                         });
                         continue;
                     }
-                    let (status, body) = relay.reply(&path, &body);
+                    let (status, body) = relay.reply(&path, since, &body);
                     drop(relay);
                     write_reply(sock.get_mut(), status, &body.to_string());
                 }
@@ -11729,6 +11616,157 @@ mod tests {
                 changes: Vec::new(),
                 asked: Vec::new(),
                 open_streams: 0,
+                token: "access",
+            }
+        }
+
+        /// The relay ends a stream with the access token that opened it (SYNC_SPEC §9.1).
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_stream_that_ends_with_its_token_comes_back_quietly() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            let (url, relay) = serve(relay());
+            let mut this = start(url);
+            cycle_until(&relay, "listening", |r| r.open_streams == 1).await;
+
+            {
+                let mut relay = relay.lock().unwrap();
+                relay.token = "renewed";
+                relay.asked.clear();
+            }
+            // Nothing hurries the drain here: it finds out at its own pace.
+            let started = Instant::now();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            while relay.lock().unwrap().open_streams == 0 {
+                assert!(started.elapsed() < Duration::from_secs(20), "never back");
+                let session = load_session().unwrap().unwrap();
+                let status = build_status_dto(&session).await;
+                assert_eq!(
+                    (status.phase.as_str(), status.last_error),
+                    ("connected", None)
+                );
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            // Long enough to see a loop.
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let asked = relay.lock().unwrap().asked.clone();
+            let times = |path: &str| asked.iter().filter(|p| *p == path).count();
+            assert_eq!(times("/auth/refresh"), 1);
+            assert!(times("/sync/stream") <= 4, "{asked:?}");
+            assert!(
+                times("/sync/pull") >= 2,
+                "it pulls after renewing: {asked:?}"
+            );
+            assert_eq!(relay.lock().unwrap().open_streams, 1);
+
+            this.drain.stop();
+            clear_session().unwrap();
+        }
+
+        fn renewals(relay: &Shared) -> usize {
+            let relay = relay.lock().unwrap();
+            relay.asked.iter().filter(|p| *p == "/auth/refresh").count()
+        }
+
+        /// The status poll and the drain hold the same token when it runs out. Whoever comes
+        /// second uses what the first one got.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn one_expiry_is_one_renewal() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            let (url, relay) = serve(relay());
+            let mut this = start(url);
+            cycle_until(&relay, "listening", |r| r.open_streams == 1).await;
+
+            for (round, token) in ["second", "third", "fourth", "fifth"]
+                .into_iter()
+                .enumerate()
+            {
+                let session = load_session().unwrap().unwrap();
+                {
+                    let mut relay = relay.lock().unwrap();
+                    relay.token = token;
+                    relay.asked.clear();
+                }
+                // The poll first, then both at once.
+                if round % 2 == 1 {
+                    drain_wake().notify_one();
+                }
+                let status = build_status_dto(&session).await;
+                assert_eq!(status.last_error, None);
+                cycle_until(&relay, "pulled again", |r| {
+                    r.open_streams == 1 && r.asked.iter().filter(|p| *p == "/sync/pull").count() > 3
+                })
+                .await;
+                assert_eq!(renewals(&relay), 1, "round {round}");
+            }
+            this.drain.stop();
+            clear_session().unwrap();
+        }
+
+        /// After a long sleep the saved token can have run out as well as the one in use.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_saved_token_that_ran_out_too_is_renewed_and_nobody_is_signed_out() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            let (url, relay) = serve(relay());
+            let mut this = start(url);
+            cycle_until(&relay, "listening", |r| r.open_streams == 1).await;
+            let both_ran_out = |token| {
+                update_session(|s| s.bearer = "ran-out-too".into()).unwrap();
+                let mut relay = relay.lock().unwrap();
+                relay.token = token;
+                relay.asked.clear();
+            };
+
+            both_ran_out("second");
+            cycle_until(&relay, "pulled again", |r| {
+                r.open_streams == 1 && r.asked.iter().any(|p| p == "/auth/refresh")
+            })
+            .await;
+            assert_eq!(renewals(&relay), 1);
+
+            // The poll alone.
+            this.drain.stop();
+            both_ran_out("third");
+            let status = build_status_dto(&this.session).await;
+            assert_eq!(
+                (status.phase.as_str(), status.last_error),
+                ("connected", None)
+            );
+            assert_eq!(renewals(&relay), 1);
+            let kept = load_session().unwrap().unwrap();
+            assert_eq!(
+                (kept.bearer.as_str(), kept.refresh_token.is_some()),
+                ("third", true)
+            );
+            clear_session().unwrap();
+        }
+
+        /// A refused renewal, and a renewed token that is refused, still end the sign-in.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_sign_in_that_really_ended_still_says_so() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            // `serve` compares in lower case, so it takes no token at all when asked for "Any".
+            for (signed_out, token) in [(true, "access"), (false, "Any")] {
+                let (url, relay) = serve(relay());
+                let mut this = start(url);
+                cycle_until(&relay, "listening", |r| r.open_streams == 1).await;
+                {
+                    let mut relay = relay.lock().unwrap();
+                    (relay.signed_out, relay.token) = (signed_out, token);
+                    relay.asked.clear();
+                }
+                cycle_until(&relay, "ended", |_| {
+                    load_session().unwrap().unwrap().refresh_token.is_none()
+                })
+                .await;
+                assert_eq!(renewals(&relay), 1);
+                let status = build_status_dto(&load_session().unwrap().unwrap()).await;
+                assert_eq!(status.phase, "auth_expired");
+                this.drain.stop();
+                clear_session().unwrap();
             }
         }
 

@@ -5,11 +5,18 @@ edition = "2021"
 license.workspace = true
 repository.workspace = true
 
+[features]
+# For an app that opens libraries set up for sync: a change to a synced table goes
+# through cr-sqlite, so its own bookkeeping follows. Off, the crate has no cr-sqlite.
+sync = ["dep:yapstack-sync"]
+
 [dependencies]
+yapstack-sync = { path = "../yapstack-sync", optional = true }
 # Same 0.32 + `bundled` as the desktop crate and yapstack-sync, so the
 # `rusqlite::Connection` type unifies across them.
 rusqlite = { version = "0.32", features = ["bundled"] }
 thiserror = { workspace = true }
+tracing = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

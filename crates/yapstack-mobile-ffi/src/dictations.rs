@@ -4,7 +4,6 @@ use rusqlite::params;
 use yapstack_schema::DeviceType;
 
 use crate::library::{LibraryDatabase, LibraryError};
-use crate::write::poisoned;
 
 /// One dictation as it was inserted.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -34,38 +33,39 @@ impl LibraryDatabase {
     /// its time, length and device, so a held dictation rewritten later is
     /// still one row.
     pub fn insert_dictation(&self, entry: DictationEntry) -> Result<bool, LibraryError> {
-        let conn = self.writer.lock().map_err(poisoned)?;
-        let existed: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM dictation_history WHERE id = ?1)",
-            [&entry.id],
-            |r| r.get(0),
-        )?;
-        conn.execute(
-            "INSERT INTO dictation_history (id, slot_id, slot_name, input_text, output_text, \
+        self.writer.write(|tx| {
+            let existed: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM dictation_history WHERE id = ?1)",
+                [&entry.id],
+                |r| r.get(0),
+            )?;
+            tx.execute(
+                "INSERT INTO dictation_history (id, slot_id, slot_name, input_text, output_text, \
              ai_enabled, ai_prompt, output_action, created_at, wav_duration_seconds, \
              recording_device_type) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'paste', datetime(?8, 'unixepoch'), ?9, ?10) \
              ON CONFLICT(id) DO UPDATE SET output_text = excluded.output_text, \
              ai_enabled = excluded.ai_enabled, ai_prompt = excluded.ai_prompt",
-            params![
-                entry.id,
-                entry.slot_id,
-                entry.slot_name,
-                entry.input_text,
-                entry.output_text,
-                entry.ai_enabled,
-                entry.ai_prompt,
-                entry.created_at,
-                entry.duration_seconds,
-                DeviceType::Iphone.as_str(),
-            ],
-        )?;
-        Ok(!existed)
+                params![
+                    entry.id,
+                    entry.slot_id,
+                    entry.slot_name,
+                    entry.input_text,
+                    entry.output_text,
+                    entry.ai_enabled,
+                    entry.ai_prompt,
+                    entry.created_at,
+                    entry.duration_seconds,
+                    DeviceType::Iphone.as_str(),
+                ],
+            )?;
+            Ok(!existed)
+        })
     }
 
     /// The latest dictations, newest first.
     pub fn dictations(&self) -> Result<Vec<DictationEntry>, LibraryError> {
-        let conn = self.writer.lock().map_err(poisoned)?;
+        let conn = self.writer.lock()?;
         let mut stmt = conn.prepare(
             "SELECT id, slot_id, slot_name, input_text, output_text, ai_enabled, ai_prompt, \
              CAST(strftime('%s', created_at) AS INTEGER), wav_duration_seconds FROM dictation_history \
@@ -89,8 +89,8 @@ impl LibraryDatabase {
 
     /// Deletes a dictation. False when there was no such dictation.
     pub fn delete_dictation(&self, id: String) -> Result<bool, LibraryError> {
-        let conn = self.writer.lock().map_err(poisoned)?;
-        Ok(conn.execute("DELETE FROM dictation_history WHERE id = ?1", [id])? > 0)
+        self.writer
+            .write(|tx| Ok(tx.execute("DELETE FROM dictation_history WHERE id = ?1", [id])? > 0))
     }
 }
 

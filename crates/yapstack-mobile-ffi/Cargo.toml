@@ -27,6 +27,13 @@ full = [
   "dep:thiserror",
   "dep:uuid",
 ]
+# The library as a synced database (docs/SYNC_SPEC.md §4). The app doesn't build it yet.
+sync = [
+  "full",
+  "yapstack-schema/sync",
+  "dep:yapstack-common",
+  "dep:yapstack-sync",
+]
 bindgen = ["uniffi/cli", "uniffi/cargo-metadata"]
 
 [dependencies]
@@ -39,6 +46,8 @@ rusqlite = { version = "0.32", features = ["bundled"], optional = true }
 chrono = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
 uuid = { workspace = true, optional = true }
+yapstack-common = { path = "../yapstack-common", optional = true }
+yapstack-sync = { path = "../yapstack-sync", optional = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
