@@ -198,9 +198,13 @@ fn list_key(s: &Session) -> Option<String> {
 
 /// CRYPTO_SPEC §16.2, for one anchor. Without a `list_key` there is nothing to compare.
 fn check_key(a: &AccountAnchor, s: &Session) -> Result<(), ListRefused> {
-    match &a.list_key {
-        Some(key) if Some(key) != list_key(s).as_ref() => Err(ListRefused::OtherKey),
-        Some(_) if a.epoch != s.epoch => Err(ListRefused::OtherEpoch),
+    check_saved_key(a.list_key.as_deref(), a.epoch, s)
+}
+
+fn check_saved_key(saved: Option<&str>, epoch: u32, s: &Session) -> Result<(), ListRefused> {
+    match saved {
+        Some(key) if Some(key) != list_key(s).as_deref() => Err(ListRefused::OtherKey),
+        Some(_) if epoch != s.epoch => Err(ListRefused::OtherEpoch),
         _ => Ok(()),
     }
 }
@@ -665,8 +669,9 @@ pub(super) fn accept_refused_list(bring_back_removed: bool) -> Result<(), String
 /// exactly that list.
 ///
 /// The caller has checked that the list is signed for `session.tenant_id`, so an anchor of an
-/// account that was on this address before the relay was set up again does not count. The
-/// first list of an account names no tenant (`first_list`), so then every anchor counts.
+/// account that was on this address before the relay was set up again does not count for the
+/// list. Its key does, until the person forgets that account. The first list of an account
+/// names no tenant (`first_list`), so then every anchor counts.
 pub(super) fn store_signed_in(
     session: &Session,
     roster: &SignedRoster,
@@ -688,9 +693,14 @@ pub(super) fn store_signed_in(
     // What the list this device saved last for this account held, before this one replaces it:
     // a device added while it was signed out is noticed too (CRYPTO_SPEC §15.9).
     let (before, _) = saved_members(&session.server_url, &session.email, Some(session.tenant_id))?;
+    // Remembered before anything is stored: whether this device ever knew the account.
+    let knew_account = knows_account(session)?;
     if accepted {
         store_session_and_cache_locked(session)?;
         replace_account_anchor(session, roster)?;
+        if !knew_account {
+            super::recovery_code::note_joined(session);
+        }
         note_added(session, before.as_deref(), &members_of(roster))?;
         drop_staged_for_sign_in();
         super::pairing_check::save_enrolled_set();
@@ -709,35 +719,46 @@ pub(super) fn store_signed_in(
     let brings_back_removed = members_of(roster)
         .iter()
         .any(|d| removed.iter().any(|r| r.fingerprint == d.fingerprint));
+    let settled: Vec<Uuid> = anchors
+        .iter()
+        .filter(|a| a.forgotten || a.list_key.is_some())
+        .map(|a| a.tenant_id)
+        .collect();
     // A first list names no tenant, so every anchor counts for it, forgotten or not. A
     // forgotten anchor counts for another list of the same account (`forgotten_matches`).
-    let counting: Vec<AccountAnchor> = anchors
-        .into_iter()
-        .filter(|a| {
+    let (counting, others): (Vec<AccountAnchor>, Vec<AccountAnchor>) =
+        anchors.into_iter().partition(|a| {
             first_list
                 || if a.forgotten {
                     forgotten_matches(a, session)
                 } else {
                     a.tenant_id == session.tenant_id
                 }
-        })
-        .collect();
-    // Remembered before anything is stored: whether this device ever knew the account.
-    let knew_account = knows_account(session)?;
+        });
+    // The relay chooses the tenant it names, so the key is compared with the other anchors too,
+    // unless the person has forgotten them (CRYPTO_SPEC §16.2).
+    let others: Vec<AccountAnchor> = others.into_iter().filter(|a| !a.forgotten).collect();
     let mut saved = SavedList::none();
     for a in &counting {
         saved.include(a.roster_counter, a.roster_fingerprint.as_deref());
     }
-    if let Some(s) = load_session_from_store()?.filter(|s| {
-        (first_list || s.tenant_id == session.tenant_id)
-            && is_account(s, &session.server_url, &session.email)
-    }) {
+    let live =
+        load_session_from_store()?.filter(|s| is_account(s, &session.server_url, &session.email));
+    if let Some(s) = live
+        .as_ref()
+        .filter(|s| first_list || s.tenant_id == session.tenant_id)
+    {
         saved.include(s.roster_counter, s.roster_fingerprint.as_deref());
     }
-    let keys: Vec<ListRefused> = counting
+    let mut keys: Vec<ListRefused> = counting
         .iter()
+        .chain(&others)
         .filter_map(|a| check_key(a, session).err())
         .collect();
+    // An anchor that couldn't be completed at start has no key. The session it belongs to does.
+    if let Some(s) = live.filter(|s| !settled.contains(&s.tenant_id)) {
+        keys.extend(check_saved_key(list_key(&s).as_deref(), s.epoch, session).err());
+    }
     if keys.contains(&ListRefused::OtherEpoch) {
         return Err(ListRefused::OtherEpoch.sentence().to_string());
     }
@@ -750,7 +771,13 @@ pub(super) fn store_signed_in(
         Ok(()) => None,
     };
     if let Some(refused) = refused {
-        let (members, _) = furthest_members(counting.into_iter());
+        // The list this device saved, for the person to compare with.
+        let known = if counting.is_empty() {
+            others
+        } else {
+            counting
+        };
+        let (members, _) = furthest_members(known.into_iter());
         *refused_list = Some(RefusedList {
             account,
             fingerprint,

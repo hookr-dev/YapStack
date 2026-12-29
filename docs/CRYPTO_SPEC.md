@@ -839,7 +839,9 @@ it on bootstrap; it cannot forge it (no vault key).
 >   only the first rule protects a removed device.
 >
 > A server that was really set up again and has moved past its first roster starts again
-> from trust on first use. One still on its first roster gets the prompt.
+> from trust on first use once the user has forgotten the account. One still on its first
+> roster gets the prompt. So does one whose earlier account wasn't forgotten, because its key
+> is another one (§16.2).
 
 > **A13 — how a changed vault key is checked (amendment, owner-ratified 2026-12-28; built
 > without the keyring, §16.2).** The text above compares epochs, and speaks of the `epoch` embedded in a
@@ -2431,6 +2433,11 @@ wherever there is an anchor.
 or a stopped pairing. The record with `hold` comes with rotation. A list under the anchor's key that
 names another epoch is refused without a prompt, because no backup explains it.
 
+The key is compared with **every** anchor of the address and email that isn't forgotten, whatever
+tenant it names: the relay chooses the tenant, and with a recovery code the salt too. A forgotten
+anchor is compared where §7.4 says it still counts. If the anchor of a signed-in install has no
+`list_key` yet, the key of its session is compared instead.
+
 A signed-in device changes its key only through §16.5, and refuses a list that verifies under its
 key but names another epoch.
 
@@ -2732,6 +2739,11 @@ So: write the keychain entry with the old `epoch` and an optional `next_epoch`, 
 then write the entry with the new `epoch` alone. Loading tries both and records the one that opened
 the file. A device fetches the keyring at every start of the sync lanes, which also restores what an
 older app dropped.
+
+**A key change during a fetch.** `save_list` compares a fetched list with the session as it is when
+the list is saved. No key changes today. With rotation, a list fetched before the device adopted a
+new key would be refused as one with the wrong epoch, "Ask whoever runs the Relay". It has to be
+fetched again instead (step 6 of §16.12).
 
 **Unsent changes** are sealed when they are captured (`outbox.rs`). When the lanes start and after
 every key change, **before** anything new is captured, the device tests each unacknowledged entry's

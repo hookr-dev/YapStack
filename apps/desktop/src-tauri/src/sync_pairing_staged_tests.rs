@@ -442,9 +442,18 @@ async fn the_anchor_rules_for_a_paired_account() {
             Err(R::OtherAccount),
         ),
         (
+            "another account with another key and an older list",
+            Some(AccountAnchor {
+                list_key: key(&[8; 32]),
+                ..anchor(OTHER_TENANT, 4, Some("x"))
+            }),
+            Err(R::OtherAccount),
+        ),
+        (
             "another account, forgotten",
             Some(AccountAnchor {
                 forgotten: true,
+                list_key: key(&[8; 32]),
                 ..anchor(OTHER_TENANT, 9, None)
             }),
             Ok(()),

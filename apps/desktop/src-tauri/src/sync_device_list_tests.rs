@@ -1173,7 +1173,9 @@ async fn an_anchor_from_an_earlier_version_gets_its_key() {
 
 /// Where an ordinary account meets the key check. A relay restored from a backup has the same
 /// key: the prompt is the one it always was, without the separate confirmation. A relay set up
-/// again has another account, and another email has its own anchor: neither is asked about.
+/// again has another account with another key, which the relay could also pretend: it is asked
+/// about once, or not at all after "Forget this account". Another email has its own anchor and
+/// is never asked about.
 #[tokio::test]
 async fn the_key_check_leaves_ordinary_accounts_alone() {
     let _slot = tests::SESSION_SLOT.lock().await;
@@ -1205,11 +1207,116 @@ async fn the_key_check_leaves_ordinary_accounts_alone() {
     sign_in_as(&url, second).await.unwrap();
     assert_eq!(saved_key(&url), (key_of(&KEY), 0), "the first one's");
 
-    // The relay was set up again: the same address and email, another account.
     clear_session().unwrap();
+    saved_list::clear_account_anchor(&url, second).unwrap();
+    let code = data_encoding::BASE32_NOPAD.encode(&RECOVERY);
+    sync_recover(url.clone(), second.into(), code)
+        .await
+        .unwrap();
+
+    // The relay was set up again: the same address and email, another account. The salt check
+    // stops a password first; a recovery code gets as far as the list.
+    clear_session().unwrap();
+    let refused = recover(&url).await.err().expect("asked");
+    assert_eq!(refused, saved_list::ListRefused::OtherKey.sentence());
+    let shown = sync_refused_device_list().unwrap();
+    assert!(shown.other_key && !shown.brings_back_removed);
+    assert!(shown.saved_members_known);
+    assert_eq!(shown.missing, ["Device 2"]);
+    sync_accept_device_list(true).unwrap();
     recover(&url).await.unwrap();
     assert_eq!(saved_key(&url), (key_of(&OTHER_KEY), 0));
+    let s = load_session_from_store().unwrap().unwrap();
+    assert!(
+        recovery_code::has_just_joined(&s),
+        "the new account's code is no news"
+    );
+    for way in ["sign in", "recover"] {
+        clear_session().unwrap();
+        sign_in_or_recover(&url, way).await.expect("asked once");
+    }
+
+    // Set up again once more, and the person forgets the account first.
     clear_session().unwrap();
+    sync_forget_account(url.clone(), EMAIL.into()).unwrap();
+    {
+        let mut relay = relay.lock().unwrap();
+        relay.vault_key = Some([5; 32]);
+        relay.salt = Some([8; 16]);
+        relay.tenant = Some(99);
+        relay.list = Some(SignedRoster {
+            tenant_id: Uuid::from_u128(99),
+            ..list(1, &[1])
+        });
+    }
+    for way in ["sign in", "recover"] {
+        sign_in_or_recover(&url, way).await.expect("forgotten");
+        clear_session().unwrap();
+    }
+}
+
+/// The relay names the tenant, so it can't get around the key check by naming another one,
+/// with the salt this device knows and a newer list.
+#[tokio::test]
+async fn naming_another_account_does_not_hide_another_key() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    for way in ["sign in", "recover"] {
+        let (url, _relay) = serve(Relay {
+            list: Some(SignedRoster {
+                tenant_id: Uuid::from_u128(99),
+                ..list(9, &[1, 2])
+            }),
+            tenant: Some(99),
+            vault_key: Some(OTHER_KEY),
+            ..Default::default()
+        });
+        start_clean(&url);
+        signed_in(&url, &list(7, &[1, 2]));
+        clear_session().unwrap();
+        let refused = sign_in_or_recover(&url, way).await.err();
+        assert_eq!(
+            refused.as_deref(),
+            Some(saved_list::ListRefused::OtherKey.sentence()),
+            "{way}"
+        );
+        assert!(sync_refused_device_list().unwrap().other_key, "{way}");
+        assert!(load_session_from_store().unwrap().is_none(), "{way}");
+        assert_eq!(saved_key(&url), (key_of(&KEY), 0), "{way}");
+    }
+}
+
+/// If the anchor couldn't be completed at start, a sign-in over the live session is compared
+/// with that session's own key, unless the person has forgotten the account.
+#[tokio::test]
+async fn a_live_session_stands_in_for_an_anchor_without_a_key() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let known = list(7, &[1, 2]);
+    for tenant in [77, 99] {
+        let (url, _relay) = serve(Relay {
+            list: Some(SignedRoster {
+                tenant_id: Uuid::from_u128(tenant),
+                ..list(9, &[1, 2])
+            }),
+            tenant: Some(tenant),
+            vault_key: Some(OTHER_KEY),
+            ..Default::default()
+        });
+        start_clean(&url);
+        store_session(&session(&url, EMAIL, &known)).unwrap();
+        let name = saved_list::anchor_account_name(&url, EMAIL);
+        store_under(&name, &anchor(77, SALT, &known));
+        let refused = recover(&url).await.err();
+        assert_eq!(
+            refused.as_deref(),
+            Some(saved_list::ListRefused::OtherKey.sentence()),
+            "tenant {tenant}"
+        );
+        if tenant == 99 {
+            sync_forget_account(url.clone(), EMAIL.into()).unwrap();
+            recover(&url).await.unwrap();
+        }
+        clear_session().unwrap();
+    }
 }
 
 /// The app is killed between saving the session and saving the anchor. Whatever was being

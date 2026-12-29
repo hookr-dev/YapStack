@@ -451,17 +451,22 @@ device the message adds "If you restored the server from a backup, sign out and 
 again." A sign-in refused this way shows the server's devices (`sync_refused_device_list`), marking
 those not on the saved list and those this device saw removed, and offers "It was restored.
 Use this list" (`sync_accept_device_list`). A list that brings back a removed device needs a
-separate confirmation, and so does an account with another vault key than the saved list's
-(CRYPTO_SPEC §16.2), which is what a relay that was set up again has. A list signed with the saved
-key that names another epoch is refused, signed in or not, with no way to accept it. The next sign-in then takes exactly that list and replaces the
-account's anchors (the CRYPTO_SPEC §7.4 exception). The anchor keeps the saved list's
-devices and the ones that left it, for this comparison. Anchors of another tenant at the same address do not count for the list, but their salt
-still stops a sign-in at the salt check, so a relay set up again needs "Forget this account
-on this device" (above). The list must be signed for the tenant the relay signs the device
-in to, except the first list of
-an account (counter 0, nil tenant), which every saved anchor is compared with. The forgotten password stays in force until password change
-ships (§15.C). Against an older relay that does not enrol on recovery, the client skips
-the upload and `sync_enable` refuses the unenrolled session with an explicit message.
+separate confirmation, and so does an account with another vault key than any anchor for
+this address and email that isn't forgotten (CRYPTO_SPEC §16.2). For a relay that was really
+set up again, that is a recovery sign-in, or a first list. With a password the salt check
+above comes first, and after "Forget this account on this device" a later list isn't asked
+about. Once the person accepts, the next sign-in takes exactly that list and replaces the
+account's anchors (the CRYPTO_SPEC §7.4 exception). A list signed with the saved key that
+names another epoch is refused, signed in or not, with no way to accept it. The anchor keeps
+the saved list's devices and the ones that left it, for this comparison. Anchors of another
+tenant at the same address do not count for the list. Their key does until they are
+forgotten, and their salt still stops a password sign-in at the salt check, so there a relay
+set up again needs "Forget this account on this device" (above). The list must be signed for
+the tenant the relay signs the device in to, except the first list of an account (counter 0,
+nil tenant), which every saved anchor is compared with. The forgotten password stays in
+force until password change ships (§15.C). Against an older relay that does not enrol on
+recovery, the client skips the upload and `sync_enable` refuses the unenrolled session with
+an explicit message.
 
 ### 5.6 Password change
 
