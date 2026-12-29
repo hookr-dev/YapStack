@@ -850,6 +850,9 @@ pub async fn change_password(
 
 /// `POST /auth/refresh` — rotation + reuse detection, per-device families
 /// (SYNC_SPEC §5.8, §9.3). `tenant` comes from the validated token, never the request.
+///
+/// A renewal whose reply was lost can be asked for again with the same token, until the token
+/// it returned is renewed. Every other second use of a token ends the sign-in.
 pub async fn refresh(
     State(st): State<AppState>,
     Json(req): Json<RefreshRequest>,
@@ -886,71 +889,112 @@ pub async fn refresh(
         _ => {}
     }
 
-    // FOR UPDATE serializes concurrent uses of the SAME token within their txs: the
-    // row lock is taken here and held to commit alongside the rotate/revoke below.
-    // Two concurrent uses of a still-fresh token can no longer both read
-    // rotated_at=NULL — the second blocks until the first commits, then (READ
-    // COMMITTED re-reads the locked row) sees rotated_at set → reuse detected →
-    // whole family revoked. Prevents a stolen fresh token forking an undetected chain.
-    let existing: Option<(Option<chrono::DateTime<Utc>>, bool, Uuid)> = sqlx::query_as(
-        "SELECT rotated_at, revoked, family_id FROM refresh_tokens \
-         WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
+    lock_sign_in(&mut tx, claims.family).await?;
+    // FOR UPDATE serializes concurrent uses of the SAME token: the row lock is held to commit,
+    // so the second one sees what the first did and can't start a second chain.
+    #[derive(sqlx::FromRow)]
+    struct Presented {
+        family_id: Uuid,
+        revoked: bool,
+        rotated: bool,
+        replaced_by: Option<Uuid>,
+        reissued: bool,
+    }
+    let presented: Option<Presented> = sqlx::query_as(
+        "SELECT family_id, revoked, rotated_at IS NOT NULL AS rotated, replaced_by, reissued \
+         FROM refresh_tokens WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
     )
     .bind(claims.jti)
     .bind(claims.tenant)
     .fetch_optional(&mut *tx)
     .await?;
-
-    let Some((rotated_at, revoked, family_id)) = existing else {
+    let Some(presented) = presented else {
         return Err(AppError::Unauthorized);
     };
+    let family_id = presented.family_id;
 
-    // REUSE DETECTION: a token that was already rotated (or a revoked one) being
-    // presented again means the family is compromised — revoke the entire family.
-    if revoked || rotated_at.is_some() {
-        sqlx::query("UPDATE refresh_tokens SET revoked = true WHERE family_id = $1")
-            .bind(family_id)
+    let (jti, expires_at) = if presented.revoked || presented.rotated {
+        // The reply to this renewal may have been lost, so the token it was exchanged for is
+        // handed out again, as long as that one hasn't been renewed itself. It may have two
+        // holders from here on: `reissued` takes this second chance away from its own renewal,
+        // so the later of the two to renew always ends the sign-in. One statement, because the
+        // successor could be renewed at the same moment.
+        let again: Option<(Uuid, chrono::DateTime<Utc>)> =
+            if !presented.revoked && !presented.reissued {
+                sqlx::query_as(
+                    "UPDATE refresh_tokens SET reissued = true \
+                 WHERE id = $1 AND workspace_id = $2 AND family_id = $3 \
+                   AND rotated_at IS NULL AND NOT revoked \
+                 RETURNING id, expires_at",
+                )
+                .bind(presented.replaced_by)
+                .bind(claims.tenant)
+                .bind(family_id)
+                .fetch_optional(&mut *tx)
+                .await?
+            } else {
+                None
+            };
+        let Some(again) = again else {
+            // REUSE DETECTION: any other second use of a token means that someone else may
+            // hold this sign-in, so all of it ends.
+            sqlx::query("UPDATE refresh_tokens SET revoked = true WHERE family_id = $1")
+                .bind(family_id)
+                .execute(&mut *tx)
+                .await?;
+            crate::pair::end_open_of_ended_sign_ins(&mut tx, claims.tenant).await?;
+            tx.commit().await?;
+            return Err(AppError::Unauthorized);
+        };
+        again
+    } else {
+        let new_jti = Uuid::new_v4();
+        // Rotate: mark the presented token spent, chained to its replacement.
+        sqlx::query("UPDATE refresh_tokens SET rotated_at = now(), replaced_by = $1 WHERE id = $2")
+            .bind(new_jti)
+            .bind(claims.jti)
             .execute(&mut *tx)
             .await?;
-        crate::pair::end_open_of_ended_sign_ins(&mut tx, claims.tenant).await?;
-        tx.commit().await?;
-        return Err(AppError::Unauthorized);
-    }
-
-    let new_jti = Uuid::new_v4();
-    // Rotate: mark the presented token spent, chained to its replacement.
-    sqlx::query("UPDATE refresh_tokens SET rotated_at = now(), replaced_by = $1 WHERE id = $2")
+        let expires_at = Utc::now() + Duration::seconds(REFRESH_TTL_SECS);
+        sqlx::query(
+            "INSERT INTO refresh_tokens \
+                 (id, workspace_id, user_id, client_id, family_id, expires_at) \
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
         .bind(new_jti)
-        .bind(claims.jti)
+        .bind(claims.tenant)
+        .bind(claims.sub)
+        .bind(claims.client_id)
+        .bind(family_id)
+        .bind(expires_at)
         .execute(&mut *tx)
         .await?;
+        (new_jti, expires_at)
+    };
 
-    let expires_at = Utc::now() + Duration::seconds(REFRESH_TTL_SECS);
-    sqlx::query(
-        "INSERT INTO refresh_tokens (id, workspace_id, user_id, client_id, family_id, expires_at) \
-         VALUES ($1, $2, $3, $4, $5, $6)",
-    )
-    .bind(new_jti)
-    .bind(claims.tenant)
-    .bind(claims.sub)
-    .bind(claims.client_id)
-    .bind(family_id)
-    .bind(expires_at)
-    .execute(&mut *tx)
-    .await?;
-
+    // Dated from the stored expiry, so a retry gets the very same two tokens, however late. An
+    // access token that has run out by then is still not replaced: the app renews once more, and
+    // that is what tells two holders apart.
+    let issued = expires_at.timestamp() - REFRESH_TTL_SECS;
     let access = st
         .jwt
-        .issue_access(claims.sub, claims.tenant, claims.client_id, family_id)
-        .map_err(|e| AppError::Internal(format!("jwt: {e}")))?;
-    let refresh_token = st
-        .jwt
-        .issue_refresh(
+        .issue_access_at(
+            issued,
             claims.sub,
             claims.tenant,
             claims.client_id,
             family_id,
-            new_jti,
+        )
+        .map_err(|e| AppError::Internal(format!("jwt: {e}")))?;
+    let refresh_token = st
+        .jwt
+        .issue_refresh_at(
+            issued,
+            claims.sub,
+            claims.tenant,
+            claims.client_id,
+            family_id,
+            jti,
         )
         .map_err(|e| AppError::Internal(format!("jwt: {e}")))?;
 
@@ -960,6 +1004,20 @@ pub async fn refresh(
         refresh_token,
         tenant_id: claims.tenant,
     }))
+}
+
+/// One renewal or sign-out of a sign-in at a time. Each first locks the token it was shown and
+/// may then change the sign-in's others, so two that were shown different tokens would wait for
+/// each other. Taken after the user and device rows, before any token row, until commit.
+async fn lock_sign_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    family: Uuid,
+) -> Result<(), AppError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))")
+        .bind(family)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 // -------------------------------------------------------------------- sign out
@@ -995,6 +1053,7 @@ pub async fn sign_out(
     .bind(claims.client_id)
     .execute(&mut *tx)
     .await?;
+    lock_sign_in(&mut tx, claims.family).await?;
     // Waits for a renewal of this token that is running, so that the update below also sees
     // the token it issued.
     let issued_at: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(

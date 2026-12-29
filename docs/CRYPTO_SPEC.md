@@ -360,7 +360,8 @@ after computing `verifier` — it is never persisted.
 2. Client derives `auth_key`, sends `{email, auth_key}`; server recomputes
    `Argon2id(auth_key, server_salt)` and compares to stored `verifier` in constant
    time. On success, server returns access JWT (15 min) + refresh (30 d, with
-   rotation + reuse detection per architecture §5/§10), plus `salt_enc`,
+   rotation + reuse detection per architecture §5/§10; except for a lost reply, A12
+   below), plus `salt_enc`,
    `wrapped_vault_key_password`, and the signed `device_list` for bootstrap (§7).
 
 > **A10 — proof of possession at login and recovery (amendment to §3.2 and §7.5,
@@ -396,6 +397,32 @@ after computing `verifier` — it is never persisted.
 > impersonate). Threat note: this restores the property the write gate assumed — that
 > the `client_id` in a token names the device that holds the key listed in the roster —
 > without touching the vault key or the roster construction.
+
+> **A12 — a renewal whose reply was lost (amendment to §3.2). The owner ratified on
+> 2026-12-28 that a device may ask again until its next renewal, with no fixed time limit.**
+> Reuse detection as locked ends the sign-in at any second use of a refresh
+> token. The relay commits a renewal before the device can save it, so a device that lost the
+> reply, or slept before it arrived, was signed out as if its token had been copied. The
+> amendment:
+>
+> 1. A spent refresh token MAY be shown again until its successor is renewed, or the spent
+>    token itself expires. The relay returns the same successor, with the same `jti` and
+>    expiry, and the original access token, even if that has run out. It MUST NOT issue a
+>    fresh one.
+> 2. Only while nothing in the family is revoked.
+> 3. A successor returned this way is marked. Once a marked token is spent, rule 1 does not
+>    apply to it: its second use ends the sign-in, at any time.
+> 4. Every other second use revokes the family, as before. Sign-out, a password change, a
+>    removal and a decline end the sign-in for a retry too.
+> 5. A client that gets back an access token that has run out renews once more at once.
+>
+> What it costs: a copy of a spent token stays usable while the device is idle, as a copy of
+> the current one already is, where before showing it ended the sign-in. The device's next
+> renewal ends that. One use that is never followed by a renewal isn't noticed. It gives
+> access to the relay as that device until the access token runs out, about 15 minutes, and an
+> audio link or change stream opened in that time can outlast it. It never gives the vault
+> key, so the content stays encrypted. Two renewals in a row can't both lose their replies.
+> SYNC_SPEC §5.8 has the details.
 
 ### 3.3 OPAQUE — documented upgrade path (NOT v1)
 
@@ -1604,11 +1631,13 @@ that is signed out, exactly as before.
   reached, nothing changes: the question stays, with "Couldn't reach your sync server. Try
   again when you're online." If the renewal reached the relay but its reply was lost, the
   relay has already replaced the refresh token, so the next Yes presents a spent one. The
-  relay refuses it, and N drops the record and shows "Sign in again" as above.
+  relay answers it again (A12, §3.2) and N goes on. A relay without A12 refuses it, and N
+  drops the record and shows "Sign in again" as above.
 - Renewal replaces the refresh token, so N saves the new tokens into the staged record and
   marks it confirmed in the same write. That is the point of no return. Saving the tokens
   first matters: if N stopped after renewing with only the old refresh token saved, the
-  relay's reuse check would refuse that token and end the sign-in. Under
+  relay would answer that token only until its successor is renewed (A12), or refuse it and
+  end the sign-in. Under
   the lock it checks the anchor (above), copies the identity and moves the anchor forward.
   **Publishing the session is the last step,** in the same locked step as deleting the record.
 - **At start, a confirmed record** is handled by what is signed in:
@@ -2087,6 +2116,8 @@ has the recovery code.
 | New T, old relay | "Update the relay to add devices this way." Password sign-in is offered as a separate choice, never started automatically |
 | New app, relay without `decline` | Decline is not shown. The request can be ignored, as today |
 | New relay, old apps | No change. They never see the new routes |
+| Relay without A12 (§3.2) | A renewal whose reply was lost can't be asked for again, and the device signs in again, as before |
+| App up to alpha.15, relay with A12 | A late retry returns an access token that has run out. If the app was running, it asks to sign in again, as with an older relay. If it was restarted, it carries on |
 | Old device already on the account | Accepts the new roster, because the roster format (§7.3) does not change. It sees the paired device like any other |
 | Old app as the new device | It cannot read the code. The user signs in with the password |
 | N goes back to an older app with a staged pairing | The older app does not see it and runs as before. When the newer app returns, the rule above applies: it continues only if the device id and session are the starting or the staged ones, and otherwise drops the staged pairing and asks for a new code |

@@ -4416,19 +4416,33 @@ enum RefreshFailure {
     Transient(String),
 }
 
-/// Attempt a SINGLE token refresh (Bug A) against `POST /auth/refresh` using the
-/// persisted refresh token, and persist the ROTATED pair (new access + new refresh) to
-/// the store AND the in-memory cache BEFORE returning the new access token. Rotation
-/// kills the old refresh token on use, so losing the new one would lock the account out
-/// — hence persist-before-use. On failure returns a typed [`RefreshFailure`] so the caller
-/// distinguishes a REJECTED token (sign out) from an UNREACHABLE relay (retry). NEVER logs
-/// any token.
+/// A fresh access token, from the persisted refresh token (Bug A). On failure returns a typed
+/// [`RefreshFailure`] so the caller distinguishes a REJECTED token (sign out) from an
+/// UNREACHABLE relay (retry).
+///
+/// If the reply to an earlier renewal was lost, the relay answers with what it sent then
+/// (SYNC_SPEC §5.8), and hours later that access token has run out. Then this renews once more,
+/// so no caller takes the expired token for the end of the sign-in. Only once: a relay that
+/// keeps sending expired tokens is not asked again and again.
 async fn refresh_access_token() -> Result<String, RefreshFailure> {
+    // One at a time: a spent refresh token that comes back can make the relay end the session.
     // Everyone who needs a fresh token waits behind the one request.
-    const TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
-    // One at a time: a spent refresh token that comes back makes the relay end the session.
     static RENEWING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one_at_a_time = RENEWING.lock().await;
+    let (access, ran_out) = renew_once().await?;
+    if !ran_out {
+        return Ok(access);
+    }
+    tracing::info!("sync: that was the answer to an earlier renewal; renewing again");
+    Ok(renew_once().await?.0)
+}
+
+/// One `POST /auth/refresh`: the access token, and whether it had already run out when the
+/// relay sent it. The ROTATED pair (new access + new refresh) is persisted to the store AND the
+/// in-memory cache BEFORE it returns: rotation spends the old refresh token, so losing the new
+/// one could lock the account out. NEVER logs any token.
+async fn renew_once() -> Result<(String, bool), RefreshFailure> {
+    const TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
     let session = load_session()
         .map_err(RefreshFailure::Transient)?
         .ok_or_else(|| RefreshFailure::Rejected("not signed in".to_string()))?;
@@ -4446,6 +4460,7 @@ async fn refresh_access_token() -> Result<String, RefreshFailure> {
         // Clean status — decode the rotated pair and persist it before handing back the access
         // token (persist-before-use: rotation already spent the presented refresh token).
         None => {
+            let relay_time = relay_time(resp.headers());
             let tokens: TokenResponse = resp
                 .json()
                 .await
@@ -4464,10 +4479,22 @@ async fn refresh_access_token() -> Result<String, RefreshFailure> {
                     "the sign-in changed meanwhile".to_string(),
                 ));
             }
-            Ok(access)
+            // A minute early: it has to last for the work that follows.
+            let ran_out = jwt_exp_unverified(&access).is_some_and(|exp| exp <= relay_time + 60);
+            Ok((access, ran_out))
         }
         Some(fail) => Err(fail),
     }
+}
+
+/// The time by the relay that sent this answer, because this computer's clock may be wrong. By
+/// ours if it doesn't say.
+fn relay_time(headers: &reqwest::header::HeaderMap) -> i64 {
+    headers
+        .get(reqwest::header::DATE)
+        .and_then(|d| d.to_str().ok())
+        .and_then(|d| chrono::DateTime::parse_from_rfc2822(d).ok())
+        .map_or_else(|| chrono::Utc::now().timestamp(), |d| d.timestamp())
 }
 
 /// The client for requests the sync loop, Turn off sync and the status poll wait on: the
