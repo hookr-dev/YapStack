@@ -666,6 +666,17 @@ account hasn't changed since the request (`start_unless_stopped`). Signing out a
 sync off take the same lock, stop the lanes, then write the session (`stop_sync`), so they win
 over an enable that is still preparing the library.
 
+**The iPhone's conversion** (`LibraryDatabase::convert_for_sync`; nothing calls it yet). The
+phone makes and converts the copy with the same code (`yapstack_sync::conversion`), but swaps
+the files its own way, since only this app opens them. It compares every converted row with
+the row it was copied from, by content: rebuilding a table renumbers its rows. If anything was saved after the copy was begun, it starts over,
+and gives up as "busy" after three tries, so a save never waits for the conversion. It then
+holds back writes and reads, closes the library, keeps an untouched copy of it as
+`yapstack.db.before-sync`, and renames the converted copy over the live file. That rename is
+the only step that changes the live path, so there is no journal: an app killed at any moment
+has its old library or the finished one, and the next open removes a leftover copy
+(`yapstack.db.converting`). It asks for free space first, and can be stopped between steps.
+
 There is no reverse path: once prepared, a database stays CRR-prepared. Turning sync
 off (`sync_disable`) stops the lanes and clears `sync_enabled`; it does not touch the
 database.

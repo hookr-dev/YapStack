@@ -84,8 +84,47 @@ impl Writer {
     }
 }
 
+/// The writer inside [`Writer::while_held`].
 #[cfg(feature = "sync")]
-fn is_synced(conn: &Connection) -> Result<bool, LibraryError> {
+pub(crate) struct HeldWriter<'a> {
+    conn: MutexGuard<'a, WriterConnection>,
+    closed: bool,
+}
+
+#[cfg(feature = "sync")]
+impl HeldWriter<'_> {
+    /// Closes the library's file until the work is done.
+    pub(crate) fn close(&mut self) -> Result<(), LibraryError> {
+        *self.conn = WriterConnection::Plain(Connection::open_in_memory()?);
+        self.closed = true;
+        Ok(())
+    }
+}
+
+#[cfg(feature = "sync")]
+impl Writer {
+    /// Runs `work` while nothing else can write. If it closes the library to replace the
+    /// file at `path`, the library is opened again afterwards, whatever the outcome.
+    pub(crate) fn while_held<T>(
+        &self,
+        path: &Path,
+        work: impl FnOnce(&mut HeldWriter) -> Result<T, LibraryError>,
+    ) -> Result<T, LibraryError> {
+        let _turn = yapstack_common::write_turnstile::WriteTurnstile::process().acquire();
+        let mut held = HeldWriter {
+            conn: self.lock()?,
+            closed: false,
+        };
+        let done = work(&mut held);
+        if held.closed {
+            *held.conn = WriterConnection::open(path)?;
+        }
+        done
+    }
+}
+
+#[cfg(feature = "sync")]
+pub(crate) fn is_synced(conn: &Connection) -> Result<bool, LibraryError> {
     Ok(yapstack_sync::schema::is_crr(conn, "sessions")?)
 }
 
@@ -119,7 +158,7 @@ pub(crate) mod tests {
         yapstack_sync::schema::crr_migrate(db.conn()).unwrap();
     }
 
-    fn recording(id: &str) -> RecordedSession {
+    pub(crate) fn recording(id: &str) -> RecordedSession {
         RecordedSession {
             id: id.into(),
             title: "Planning".into(),
@@ -135,7 +174,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn count(conn: &Connection, sql: &str) -> i64 {
+    pub(crate) fn count(conn: &Connection, sql: &str) -> i64 {
         conn.query_row(sql, [], |r| r.get(0)).unwrap()
     }
 

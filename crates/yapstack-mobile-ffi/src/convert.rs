@@ -1,0 +1,601 @@
+//! Turns the library into a synced database when asked (`docs/SYNC_SPEC.md` §6.1). The work
+//! happens on a copy; the last step puts the finished copy in the library's place with one
+//! rename. An app stopped at any moment therefore has its old library or the finished one.
+
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use rusqlite::{Connection, OpenFlags};
+use yapstack_sync::conversion::{
+    convert_library, copy_library, remove_db_files, row_hashes, RowHashes,
+};
+
+use crate::library::{LibraryDatabase, LibraryError};
+use crate::writer::is_synced;
+
+/// How often to start over when the app saves something while the copy is being made.
+const ATTEMPTS: usize = 3;
+
+#[derive(Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ConversionOutcome {
+    /// The library is a synced database, from now or from before.
+    Converted,
+    /// The library kept changing. Try again when nothing is being saved.
+    Busy,
+    /// Stopped as asked.
+    Stopped,
+    /// The phone needs this much free space first.
+    NeedsSpace { bytes: u64 },
+}
+
+/// Asks a running conversion to stop, for example when the app is about to be suspended.
+#[derive(Default, uniffi::Object)]
+pub struct ConversionStop(AtomicBool);
+
+#[uniffi::export]
+impl ConversionStop {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Default::default()
+    }
+
+    pub fn stop(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+#[uniffi::export]
+impl LibraryDatabase {
+    /// Turns the library into a synced database, keeping an untouched copy of it beside the
+    /// new one. `free_bytes` is the space the phone has left. The app can go on reading and
+    /// saving meanwhile.
+    pub fn convert_for_sync(
+        &self,
+        free_bytes: u64,
+        stop: Arc<ConversionStop>,
+    ) -> Result<ConversionOutcome, LibraryError> {
+        self.convert(free_bytes, &stop, &|_| {})
+    }
+}
+
+/// Where a test can step in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Copied,
+    Converted,
+    CopyKept,
+}
+
+impl LibraryDatabase {
+    fn convert(
+        &self,
+        free_bytes: u64,
+        stop: &ConversionStop,
+        at: &dyn Fn(Step),
+    ) -> Result<ConversionOutcome, LibraryError> {
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        let _only = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let live = self.reader().db_path().to_path_buf();
+        if is_synced(&*self.writer.lock()?)? {
+            return Ok(ConversionOutcome::Converted);
+        }
+        let bytes = space_needed(&live);
+        if free_bytes < bytes {
+            return Ok(ConversionOutcome::NeedsSpace { bytes });
+        }
+        let staging = Staging::new(&live);
+        for _ in 0..ATTEMPTS {
+            staging.clear();
+            // Its data version changes when any other connection saves.
+            let watch = Connection::open_with_flags(&live, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let before = data_version(&watch)?;
+            let stopped = || stop.0.load(Ordering::Relaxed);
+
+            if stopped() {
+                return Ok(ConversionOutcome::Stopped);
+            }
+            let copied = copy_library(&live, &staging.0).map_err(LibraryError::new)?;
+            at(Step::Copied);
+            if stopped() {
+                return Ok(ConversionOutcome::Stopped);
+            }
+            if data_version(&watch)? != before {
+                continue;
+            }
+            {
+                let copy = yapstack_sync::CrsqlDb::open(&staging.0)?;
+                convert_library(copy.conn()).map_err(LibraryError::new)?;
+                if contents(row_hashes(copy.conn(), "main")?) != contents(copied) {
+                    return Err(LibraryError::new(
+                        "The converted library doesn't match the original, which is unchanged.",
+                    ));
+                }
+                // Now, while nothing else has it open, as the change waits for no one.
+                yapstack_schema::apply_pragmas(copy.conn())?;
+            }
+            // Closing the copy moved its last changes into the file itself.
+            if sidecar(&staging.0, "-wal").exists() {
+                return Err(LibraryError::new("The converted library is still in use."));
+            }
+            File::open(&staging.0)
+                .and_then(|file| file.sync_all())
+                .map_err(LibraryError::new)?;
+            at(Step::Converted);
+
+            let swapped = self.writer.while_held(&live, |writer| {
+                if stopped() {
+                    return Ok(Some(ConversionOutcome::Stopped));
+                }
+                if data_version(&watch)? != before {
+                    return Ok(None);
+                }
+                // The last connection to close folds the -wal into the file.
+                let _no_readers = self.keep_readers_out();
+                drop(watch);
+                writer.close()?;
+                if sidecar(&live, "-wal").exists() {
+                    return Err(LibraryError::new("The library is still in use."));
+                }
+                let kept = kept_copy(&live);
+                remove_db_files(&kept);
+                std::fs::copy(&live, &kept).map_err(LibraryError::new)?;
+                at(Step::CopyKept);
+                std::fs::rename(&staging.0, &live).map_err(LibraryError::new)?;
+                sync_folder(&live);
+                Ok(Some(ConversionOutcome::Converted))
+            })?;
+            if let Some(outcome) = swapped {
+                return Ok(outcome);
+            }
+        }
+        Ok(ConversionOutcome::Busy)
+    }
+}
+
+/// The rows of each table without SQLite's own row numbers, which the conversion gives out
+/// anew when deleted rows have left gaps. A row's hash covers its key and every other value.
+fn contents(tables: RowHashes) -> BTreeMap<String, Vec<u64>> {
+    tables
+        .into_iter()
+        .map(|(table, rows)| {
+            let mut rows: Vec<_> = rows.into_values().collect();
+            rows.sort_unstable();
+            (table, rows)
+        })
+        .collect()
+}
+
+/// Free space for the conversion at its fullest: the converted copy (a large library grows
+/// 2.5 times) with its journal, the untouched copy, and the live file taking in its log.
+fn space_needed(live: &Path) -> u64 {
+    let size = |path: &Path| std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    4 * size(live) + size(&sidecar(live, "-wal")) + EMPTY_LIBRARY
+}
+
+/// Room for the tables and indexes that sync adds even to an empty library.
+const EMPTY_LIBRARY: u64 = 10_000_000;
+
+/// The copy being converted. Dropped, it leaves no files behind.
+struct Staging(PathBuf);
+
+impl Staging {
+    fn new(live: &Path) -> Self {
+        Staging(staging_path(live))
+    }
+
+    fn clear(&self) {
+        remove_db_files(&self.0);
+        let _ = std::fs::remove_file(sidecar(&self.0, "-journal"));
+    }
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+fn staging_path(live: &Path) -> PathBuf {
+    sidecar(live, ".converting")
+}
+
+/// Removes what a conversion left behind when the app was stopped.
+pub(crate) fn clear_unfinished(live: &Path) {
+    drop(Staging::new(live));
+}
+
+/// The library as it was before it was converted.
+fn kept_copy(live: &Path) -> PathBuf {
+    sidecar(live, ".before-sync")
+}
+
+fn sidecar(db: &Path, suffix: &str) -> PathBuf {
+    let mut path = db.as_os_str().to_owned();
+    path.push(suffix);
+    path.into()
+}
+
+fn data_version(conn: &Connection) -> Result<i64, LibraryError> {
+    Ok(conn.query_row("PRAGMA data_version", [], |r| r.get(0))?)
+}
+
+/// Makes the rename in `file`'s folder last through a power cut.
+fn sync_folder(file: &Path) {
+    if let Some(folder) = file.parent() {
+        let _ = File::open(folder).and_then(|folder| folder.sync_all());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicU64;
+
+    use super::*;
+    use crate::writer::tests::{count, recording};
+
+    const ROOM: u64 = u64::MAX;
+
+    fn library(sessions: &[&str]) -> (tempfile::TempDir, PathBuf, Arc<LibraryDatabase>) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("yapstack.db");
+        let db = open(&path);
+        for id in sessions {
+            db.insert_recorded_session(recording(id)).unwrap();
+        }
+        (dir, path, db)
+    }
+
+    fn open(path: &Path) -> Arc<LibraryDatabase> {
+        LibraryDatabase::open(path.to_string_lossy().into_owned()).unwrap()
+    }
+
+    fn ids(db: &LibraryDatabase) -> Vec<String> {
+        let mut ids: Vec<_> = db.sessions().unwrap().into_iter().map(|s| s.id).collect();
+        ids.sort();
+        ids
+    }
+
+    fn synced(db: &LibraryDatabase) -> bool {
+        is_synced(&db.writer.lock().unwrap()).unwrap()
+    }
+
+    fn files(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .filter(|name| !name.ends_with("-wal") && !name.ends_with("-shm"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn converts_the_library_and_keeps_an_untouched_copy() {
+        let (dir, path, db) = library(&["a", "b"]);
+        db.save_note_markdown("a".into(), "One".into(), true)
+            .unwrap();
+        let rows = |path: &Path| row_hashes(&Connection::open(path).unwrap(), "main").unwrap();
+        let before = rows(&path);
+
+        let convert = || db.convert_for_sync(ROOM, ConversionStop::new()).unwrap();
+        assert_eq!(convert(), ConversionOutcome::Converted);
+        assert!(synced(&db));
+        assert!(yapstack_sync::conversion::live_is_crr_prepared(&path).unwrap());
+        assert_eq!(rows(&path), before);
+        assert_eq!(
+            files(dir.path()),
+            ["yapstack.db", "yapstack.db.before-sync"]
+        );
+        assert_eq!(rows(&kept_copy(&path)), before);
+        assert!(!is_synced(&Connection::open(kept_copy(&path)).unwrap()).unwrap());
+
+        // The same open library goes on working, and its changes are noted for sync.
+        db.rename_session("a".into(), "Renamed".into()).unwrap();
+        db.delete_session("b".into()).unwrap();
+        assert_eq!(db.search("budget".into()).unwrap().len(), 1);
+        assert_eq!(
+            count(
+                &db.writer.lock().unwrap(),
+                "SELECT count(*) FROM crsql_changes WHERE val = 'Renamed'"
+            ),
+            1
+        );
+        assert_eq!(convert(), ConversionOutcome::Converted);
+        drop(db);
+        let db = open(&path);
+        assert_eq!(ids(&db), ["a"]);
+        assert_eq!(rows(&kept_copy(&path)), before);
+    }
+
+    /// Every row of every table the user's data is in, each value with its column and type.
+    /// Read on its own terms, so that a fault in [`row_hashes`] can't hide.
+    fn every_value(db: &Path) -> BTreeMap<String, Vec<Vec<String>>> {
+        let conn = Connection::open(db).unwrap();
+        let names: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let internal = |name: &str| {
+            name.starts_with('_')
+                || name.starts_with("sqlite_")
+                || name.contains("crsql")
+                || name.contains("_fts")
+        };
+        names
+            .into_iter()
+            .filter(|name| !internal(name))
+            .map(|name| {
+                let mut stmt = conn.prepare(&format!("SELECT * FROM \"{name}\"")).unwrap();
+                let columns: Vec<String> =
+                    stmt.column_names().into_iter().map(Into::into).collect();
+                let mut rows: Vec<Vec<String>> = stmt
+                    .query_map([], |r| {
+                        columns
+                            .iter()
+                            .enumerate()
+                            .map(|(i, column)| {
+                                Ok(format!(
+                                    "{column}: {:?}",
+                                    r.get::<_, rusqlite::types::Value>(i)?
+                                ))
+                            })
+                            .collect()
+                    })
+                    .unwrap()
+                    .collect::<rusqlite::Result<_>>()
+                    .unwrap();
+                rows.sort();
+                (name, rows)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_value_in_every_table_survives() {
+        let (_dir, path, db) = library(&[]);
+        db.writer
+            .write(|tx| Ok(tx.execute_batch(include_str!("every_table.sql"))?))
+            .unwrap();
+        let before = every_value(&path);
+        for table in yapstack_sync::schema::SYNC_TABLES {
+            assert!(before.contains_key(*table), "{table} is missing");
+        }
+        for (table, rows) in &before {
+            assert!(!rows.is_empty(), "add rows for {table} to every_table.sql");
+        }
+
+        assert_eq!(
+            db.convert_for_sync(ROOM, ConversionStop::new()).unwrap(),
+            ConversionOutcome::Converted
+        );
+        assert!(synced(&db));
+        for (file, after) in [
+            ("library", every_value(&path)),
+            ("kept copy", every_value(&kept_copy(&path))),
+        ] {
+            assert_eq!(
+                after.keys().collect::<Vec<_>>(),
+                before.keys().collect::<Vec<_>>()
+            );
+            for (table, rows) in &before {
+                assert!(after[table] == *rows, "{table} differs in the {file}");
+            }
+        }
+    }
+
+    /// Copies the files as they are at each step, which is what is left when the app is killed.
+    #[test]
+    fn an_app_killed_at_any_step_still_has_its_library() {
+        for step in [Step::Copied, Step::Converted, Step::CopyKept] {
+            let (dir, _, db) = library(&["a", "b"]);
+            let left = tempfile::tempdir().unwrap();
+            db.convert(ROOM, &ConversionStop::default(), &|at| {
+                if at == step {
+                    for file in std::fs::read_dir(dir.path()).unwrap() {
+                        let file = file.unwrap();
+                        std::fs::copy(file.path(), left.path().join(file.file_name())).unwrap();
+                    }
+                }
+            })
+            .unwrap();
+            let left_path = left.path().join("yapstack.db");
+            assert!(staging_path(&left_path).exists(), "{step:?}");
+
+            let db = open(&left_path);
+            assert!(!staging_path(&left_path).exists(), "{step:?}");
+            assert!(!synced(&db));
+            db.insert_recorded_session(recording("c")).unwrap();
+            db.convert_for_sync(ROOM, ConversionStop::new()).unwrap();
+            assert_eq!(ids(&db), ["a", "b", "c"], "{step:?}");
+            assert_eq!(ids(&open(&kept_copy(&left_path))), ["a", "b", "c"]);
+        }
+    }
+
+    #[test]
+    fn something_saved_meanwhile_is_kept() {
+        for step in [Step::Copied, Step::Converted] {
+            let (_dir, _, db) = library(&["a"]);
+            let saved = AtomicBool::new(false);
+            let outcome = db
+                .convert(ROOM, &ConversionStop::default(), &|at| {
+                    if at == step && !saved.swap(true, Ordering::Relaxed) {
+                        db.insert_recorded_session(recording("b")).unwrap();
+                    }
+                })
+                .unwrap();
+            assert_eq!(outcome, ConversionOutcome::Converted);
+            assert_eq!(ids(&db), ["a", "b"], "{step:?}");
+        }
+    }
+
+    #[test]
+    fn a_library_that_keeps_changing_is_left_as_it_is() {
+        let (dir, _, db) = library(&["a"]);
+        let title = std::cell::Cell::new(0);
+        let outcome = db
+            .convert(ROOM, &ConversionStop::default(), &|at| {
+                if at == Step::Converted {
+                    title.set(title.get() + 1);
+                    db.rename_session("a".into(), title.get().to_string())
+                        .unwrap();
+                }
+            })
+            .unwrap();
+        assert_eq!(outcome, ConversionOutcome::Busy);
+        assert!(!synced(&db));
+        assert_eq!(db.sessions().unwrap()[0].title, ATTEMPTS.to_string());
+        assert_eq!(files(dir.path()), ["yapstack.db"]);
+    }
+
+    #[test]
+    fn stopping_leaves_the_library_as_it_is() {
+        for step in [None, Some(Step::Copied), Some(Step::Converted)] {
+            let (dir, _, db) = library(&["a"]);
+            let stop = ConversionStop::new();
+            if step.is_none() {
+                stop.stop();
+            }
+            let outcome = db
+                .convert(ROOM, &stop, &|at| {
+                    if Some(at) == step {
+                        stop.stop();
+                    }
+                })
+                .unwrap();
+            assert_eq!(outcome, ConversionOutcome::Stopped, "{step:?}");
+            assert!(!synced(&db));
+            db.rename_session("a".into(), "Still here".into()).unwrap();
+            assert_eq!(files(dir.path()), ["yapstack.db"]);
+        }
+    }
+
+    #[test]
+    fn a_full_phone_is_told_how_much_space_it_needs() {
+        let (dir, _, db) = library(&["a"]);
+        let ConversionOutcome::NeedsSpace { bytes } =
+            db.convert_for_sync(0, ConversionStop::new()).unwrap()
+        else {
+            panic!("converted without space");
+        };
+        assert!(!synced(&db));
+        assert_eq!(files(dir.path()), ["yapstack.db"]);
+        assert_eq!(
+            db.convert_for_sync(bytes, ConversionStop::new()).unwrap(),
+            ConversionOutcome::Converted
+        );
+    }
+
+    #[test]
+    fn the_app_reads_and_saves_all_the_way_through() {
+        let (_dir, _, db) = library(&["a"]);
+        let done = AtomicBool::new(false);
+        std::thread::scope(|threads| {
+            for _ in 0..2 {
+                threads.spawn(|| {
+                    while !done.load(Ordering::Relaxed) {
+                        assert_eq!(db.search("budget".into()).unwrap().len(), 1);
+                        assert_eq!(db.transcript("a".into()).unwrap().len(), 1);
+                    }
+                });
+            }
+            let saves = threads.spawn(|| {
+                let mut saves = 0;
+                while !done.load(Ordering::Relaxed) {
+                    saves += 1;
+                    db.rename_session("a".into(), saves.to_string()).unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                }
+                saves
+            });
+            // Set even if the conversion fails, so the threads end.
+            let outcome = db.convert_for_sync(ROOM, ConversionStop::new());
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            done.store(true, Ordering::Relaxed);
+            let saves: i32 = saves.join().unwrap();
+            outcome.unwrap();
+            assert_eq!(db.sessions().unwrap()[0].title, saves.to_string());
+        });
+    }
+
+    /// Prints what a conversion costs on a large library: 200 sessions with 90,000 segments,
+    /// 200 notes and 3,000 dictations. Run in release with `--ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement"]
+    fn measure_a_large_library() {
+        let (_dir, path, db) = library(&[]);
+        db.writer
+            .write(|tx| {
+                tx.execute_batch(
+                    "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 199) \
+                     INSERT INTO sessions (id, title, source, status, session_type) \
+                     SELECT 's' || i, 'Session ' || i, 'MicOnly', 'completed', 'transcription' FROM n; \
+                     WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 89999) \
+                     INSERT INTO segments (id, session_id, source, text, audio_offset_seconds, \
+                       chunk_duration_seconds, confidence, chunk_index) \
+                     SELECT lower(hex(randomblob(16))), 's' || (i / 450), 'Mic', \
+                       'Then we looked at item ' || i || ' of the plan and agreed to come back to \
+                        it next week, once the numbers from the other team are in.', \
+                       (i % 450) * 8.0, 8.0, 1.0, i % 450 FROM n; \
+                     INSERT INTO notes (id, session_id, content) \
+                     SELECT 'n' || id, id, '<p>' || hex(randomblob(1000)) || '</p>' FROM sessions; \
+                     WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 2999) \
+                     INSERT INTO dictation_history (id, slot_id, slot_name, input_text, \
+                       output_text, output_action) \
+                     SELECT 'd' || i, '1', 'Default', 'a short dictated message ' || i, \
+                       'A short dictated message, number ' || i, 'paste' FROM n;",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let size = |path: &Path| std::fs::metadata(path).unwrap().len() as f64 / 1e6;
+        let on_disk = || -> u64 {
+            std::fs::read_dir(path.parent().unwrap())
+                .unwrap()
+                .filter_map(|file| file.ok()?.metadata().ok())
+                .map(|m| m.len())
+                .sum()
+        };
+        // Everything in the library's folder at its fullest, the kept copy counted in full.
+        let (before, peak, done) = (on_disk(), AtomicU64::new(0), AtomicBool::new(false));
+        let needed = space_needed(&path);
+        let started = std::time::Instant::now();
+        let outcome = std::thread::scope(|threads| {
+            threads.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    peak.fetch_max(on_disk(), Ordering::Relaxed);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            });
+            let outcome = db.convert(ROOM, &ConversionStop::default(), &|at| {
+                println!(
+                    "{at:?} after {:.2?}, copy {:.0} MB",
+                    started.elapsed(),
+                    size(&staging_path(&path))
+                );
+            });
+            done.store(true, Ordering::Relaxed);
+            outcome.unwrap()
+        });
+        println!("{outcome:?} after {:.2?}", started.elapsed());
+        println!(
+            "library {:.0} MB, was {:.0} MB",
+            size(&path),
+            size(&kept_copy(&path))
+        );
+        let extra = peak.into_inner() - before;
+        println!(
+            "at most {:.0} MB more on disk, asks for {:.0} MB",
+            extra as f64 / 1e6,
+            needed as f64 / 1e6
+        );
+        assert_eq!(outcome, ConversionOutcome::Converted);
+        assert!(extra < needed);
+    }
+}

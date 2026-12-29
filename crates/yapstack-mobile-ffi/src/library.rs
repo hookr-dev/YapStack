@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
 
 use rusqlite::Connection;
 use yapstack_library::{
@@ -71,7 +71,8 @@ pub struct TranscriptTurn {
 /// write goes through the one [`Writer`], which also ran the migrations.
 #[derive(uniffi::Object)]
 pub struct LibraryDatabase {
-    pub(crate) reader: Library,
+    /// Held for writing only while the file is replaced.
+    reader: RwLock<Library>,
     pub(crate) writer: Writer,
 }
 
@@ -91,6 +92,8 @@ impl LibraryDatabase {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(LibraryError::new)?;
         }
+        #[cfg(feature = "sync")]
+        crate::convert::clear_unfinished(path);
         let writer = Writer::open(path)?;
         let renumber = {
             let conn = writer.lock()?;
@@ -100,7 +103,7 @@ impl LibraryDatabase {
             yapstack_schema::search_index::needs_renumber(&conn)?
         };
         let db = Arc::new(LibraryDatabase {
-            reader: Library::new(path),
+            reader: RwLock::new(Library::new(path)),
             writer,
         });
         if renumber {
@@ -115,10 +118,11 @@ impl LibraryDatabase {
 
     /// Every session, newest first.
     pub fn sessions(&self) -> Result<Vec<SessionRow>, LibraryError> {
+        let reader = self.reader();
         let mut rows = Vec::new();
         let mut cursor = None;
         loop {
-            let page = self.reader.list_sessions(
+            let page = reader.list_sessions(
                 &View::default(),
                 &SessionQuery {
                     limit: Some(LIST_PAGE),
@@ -147,7 +151,8 @@ impl LibraryDatabase {
     /// Full-text search over transcripts, notes and titles, one match per
     /// session. Empty when the query has no searchable words.
     pub fn search(&self, query: String) -> Result<Vec<SearchMatch>, LibraryError> {
-        let page = match self.reader.search(
+        let reader = self.reader();
+        let page = match reader.search(
             &View::default(),
             &SearchQuery {
                 query,
@@ -177,10 +182,11 @@ impl LibraryDatabase {
 
     /// The whole transcript, as consecutive turns.
     pub fn transcript(&self, session_id: String) -> Result<Vec<TranscriptTurn>, LibraryError> {
+        let reader = self.reader();
         let mut turns = Vec::new();
         let mut cursor = None;
         loop {
-            let page = self.reader.transcript(
+            let page = reader.transcript(
                 &View::default(),
                 &TranscriptQuery {
                     session_id: session_id.clone(),
@@ -202,10 +208,11 @@ impl LibraryDatabase {
 
     /// The session's notes as Markdown, or nothing when it has none.
     pub fn note_markdown(&self, session_id: String) -> Result<Option<String>, LibraryError> {
+        let reader = self.reader();
         let mut markdown = String::new();
         let mut offset = 0;
         loop {
-            let page = self.reader.notes(
+            let page = reader.notes(
                 &View::default(),
                 &NotesQuery {
                     session_ids: vec![session_id.clone()],
@@ -223,6 +230,19 @@ impl LibraryDatabase {
             }
         }
         Ok((!markdown.trim().is_empty()).then_some(markdown))
+    }
+}
+
+impl LibraryDatabase {
+    /// The library to read from. Hold it for the whole of a read that takes several steps.
+    pub(crate) fn reader(&self) -> RwLockReadGuard<'_, Library> {
+        self.reader.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits for running reads to finish and holds new ones back.
+    #[cfg(feature = "sync")]
+    pub(crate) fn keep_readers_out(&self) -> std::sync::RwLockWriteGuard<'_, Library> {
+        self.reader.write().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
