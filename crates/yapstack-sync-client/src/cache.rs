@@ -4,7 +4,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
-use crate::identity::DeviceIdentity;
+use crate::identity::{load_identity_from_store, store_identity_to_store, DeviceIdentity};
+use crate::secrets::SessionStore;
+use crate::session_file::session_store_lock;
 use crate::types::Session;
 
 // ----- In-memory credential cache (T020) -----
@@ -111,10 +113,199 @@ fn read_log_step(prev_failed: &mut bool, now_failed: bool) -> ReadLogEdge {
     edge
 }
 
+/// Populate the cache from the backing store ONCE. Subsequent calls are a cheap flag check
+/// and never touch the store (hence never the keychain). Safe to call from any thread. The
+/// first call of the boot (whichever path reaches it) emits the once-per-boot session trace.
+pub fn ensure_cache_loaded(store: &impl SessionStore) {
+    if cred_cache()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .loaded
+    {
+        // Cache already warm (e.g. a sign-in write beat the boot read). Still guarantee the
+        // once-per-boot trace fires — it is idempotent and reads the current cache state.
+        store.log_session_boot_trace(false);
+        return;
+    }
+    // R10 fix 3: distinguish a genuine signed-out (`Ok(None)` → cache it) from a store READ
+    // FAILURE (`Err` → do NOT mark loaded, so a later poll-driven access retries). Previously
+    // `.ok().flatten()` collapsed both into a cached signed-out for the whole process lifetime,
+    // so one transient read wedged the session as signed-out until the next launch (stopping
+    // the drain — the incomplete-pull driver).
+    let (session, identity, loaded_ok) = resolve_cache_from_reads(
+        store.load_session_from_store(),
+        load_identity_from_store(store),
+    );
+    {
+        let mut g = cred_cache().write().unwrap_or_else(|e| e.into_inner());
+        if !g.loaded {
+            g.session = session;
+            g.identity = identity;
+            // Only mark the cache loaded when BOTH reads succeeded. On a read error we leave
+            // `loaded = false`; the next access (polled ~5s, no hot loop) retries. This is
+            // deliberately bounded — accesses are poll-driven, so there is no retry storm.
+            g.loaded = loaded_ok;
+        }
+    }
+    // Log AFTER the cache is populated (and the write lock released) so the trace reflects the
+    // resolved state, exactly once per boot — reporting a read error distinctly.
+    store.log_session_boot_trace(!loaded_ok);
+}
+
+/// Signed-in session, served from the in-memory cache (loaded from the store on first use).
+/// Reads NEVER hit the keychain after the initial warm-up (T020).
+pub fn load_session(store: &impl SessionStore) -> Result<Option<Session>, String> {
+    ensure_cache_loaded(store);
+    Ok(cred_cache()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .session
+        .clone())
+}
+
+/// Persist the session to the backing store AND refresh the cache in lock-step.
+pub fn store_session(store: &impl SessionStore, s: &Session) -> Result<(), String> {
+    store.store_session_to_store(s)?;
+    let mut g = cred_cache().write().unwrap_or_else(|e| e.into_inner());
+    g.session = Some(s.clone());
+    g.loaded = true;
+    Ok(())
+}
+
+/// Field-merge update of the CURRENT signed-in session (item 4), the cache-backed sibling of
+/// [`crate::session_file::update_session_wrapped`]. Re-reads the persisted session (bypassing the in-memory cache so
+/// a token the drain rotated concurrently is observed), applies `f` to merge only the caller-
+/// owned fields, writes it back, and refreshes the cache in lock-step. Used by commands that
+/// mutate a NARROW field set after a network round-trip (e.g. `sync_approve_device` owns
+/// `{roster_counter, roster_fingerprint}`) so they can never clobber the drain-rotated
+/// `{bearer, refresh_token}`. Returns the merged session.
+pub fn update_session<F: FnOnce(&mut Session)>(
+    store: &impl SessionStore,
+    f: F,
+) -> Result<Session, String> {
+    let merged = {
+        let _guard = session_store_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // Re-read from the BACKING STORE, not the cache: the drain persists a rotated token
+        // straight to the store, and the cache copy this command captured at entry is stale.
+        let mut s = store
+            .load_session_from_store()?
+            .ok_or_else(|| "not signed in".to_string())?;
+        f(&mut s);
+        store.store_session_to_store_locked(&s)?;
+        s
+    };
+    let mut g = cred_cache().write().unwrap_or_else(|e| e.into_inner());
+    g.session = Some(merged.clone());
+    g.loaded = true;
+    Ok(merged)
+}
+
+/// Device identity, served from the cache (loaded from the store on first use).
+pub fn load_identity(store: &impl SessionStore) -> Result<Option<DeviceIdentity>, String> {
+    ensure_cache_loaded(store);
+    Ok(cred_cache()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .identity
+        .clone())
+}
+
+/// Persist the identity to the backing store AND refresh the cache in lock-step.
+pub fn store_identity(store: &impl SessionStore, id: &DeviceIdentity) -> Result<(), String> {
+    store_identity_to_store(store, id)?;
+    let mut g = cred_cache().write().unwrap_or_else(|e| e.into_inner());
+    g.identity = Some(id.clone());
+    g.loaded = true;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::sample_session;
+    use crate::secrets::SecretStore;
+    use crate::session_file::*;
+    use crate::test_support::{sample_session, temp_enc_path, MemoryStore};
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    /// An app's store as it should be: the sealed file, with its key in memory.
+    struct SealedStore(KeychainSessionKeyStore<MemoryStore>, PathBuf);
+    impl SecretStore for SealedStore {
+        fn get(&self, account: &str) -> Result<Option<String>, String> {
+            self.0 .0.get(account)
+        }
+        fn set(&self, account: &str, value: &str) -> Result<(), String> {
+            self.0 .0.set(account, value)
+        }
+        fn delete(&self, account: &str, reason: &str) -> Result<(), String> {
+            self.0 .0.delete(account, reason)
+        }
+    }
+    impl SessionStore for SealedStore {
+        fn load_session_from_store(&self) -> Result<Option<Session>, String> {
+            load_session_wrapped(&self.0, &self.1)
+        }
+        fn store_session_to_store(&self, s: &Session) -> Result<(), String> {
+            store_session_wrapped(&self.0, &self.1, s)
+        }
+        fn store_session_to_store_locked(&self, s: &Session) -> Result<(), String> {
+            store_session_wrapped_locked(&self.0, &self.1, s)
+        }
+        fn clear_session_from_store(&self) -> Result<(), String> {
+            clear_session_wrapped(&self.0, &self.1)
+        }
+        fn log_session_boot_trace(&self, _read_error: bool) {}
+    }
+
+    /// Runs `a` and `b` 100 times each, at once. A save that waits for itself fails the test.
+    fn at_once(a: impl Fn(i64) + Send + 'static, b: impl Fn(i64) + Send + 'static) {
+        let (done, wait) = std::sync::mpsc::channel();
+        let jobs: [Box<dyn Fn(i64) + Send>; 2] = [Box::new(a), Box::new(b)];
+        for job in jobs {
+            let done = done.clone();
+            std::thread::spawn(move || {
+                (1..=100).for_each(job);
+                done.send(()).unwrap();
+            });
+        }
+        for _ in 0..2 {
+            wait.recv_timeout(Duration::from_secs(60))
+                .expect("both finish");
+        }
+    }
+
+    #[test]
+    fn saves_at_the_same_time_keep_one_whole_sign_in_and_lose_no_change() {
+        let path = temp_enc_path();
+        let key = KeychainSessionKeyStore(MemoryStore::default());
+        let store = Arc::new(SealedStore(key, path.clone()));
+        let saved = |s: &SealedStore| s.load_session_from_store().unwrap().expect("signed in");
+
+        // Two whole sign-ins: the file is one of them, never a mix and never unreadable.
+        let save = |email: &str| {
+            let (store, mut s) = (store.clone(), sample_session());
+            s.email = email.into();
+            s.bearer = email.into();
+            move |_| store_session(&*store, &s).unwrap()
+        };
+        at_once(save("a"), save("b"));
+        let s = saved(&store);
+        assert_eq!(s.email, s.bearer);
+
+        // Two changes to different fields: each is read again under the lock, so both stay.
+        let (list, token) = (store.clone(), store.clone());
+        at_once(
+            move |_| drop(update_session(&*list, |s| s.roster_counter += 1).unwrap()),
+            move |n| drop(update_session(&*token, |s| s.bearer = n.to_string()).unwrap()),
+        );
+        let s = saved(&store);
+        assert_eq!(s.roster_counter, sample_session().roster_counter + 100);
+        assert_eq!(s.bearer, "100");
+        store.clear_session_from_store().unwrap();
+        assert!(store.load_session_from_store().unwrap().is_none() && !path.exists());
+    }
 
     #[test]
     fn boot_read_error_leaves_cache_unloaded_for_retry() {

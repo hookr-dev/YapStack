@@ -90,7 +90,7 @@ use yapstack_sync_client::session_file::*;
 use yapstack_sync_client::sign_in::*;
 use yapstack_sync_client::types::*;
 use yapstack_sync_client::version::*;
-use yapstack_sync_client::B64;
+use yapstack_sync_client::{cache, identity, B64};
 
 const KEYCHAIN_SERVICE: &str = "dev.yapstack.app.sync";
 /// Session account name for the DEBUG plaintext dev-file store ONLY. In debug the whole
@@ -443,6 +443,25 @@ impl SecretStore for DesktopStore {
     }
 }
 
+/// Release builds seal the sign-in. A debug build is the exception: its dev file isn't sealed.
+impl SessionStore for DesktopStore {
+    fn load_session_from_store(&self) -> Result<Option<Session>, String> {
+        load_session_from_store()
+    }
+    fn store_session_to_store(&self, s: &Session) -> Result<(), String> {
+        store_session_to_store(s)
+    }
+    fn store_session_to_store_locked(&self, s: &Session) -> Result<(), String> {
+        store_session_to_store_locked(s)
+    }
+    fn clear_session_from_store(&self) -> Result<(), String> {
+        clear_session_from_store()
+    }
+    fn log_session_boot_trace(&self, read_error: bool) {
+        log_session_boot_trace(read_error)
+    }
+}
+
 // ----- Windows credential shim (R5) — wire-format helpers + FFI backend -----
 //
 // `keyring` 3.x's Windows backend hardcodes `Persist: CRED_PERSIST_ENTERPRISE`
@@ -745,43 +764,10 @@ fn log_session_boot_trace(read_error: bool) {
     });
 }
 
-/// Populate the cache from the backing store ONCE. Subsequent calls are a cheap flag check
-/// and never touch the store (hence never the keychain). Safe to call from any thread. The
-/// first call of the boot (whichever path reaches it) emits the once-per-boot session trace.
+// The shared functions on this app's store.
+
 fn ensure_cache_loaded() {
-    if cred_cache()
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .loaded
-    {
-        // Cache already warm (e.g. a sign-in write beat the boot read). Still guarantee the
-        // once-per-boot trace fires — it is idempotent and reads the current cache state.
-        log_session_boot_trace(false);
-        return;
-    }
-    // R10 fix 3: distinguish a genuine signed-out (`Ok(None)` → cache it) from a store READ
-    // FAILURE (`Err` → do NOT mark loaded, so a later poll-driven access retries). Previously
-    // `.ok().flatten()` collapsed both into a cached signed-out for the whole process lifetime,
-    // so one transient read wedged the session as signed-out until the next launch (stopping
-    // the drain — the incomplete-pull driver).
-    let (session, identity, loaded_ok) = resolve_cache_from_reads(
-        load_session_from_store(),
-        load_identity_from_store(&DesktopStore),
-    );
-    {
-        let mut g = cred_cache().write().unwrap_or_else(|e| e.into_inner());
-        if !g.loaded {
-            g.session = session;
-            g.identity = identity;
-            // Only mark the cache loaded when BOTH reads succeeded. On a read error we leave
-            // `loaded = false`; the next access (polled ~5s, no hot loop) retries. This is
-            // deliberately bounded — accesses are poll-driven, so there is no retry storm.
-            g.loaded = loaded_ok;
-        }
-    }
-    // Log AFTER the cache is populated (and the write lock released) so the trace reflects the
-    // resolved state, exactly once per boot — reporting a read error distinctly.
-    log_session_boot_trace(!loaded_ok);
+    cache::ensure_cache_loaded(&DesktopStore)
 }
 
 /// Boot hook (lib.rs setup): point the DEBUG file store at the app config dir and warm the
@@ -819,49 +805,16 @@ fn settle_store_at_start() {
     pairing_staged::apply_start_rules();
 }
 
-/// Signed-in session, served from the in-memory cache (loaded from the store on first use).
-/// Reads NEVER hit the keychain after the initial warm-up (T020).
 fn load_session() -> Result<Option<Session>, String> {
-    ensure_cache_loaded();
-    Ok(cred_cache()
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .session
-        .clone())
+    cache::load_session(&DesktopStore)
 }
 
-/// Persist the session to the backing store AND refresh the cache in lock-step.
 fn store_session(s: &Session) -> Result<(), String> {
-    store_session_to_store(s)?;
-    let mut g = cred_cache().write().unwrap_or_else(|e| e.into_inner());
-    g.session = Some(s.clone());
-    g.loaded = true;
-    Ok(())
+    cache::store_session(&DesktopStore, s)
 }
 
-/// Field-merge update of the CURRENT signed-in session (item 4), the cache-backed sibling of
-/// [`update_session_wrapped`]. Re-reads the persisted session (bypassing the in-memory cache so
-/// a token the drain rotated concurrently is observed), applies `f` to merge only the caller-
-/// owned fields, writes it back, and refreshes the cache in lock-step. Used by commands that
-/// mutate a NARROW field set after a network round-trip (e.g. `sync_approve_device` owns
-/// `{roster_counter, roster_fingerprint}`) so they can never clobber the drain-rotated
-/// `{bearer, refresh_token}`. Returns the merged session.
 fn update_session<F: FnOnce(&mut Session)>(f: F) -> Result<Session, String> {
-    let merged = {
-        let _guard = session_store_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        // Re-read from the BACKING STORE, not the cache: the drain persists a rotated token
-        // straight to the store, and the cache copy this command captured at entry is stale.
-        let mut s = load_session_from_store()?.ok_or_else(|| "not signed in".to_string())?;
-        f(&mut s);
-        store_session_to_store_locked(&s)?;
-        s
-    };
-    let mut g = cred_cache().write().unwrap_or_else(|e| e.into_inner());
-    g.session = Some(merged.clone());
-    g.loaded = true;
-    Ok(merged)
+    cache::update_session(&DesktopStore, f)
 }
 
 /// Write the session to the backing store while the caller already holds `session_store_lock`
@@ -898,23 +851,12 @@ pub fn current_device_fingerprint() -> Option<String> {
         .and_then(|s| s.device_fingerprint)
 }
 
-/// Device identity, served from the cache (loaded from the store on first use).
 fn load_identity() -> Result<Option<DeviceIdentity>, String> {
-    ensure_cache_loaded();
-    Ok(cred_cache()
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .identity
-        .clone())
+    cache::load_identity(&DesktopStore)
 }
 
-/// Persist the identity to the backing store AND refresh the cache in lock-step.
 fn store_identity(id: &DeviceIdentity) -> Result<(), String> {
-    store_identity_to_store(&DesktopStore, id)?;
-    let mut g = cred_cache().write().unwrap_or_else(|e| e.into_inner());
-    g.identity = Some(id.clone());
-    g.loaded = true;
-    Ok(())
+    cache::store_identity(&DesktopStore, id)
 }
 
 #[cfg(test)]
@@ -4859,51 +4801,8 @@ async fn devices_renewing(session: &Session) -> Result<DevicesResponse, String> 
     }
 }
 
-/// The SINGLE SOURCE OF TRUTH for this install's device identity (§7.1) — used by signup,
-/// login, recovery, the roster, and the drain. Returns `(ed25519_seed, client_id)`.
-///
-/// Resolution order:
-///  1. the persistent IDENTITY keychain entry, if present (survives sign-out);
-///  2. MIGRATION — an existing session entry's identity (a pre-upgrade install whose id
-///     lived only in the session), promoted into and persisted as the identity entry;
-///  3. a freshly minted `client_id` + Ed25519 seed, PERSISTED to the identity entry before
-///     returning so it is stable from now on.
-///
-/// Because the identity survives sign-out, a re-login on the SAME install presents the SAME
-/// `client_id` and is recognised as the existing device — NOT re-enrolled as PENDING. A
-/// genuinely NEW install has neither entry, so it mints a fresh id and DOES enrol as a
-/// PENDING device (§7.5) — the approval flow for a new machine (e.g. a Windows join) is
-/// unaffected.
 fn load_or_create_device_identity() -> Result<([u8; 32], Uuid), String> {
-    // 1. Authoritative identity entry.
-    if let Some(id) = load_identity()? {
-        if let Ok(seed) = id.seed() {
-            return Ok((seed, id.client_id));
-        }
-        // Corrupt identity entry — fall through and re-mint below.
-    }
-    // 2. Migrate a pre-upgrade session-only identity into the identity entry.
-    if let Some(s) = load_session()? {
-        if !s.device_sk_b64.is_empty() {
-            let id = DeviceIdentity {
-                client_id: s.client_id,
-                device_sk_b64: s.device_sk_b64,
-            };
-            if let Ok(seed) = id.seed() {
-                store_identity(&id)?;
-                return Ok((seed, id.client_id));
-            }
-        }
-    }
-    // 3. Fresh install: mint + persist so the id is stable across sign-out from now on.
-    let mut seed = [0u8; 32];
-    OsRng.fill_bytes(&mut seed);
-    let id = DeviceIdentity {
-        client_id: Uuid::new_v4(),
-        device_sk_b64: B64.encode(seed),
-    };
-    store_identity(&id)?;
-    Ok((seed, id.client_id))
+    identity::load_or_create_device_identity(&DesktopStore)
 }
 
 /// Build the UI status DTO for a signed-in session, fetching the live device index

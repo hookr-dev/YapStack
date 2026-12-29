@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The names of the saved entries, why one may be deleted, and the store an app provides.
+//! The names of the saved entries, why one may be deleted, and the stores an app provides.
+
+use crate::types::Session;
 
 /// Where an app keeps its few small secrets, by name: the system's secret store. Each app brings
 /// its own, and nothing in this crate chooses one.
@@ -8,6 +10,27 @@ pub trait SecretStore {
     fn set(&self, account: &str, value: &str) -> Result<(), String>;
     /// `reason` says why the entry goes, for the log line the store writes.
     fn delete(&self, account: &str, reason: &str) -> Result<(), String>;
+}
+
+/// Where an app saves the sign-in, which holds the vault key and is too large for some secret
+/// stores. An implementation must seal what it saves, as [`crate::session_file`] does, and keep
+/// the key in its [`SecretStore`]. It must never write a readable copy.
+///
+/// Saves are kept apart by [`crate::session_file::session_store_lock`], which a thread can't take
+/// twice. [`Self::store_session_to_store`] takes it. [`Self::store_session_to_store_locked`] is
+/// for a caller that holds it already, to read, change and save with no other save in between: it
+/// must not take the lock, or that caller waits for itself for ever.
+pub trait SessionStore: SecretStore {
+    /// `Ok(None)` means nobody is signed in. A store that couldn't be read is an `Err`, so that
+    /// the cache reads it again later.
+    fn load_session_from_store(&self) -> Result<Option<Session>, String>;
+    fn store_session_to_store(&self, s: &Session) -> Result<(), String>;
+    fn store_session_to_store_locked(&self, s: &Session) -> Result<(), String>;
+    /// Sign-out: removes the saved sign-in and its key. The device's identity stays.
+    fn clear_session_from_store(&self) -> Result<(), String>;
+    /// The one log line per start that says what was found, and where. Called on every read of
+    /// the cache, so an implementation writes it once.
+    fn log_session_boot_trace(&self, read_error: bool);
 }
 
 /// Session wrapping-key account (T029). Holds ONLY a base64-encoded random 32-byte
