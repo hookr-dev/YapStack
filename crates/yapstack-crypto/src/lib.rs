@@ -17,6 +17,7 @@ pub mod kdf;
 pub mod pairing;
 pub mod recovery;
 pub mod roster;
+pub mod rotation;
 pub mod sign;
 
 /// Envelope version byte (§11.1). `0x01` for this spec. Also the FIRST AAD field

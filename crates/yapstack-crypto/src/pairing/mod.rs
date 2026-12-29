@@ -120,7 +120,7 @@
 
 mod address;
 mod code;
-mod dh;
+pub(crate) mod dh;
 mod flow;
 mod proofs;
 mod wire;

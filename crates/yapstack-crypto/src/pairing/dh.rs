@@ -8,7 +8,7 @@ use snow::types::{Cipher, Dh, Hash, Random};
 use snow::Error;
 use subtle::ConstantTimeEq;
 
-pub(super) struct Resolver;
+pub(crate) struct Resolver;
 
 impl CryptoResolver for Resolver {
     fn resolve_rng(&self) -> Option<Box<dyn Random>> {
