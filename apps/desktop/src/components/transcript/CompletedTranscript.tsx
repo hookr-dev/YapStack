@@ -24,10 +24,10 @@ function Bar({ text, children }: { text: string; children: ReactNode }) {
       aria-label="Copied lines"
       className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-1.5 text-xs text-muted-foreground"
     >
-      <p role="status" className="min-w-40 flex-1">
+      <p role="status" className="min-w-0 flex-1 basis-40">
         {text}
       </p>
-      <div className="flex shrink-0 items-center gap-1">{children}</div>
+      <div className="flex flex-wrap items-center gap-1">{children}</div>
     </div>
   );
 }

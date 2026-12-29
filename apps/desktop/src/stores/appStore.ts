@@ -1084,6 +1084,10 @@ async function recordingsLeftAfterDelete(files: RecordingFile[]): Promise<string
   return result.data;
 }
 
+const KEPT_DICTATIONS_TOAST = "dictation-audio-cleanup";
+/** The dictations that toast is about. */
+let keptDictations: string[] = [];
+
 /**
  * Deletes one dictation, or with null all of them, audio first. A dictation
  * whose audio couldn't be deleted stays, because its row is the only record of
@@ -1098,13 +1102,18 @@ async function deleteDictationsWithAudio(id: string | null): Promise<void> {
   );
   const kept = dictations.filter((d) => left.has(d.path)).map((d) => d.id);
   await removeDictationRows(dictations.filter((d) => !left.has(d.path)).map((d) => d.id));
-  if (kept.length === 0) return;
+  if (kept.length === 0) {
+    keptDictations = id === null ? [] : keptDictations.filter((k) => k !== id);
+    if (keptDictations.length === 0) toast.dismiss(KEPT_DICTATIONS_TOAST);
+    return;
+  }
+  keptDictations = kept;
   toast.error(
     kept.length === 1
       ? "A dictation was kept because its audio couldn't be deleted"
       : `${kept.length.toLocaleString()} dictations were kept because their audio couldn't be deleted`,
     {
-      id: "dictation-audio-cleanup",
+      id: KEPT_DICTATIONS_TOAST,
       duration: 15_000,
       // The way out when the audio can never be deleted here.
       action: {

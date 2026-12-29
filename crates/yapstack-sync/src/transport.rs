@@ -449,7 +449,7 @@ impl HttpTransport {
     }
 
     /// Current access token, cloned for one request. Never logged.
-    fn bearer(&self) -> String {
+    pub fn bearer(&self) -> String {
         self.bearer
             .read()
             .unwrap_or_else(|e| e.into_inner())

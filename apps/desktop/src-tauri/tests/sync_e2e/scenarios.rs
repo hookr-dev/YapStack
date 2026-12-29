@@ -20,6 +20,7 @@ pub const ALL: &[(&str, Scenario)] = &[
     ("storage-down", storage_down),
     ("removed-device", removed_device),
     ("expired-approval", expired_approval),
+    ("quiet-renewal", quiet_renewal),
     ("lost-renewal", lost_renewal),
     ("stream-expiry", stream_expiry),
     ("password-change", password_change),
@@ -709,6 +710,68 @@ fn expired_approval(w: &mut World, r: &mut Report) -> Result<(), String> {
             has(w, c, &note, "for whoever joins"),
             "approved with sync off, it gets everything",
         );
+        Ok(())
+    })();
+    w.own()?.set_clock("+0")?;
+    result
+}
+
+/// A sign-in token runs out while the app is in use, as it does every 15 minutes. Nothing shows.
+fn quiet_renewal(w: &mut World, r: &mut Report) -> Result<(), String> {
+    let url = w.own()?.url.clone();
+    let mut account = w.account(&url);
+    let result = (|| {
+        let a = w.first_device("first", &mut account)?;
+        let b = w.device("second")?;
+        w.join(b, a, &account)?;
+        w.write_note(a, "before")?;
+        w.settle(&url, &account, &[a, b], SOON)?;
+
+        // Every renewal leaves a new token at the relay.
+        let tokens = |w: &mut World| -> Result<Vec<i64>, String> {
+            [a, b]
+                .map(|dev| {
+                    let client = w.on(dev).client_id()?;
+                    w.own()?.number(&format!(
+                        "SELECT count(*) FROM refresh_tokens WHERE client_id = '{client}'"
+                    ))
+                })
+                .into_iter()
+                .collect()
+        };
+        let before = tokens(w)?;
+        let spent = [w.on(a).bearer()?, w.on(b).bearer()?];
+        expire_tokens(w, "+20m", &[a, b])?;
+        let mut shown = None;
+        let until = std::time::Instant::now() + Duration::from_secs(12);
+        while std::time::Instant::now() < until {
+            for dev in [a, b] {
+                let status = w.on(dev).status()?;
+                if status["phase"] == json!("auth_expired") || !status["lastError"].is_null() {
+                    shown.get_or_insert(status);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        r.check(
+            ensure(shown.is_none(), || format!("{shown:?}")),
+            "neither app shows a problem",
+        );
+        let renewed = [w.on(a).bearer()?, w.on(b).bearer()?];
+        r.check(
+            ensure(spent[0] != renewed[0] && spent[1] != renewed[1], || {
+                "a token is still the old one".into()
+            }),
+            "both have renewed",
+        );
+        let made: Vec<i64> = tokens(w)?.iter().zip(&before).map(|(n, b)| n - b).collect();
+        r.check(
+            ensure(made == [1, 1], || format!("{made:?} renewals")),
+            "each renewed once",
+        );
+        let after = w.write_note(b, "after")?;
+        w.settle(&url, &account, &[a, b], SOON)?;
+        r.check(has(w, a, &after, "after"), "and they still sync");
         Ok(())
     })();
     w.own()?.set_clock("+0")?;
