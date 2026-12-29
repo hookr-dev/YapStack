@@ -6264,17 +6264,8 @@ async fn http_get_devices(session: &Session) -> Result<DevicesResponse, String> 
 /// The relay won't renew the sign-in. The status shows it as the `auth_expired` phase.
 const SIGN_IN_EXPIRED: &str = "Your sign-in expired. Sign in again.";
 
-/// [`http_get_devices`], first renewing an expired sign-in if sync is off. Once sync is on its
-/// drain does that, but a device can wait for approval much longer than an access token lasts.
-async fn devices_for_status(session: &Session) -> Result<DevicesResponse, String> {
-    if session.sync_enabled {
-        http_get_devices(session).await
-    } else {
-        devices_renewing(session).await
-    }
-}
-
-/// [`http_get_devices`], renewing the sign-in if it expired.
+/// [`http_get_devices`], renewing the sign-in if it expired. That happens every 15 minutes, so
+/// only a refused renewal, or a refusal after it, is worth showing.
 async fn devices_renewing(session: &Session) -> Result<DevicesResponse, String> {
     match http_get_devices(session).await {
         Err(e) if e.starts_with("relay error 401") => {
@@ -6414,7 +6405,7 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
     let mut declined = was_declined(session).unwrap_or(false);
     let mut fingerprints: std::collections::HashMap<Uuid, String> =
         std::collections::HashMap::new();
-    match devices_for_status(session).await {
+    match devices_renewing(session).await {
         Ok(devs) => {
             let offers_decline = devs.devices.iter().any(|d| d.status == "pending")
                 && relay_offers_decline(&session.server_url).await;
@@ -6939,7 +6930,7 @@ pub async fn sync_status() -> Result<SyncStatusDto, String> {
 /// Sync page reads the same device index and shows the waiting state instead of the
 /// control; this is the decision at the command boundary.
 async fn require_approved(session: &Session) -> Result<(), String> {
-    let devices = devices_for_status(session).await?;
+    let devices = devices_renewing(session).await?;
     let me = devices
         .devices
         .iter()
@@ -11216,6 +11207,8 @@ mod tests {
             listed: u32,
             /// Takes renewals and never answers them.
             silent: bool,
+            /// Refuses the renewed tokens too.
+            refuses: bool,
         }
 
         fn serve(me: Uuid) -> (String, Arc<Mutex<Relay>>) {
@@ -11254,8 +11247,9 @@ mod tests {
                         if let Some(f) = &relay.while_listing {
                             f();
                         }
-                        let valid =
-                            head.contains("bearer access-") && !head.contains("bearer access-0\r");
+                        let valid = head.contains("bearer access-")
+                            && !head.contains("bearer access-0\r")
+                            && !relay.refuses;
                         valid.then(|| {
                             serde_json::json!({ "devices": [{
                                 "client_id": me,
@@ -11277,32 +11271,33 @@ mod tests {
             (url, relay)
         }
 
+        fn sign_in(url: String) -> Session {
+            let session = Session {
+                server_url: url,
+                email: "waiting@example.com".into(),
+                vault_key_b64: B64.encode([1u8; 32]),
+                epoch: 0,
+                tenant_id: Uuid::nil(),
+                bearer: "access-0".into(),
+                refresh_token: Some("refresh-0".into()),
+                device_fingerprint: None,
+                sync_enabled: false,
+                client_id: Uuid::from_u128(7),
+                device_sk_b64: B64.encode([7u8; 32]),
+                salt_enc_b64: None,
+                roster_counter: 0,
+                roster_fingerprint: None,
+            };
+            store_session(&session).unwrap();
+            session
+        }
+
         /// One test, because the signed-in session is shared by the whole process.
         #[tokio::test]
         async fn the_sign_in_is_renewed_so_approval_is_noticed_and_sync_can_start() {
             let _slot = SESSION_SLOT.lock().await;
             use_test_store();
             let me = Uuid::from_u128(7);
-            let sign_in = |url: String| {
-                let session = Session {
-                    server_url: url,
-                    email: "waiting@example.com".into(),
-                    vault_key_b64: B64.encode([1u8; 32]),
-                    epoch: 0,
-                    tenant_id: Uuid::nil(),
-                    bearer: "access-0".into(),
-                    refresh_token: Some("refresh-0".into()),
-                    device_fingerprint: None,
-                    sync_enabled: false,
-                    client_id: me,
-                    device_sk_b64: B64.encode([7u8; 32]),
-                    salt_enc_b64: None,
-                    roster_counter: 0,
-                    roster_fingerprint: None,
-                };
-                store_session(&session).unwrap();
-                session
-            };
 
             let (url, relay) = serve(me);
             let expired = sign_in(url);
@@ -11391,6 +11386,55 @@ mod tests {
                 .expect("both give up");
             assert!(status.last_error.is_some() && enable.is_err());
             assert!(load_session().unwrap().unwrap().refresh_token.is_some());
+            clear_session().unwrap();
+        }
+
+        /// With sync on, a token running out is no news, and everything else still is.
+        #[tokio::test]
+        async fn with_sync_on_only_a_real_failure_shows() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            DRAIN_HEALTH.reset();
+            let me = Uuid::from_u128(7);
+            let syncing = |url: String| {
+                let session = Session {
+                    sync_enabled: true,
+                    ..sign_in(url)
+                };
+                store_session(&session).unwrap();
+                session
+            };
+
+            let (url, relay) = serve(me);
+            relay.lock().unwrap().approved = true;
+            let status = build_status_dto(&syncing(url)).await;
+            assert_eq!(
+                (status.phase.as_str(), status.last_error),
+                ("connected", None)
+            );
+            assert_eq!(status.roster.len(), 1);
+            assert_eq!(relay.lock().unwrap().renewals, 1);
+
+            // The renewal is refused.
+            let (url, relay) = serve(me);
+            relay.lock().unwrap().ended = true;
+            let status = build_status_dto(&syncing(url)).await;
+            assert_eq!(status.phase, "auth_expired");
+
+            // The renewed token is refused as well. It doesn't keep trying.
+            let (url, relay) = serve(me);
+            relay.lock().unwrap().refuses = true;
+            let status = build_status_dto(&syncing(url)).await;
+            assert!(status.last_error.unwrap().starts_with("relay error 401"));
+            assert_eq!(relay.lock().unwrap().renewals, 1);
+
+            // The relay is down.
+            let gone = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", gone.local_addr().unwrap());
+            drop(gone);
+            let status = build_status_dto(&syncing(url)).await;
+            assert_eq!(status.phase, "connected");
+            assert!(status.last_error.is_some());
             clear_session().unwrap();
         }
     }
