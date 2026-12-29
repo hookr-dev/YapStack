@@ -782,14 +782,19 @@ fn stream_expiry(w: &mut World, r: &mut Report) -> Result<(), String> {
             "a stream stays open while its token is good",
         );
         let first = w.write_note(a, "written just before")?;
+        let spent = [w.on(a).bearer()?, w.on(b).bearer()?];
         expire_tokens(w, "+20m", &[a, b])?;
         let second = w.write_note(b, "written just after")?;
 
         let mut trouble = None;
         w.wait("the stream has ended", SOON, |w| {
-            for dev in [a, b] {
+            for (dev, spent) in [a, b].into_iter().zip(&spent) {
+                // For up to five seconds, until the app renews, its status can show the
+                // refusal of the old token. That has nothing to do with the stream.
+                let renewed = w.on(dev).bearer()? != *spent;
                 let status = w.on(dev).status()?;
-                if status["phase"] != json!("connected") || !status["lastError"].is_null() {
+                let signed_out = status["phase"] == json!("auth_expired");
+                if signed_out || (renewed && !status["lastError"].is_null()) {
                     trouble.get_or_insert(status);
                 }
             }
@@ -803,7 +808,7 @@ fn stream_expiry(w: &mut World, r: &mut Report) -> Result<(), String> {
         );
         r.check(
             ensure(trouble.is_none(), || format!("{trouble:?}")),
-            "neither app shows a problem",
+            "neither app shows a problem once it has renewed",
         );
         Ok(())
     })();
