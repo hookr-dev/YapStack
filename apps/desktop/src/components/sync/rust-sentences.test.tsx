@@ -1,21 +1,24 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
-import syncRs from "../../../src-tauri/src/sync.rs?raw";
 import { ActionError, InlineError } from "./ConfirmAction";
 
 // What a format placeholder can hold at worst: another error, with a technical shape.
 const QUOTED = "database is locked (os error 32)";
 
-// The part of `sync.rs` that moved to the crate the apps share.
-const SHARED = import.meta.glob<string>("../../../../../crates/yapstack-sync-client/src/**/*.rs", {
-  query: "?raw",
-  import: "default",
-  eager: true,
-});
+// The desktop's sync code, and the crate the apps share.
+const SOURCES = import.meta.glob<string>(
+  [
+    "../../../src-tauri/src/sync.rs",
+    "../../../src-tauri/src/sync_*.rs",
+    "!../../../src-tauri/src/sync_*_tests.rs",
+    "../../../../../crates/yapstack-sync-client/src/**/*.rs",
+  ],
+  { query: "?raw", import: "default", eager: true },
+);
 
 /** How many sentences the sources below hold. Change it when you add or remove one. If it fell
  *  because code moved to another file, read that file here too. */
-const EXPECTED = 31;
+const EXPECTED = 83;
 
 /** The sentences the source writes for people, read from it so that new or reworded ones are
  *  covered: string literals that end with a full stop, outside tests, comments and logs. */
@@ -30,7 +33,7 @@ function sentencesIn(source: string): string[] {
   return written.map((l) => l.replace(/\{[^}]*\}/g, QUOTED));
 }
 
-const sentences = [...new Set([syncRs, ...Object.values(SHARED)].flatMap(sentencesIn))];
+const sentences = [...new Set(Object.values(SOURCES).flatMap(sentencesIn))];
 
 afterEach(cleanup);
 

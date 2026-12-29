@@ -44,6 +44,8 @@ const SCOPES = {
   ],
 };
 const FRONTEND_EXCLUDED = "apps/desktop/src-tauri/";
+// The exception: an interface test reads the sentences these files write for people.
+const FRONTEND_READS = /^apps\/desktop\/src-tauri\/src\/sync(_\w+)?\.rs$/;
 
 // The one registry of repo-hygiene checks. `pnpm check` (via `check:repo`),
 // `check:changed` and CI's Rust Format job all run this list.
@@ -60,7 +62,8 @@ function scopesOf(path) {
   return {
     rust: SCOPES.rust.some((p) => matches(path, p)),
     frontend:
-      !path.startsWith(FRONTEND_EXCLUDED) && SCOPES.frontend.some((p) => matches(path, p)),
+      FRONTEND_READS.test(path) ||
+      (!path.startsWith(FRONTEND_EXCLUDED) && SCOPES.frontend.some((p) => matches(path, p))),
   };
 }
 

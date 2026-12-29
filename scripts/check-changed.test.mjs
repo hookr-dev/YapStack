@@ -36,6 +36,8 @@ test("files the Rust and interface tests both read select both", () => {
     "crates/yapstack-library/vectors/speaker_labels.json",
     "crates/yapstack-schema/vectors/device_types.json",
     "crates/yapstack-sync-client/src/relay.rs",
+    "apps/desktop/src-tauri/src/sync.rs",
+    "apps/desktop/src-tauri/src/sync_pairing.rs",
   ]) {
     assert.equal(scopes(file), "rust=true\nfrontend=true\n");
   }
