@@ -342,10 +342,16 @@ async fn recovery_goes_back_only_as_far_as_the_last_shared_checkpoint() {
     }
     for d in [&a, &b, &c] {
         d.sync(&relay).await;
-        let moved =
-            d.db.conn()
-                .execute("UPDATE _yapstack_relay_checkpoints SET hour = hour - 1", [])
-                .unwrap();
+        // One checkpoint, an hour old, even when the clock passed the hour since the test began.
+        let conn = d.db.conn();
+        conn.execute(
+            "DELETE FROM _yapstack_relay_checkpoints WHERE changeset_seq < 20",
+            [],
+        )
+        .unwrap();
+        let moved = conn
+            .execute("UPDATE _yapstack_relay_checkpoints SET hour = hour - 1", [])
+            .unwrap();
         assert_eq!(moved, 1);
     }
     for n in 0..5 {
