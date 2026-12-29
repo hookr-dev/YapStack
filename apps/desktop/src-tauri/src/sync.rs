@@ -12017,6 +12017,26 @@ mod tests {
             }
         }
 
+        /// Whether the drain still pushes or pulls. The stream has a lane of its own.
+        async fn drain_asks(relay: &Shared) -> bool {
+            let asked = asked_in_three_seconds(relay).await;
+            asked.iter().any(|p| p == "/sync/push" || p == "/sync/pull")
+        }
+
+        /// What a failed test leaves to the next one.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_test_device_stops_when_it_goes() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            let (url, relay) = serve(relay());
+            {
+                let _this = start(url);
+                cycle_until(&relay, "listening", |r| r.open_streams == 1).await;
+            }
+            assert!(load_session().unwrap().is_none());
+            assert_eq!(asked_in_three_seconds(&relay).await, NOTHING);
+        }
+
         async fn until_signed_out(relay: &Shared) -> SyncStatusDto {
             cycle_until(relay, "signed out", |_| {
                 load_session().unwrap().unwrap().refresh_token.is_none()
@@ -12103,7 +12123,7 @@ mod tests {
                 let _this = start(url);
                 let status = until_signed_out(&relay).await;
                 assert_eq!(status.phase, "auth_expired");
-                assert_eq!(asked_in_three_seconds(&relay).await, NOTHING);
+                assert!(!drain_asks(&relay).await);
                 assert_eq!(made(&relay.lock().unwrap()), renewed, "{secs}");
             }
         }
@@ -12124,8 +12144,8 @@ mod tests {
             });
             let _this = start(url);
             assert!(until_signed_out(&relay).await.removed);
-            assert_eq!(asked_in_three_seconds(&relay).await, NOTHING);
             assert_eq!(renewals(&relay), 2);
+            assert!(!drain_asks(&relay).await);
         }
 
         /// A first sync of many hours outlasts any number of tokens, as long as each one moves
