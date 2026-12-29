@@ -577,7 +577,7 @@ Flow:
 > keys, not merely re-wrapping. v1 specifies the key-rotation mechanism; the
 > content-re-encrypt sweep is a documented follow-on and the rotation UI ships later.
 
-> **A13 — rotation as it can be built (amendment, owner-ratified 2026-12-28; not built, §16).** It
+> **A13 — rotation as it can be built (amendment, owner-ratified 2026-12-28; partly built, §16).** It
 > changes the flow above:
 >
 > - **Step 2:** the wraps bind tenant and epoch (§16.2, amending §4.2 and §4.3; epoch 0 keeps the
@@ -982,7 +982,7 @@ subsequent device joins via the ceremony below.
 > rosters; this amendment removes a server-side refusal that protected nothing the code
 > holder did not already have, and adds no new capability to a password-only attacker.
 >
-> **A13 (amendment, owner-ratified 2026-12-28; not built, §16):** recovery keeps requiring the
+> **A13 (amendment, owner-ratified 2026-12-28; partly built, §16):** recovery keeps requiring the
 > stored epoch and doesn't rotate by itself. After it, the app offers to remove devices the user no
 > longer has, and that rotates.
 
@@ -2144,7 +2144,7 @@ but the relay has no rule that allows it. That needs its own amendment, and PD8 
 before phones can be paired. Until then the Sync page SHOULD ask from time to time whether the user still
 has the recovery code.
 
-> **A13 and A14 (amendments, owner-ratified 2026-12-28, §16; A13 is not built).** They change
+> **A13 and A14 (amendments, owner-ratified 2026-12-28, §16; A13 is partly built).** They change
 > this section as follows:
 >
 > - **Removing a device** then rotates the vault key (§16.8). The second limit above ends: the
@@ -2516,18 +2516,21 @@ everything and breaks X25519 later still lacks `K_from`, unless they also have t
 - Both sides use the X25519 step that refuses an all-zero result (`pairing/dh.rs`, §15.5).
 - Every signature by a device key is checked with strict verification, as A10 and §15.8 do today.
 
-> **One key for signing and key agreement: reviewed 2026-12-29, sound with conditions.** This is an
-> argument, not a proof. Noise revision 34 §14 says a static key should not be used outside Noise.
-> This departs from it: the same key signs sign-in, pairing, rotation and recovery-code proofs. The
-> case for it is Thormarker (§16.12): joint security in the random oracle model for Ed25519 and an
-> X25519-based KEM with a KDF similar to HKDF-Extract. That the result for that KEM carries over to
-> `Npsk0` was argued, not checked line by line. The conditions:
+> **One key for signing and key agreement: argued, not yet checked against the paper.** Noise
+> revision 34 §14 says a static key should not be used outside Noise. This departs from it: the same
+> key signs sign-in, pairing, rotation and recovery-code proofs. The case for it is Thormarker
+> (§16.12), by its abstract: joint security in the random oracle model for Ed25519 and an X25519-based
+> KEM with a KDF similar to HKDF-Extract. Neither the author of this section nor its reviewer has
+> read the paper. That it covers this construction, and that its result carries over to `Npsk0`, is
+> argued only. Someone MUST check both against the paper before any device changes a key (step 7 of
+> §16.12). The argument needs these conditions:
 >
 > - The device key MUST NOT get a second Diffie-Hellman use: no raw output, no other Noise pattern,
 >   and no KDF that leaves out the transcript.
 > - Signing MUST stay standard, deterministic Ed25519 (RFC 8032).
-> - Against the removed device the `psk` adds nothing, because that device can compute it. There the
->   result rests on the Diffie-Hellman exchange alone.
+>
+> A limit: against the removed device the `psk` adds nothing, because that device can compute it.
+> There the result rests on the Diffie-Hellman exchange alone.
 
 ### 16.5 What a receiver checks
 
@@ -2890,8 +2893,11 @@ place of the trust-model test of §15.13.
 5. Relay: rotation, `GET /account/keys`, epoch and level checks, `wrapped_keyring` at sign-in,
    phones, `key_rotation`. Migration 0021. (Built. No app uses it yet.)
 6. Engine and desktop: everything in level 2, claimed in the last commit. **Released before step
-   7.**
-7. Desktop: Remove rotates, and Change the key.
+   7.** Needs a test from a real saved anchor to the refusal of a list that brings back a removed
+   device (§16.5), with the removed devices of every anchor for the address and email, forgotten
+   ones included.
+7. Desktop: Remove rotates, and Change the key. **First, someone checks §16.4 against Thormarker's
+   paper**: that it covers this construction, and that its result carries over to `Npsk0`.
 
 The iPhone app joins after step 7, at level 2 from its first version.
 

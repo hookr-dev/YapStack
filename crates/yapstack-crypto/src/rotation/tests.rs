@@ -16,6 +16,7 @@ use super::envelope::{
 use super::RotationError as E;
 use super::*;
 use crate::aead::{lp, seal_committing};
+use crate::fingerprint::DeviceFingerprint;
 use crate::roster::RosterDeviceEntry;
 use crate::{hkdf, VERSION};
 
@@ -819,7 +820,7 @@ impl Served {
         self.adopt_after_removing(&[])
     }
 
-    fn adopt_after_removing(&self, removed_devices: &[String]) -> Result<Adopted, E> {
+    fn adopt_after_removing(&self, removed_devices: &[DeviceFingerprint]) -> Result<Adopted, E> {
         // A key only this device still has, from before a restored relay.
         let mut keyring = Keyring::new();
         keyring.add(FIRST, &[1; 32]);
@@ -987,12 +988,14 @@ fn kc4_a_receiver_adopts_only_a_valid_chain() {
         assert_eq!(served.adopt().err(), Some(expected), "{name}");
     }
     // By key, so another id doesn't help. The fingerprints were made outside this crate.
-    let (a, b) = ("25ETQ2D5M6ZGUEA7".to_owned(), "KWKGWVA6F5AOSYVR".to_owned());
+    let [a, b] = ["25ETQ2D5M6ZGUEA7", "KWKGWVA6F5AOSYVR"].map(|f| f.parse().unwrap());
     for served in [
         rotated(3),
         rotated(3).relist(|l| l.devices[1] = device([9; 16], &b_seed())),
+        // This device's own id twice, the second time with the removed key.
+        rotated(3).relist(|l| l.devices[1] = device(A, &b_seed())),
     ] {
-        let adopted = served.adopt_after_removing(&[a.clone(), b.clone()]);
+        let adopted = served.adopt_after_removing(&[a, b]);
         assert_eq!(adopted.err(), Some(E::BringsBackRemoved));
         assert!(
             served
