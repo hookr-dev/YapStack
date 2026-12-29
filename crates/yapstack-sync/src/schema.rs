@@ -518,6 +518,38 @@ pub fn crr_tables(conn: &Connection) -> Result<Vec<String>, SyncError> {
     Ok(out)
 }
 
+/// The rows of CRR tables that have a value over `bytes`, as `(table, packed key)`.
+pub(crate) fn rows_with_value_over(
+    conn: &Connection,
+    bytes: usize,
+) -> Result<Vec<(String, Vec<u8>)>, SyncError> {
+    let mut found = Vec::new();
+    for table in crr_tables(conn)? {
+        let mut cols = table_columns(conn, &table)?;
+        cols.sort_by_key(|c| c.pk);
+        let (values, key): (Vec<_>, Vec<_>) = cols.iter().partition(|c| c.pk == 0);
+        if values.is_empty() {
+            continue;
+        }
+        let list = |cols: &[&ColInfo], sep: &str, f: &dyn Fn(&str) -> String| {
+            cols.iter()
+                .map(|c| f(&c.name))
+                .collect::<Vec<_>>()
+                .join(sep)
+        };
+        let sql = format!(
+            "SELECT crsql_pack_columns({}) FROM \"{table}\" WHERE {}",
+            list(&key, ", ", &|c| format!("\"{c}\"")),
+            list(&values, " OR ", &|c| format!("octet_length(\"{c}\") > ?1")),
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        for pk in stmt.query_map([bytes as i64], |r| r.get(0))? {
+            found.push((table.clone(), pk?));
+        }
+    }
+    Ok(found)
+}
+
 /// Of the three triggers cr-sqlite generates per CRR table (`triggers.rs:12-20`), the two
 /// whose existence nothing else proves. ALL three must still exist: `is_crr` here probes
 /// the clock table, and cr-sqlite's own `is_crr` probes only `__crsql_itrig`

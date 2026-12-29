@@ -11,7 +11,7 @@
 use base64::Engine;
 use rusqlite::Connection;
 
-use crate::change::{read_local_changes_since, ChangeRow, Changeset};
+use crate::change::{ChangeRow, Changeset, LocalChanges};
 use crate::crypto::ChangesetCipher;
 use crate::held;
 use crate::quarantine::{merge_changeset, replay_pending};
@@ -21,7 +21,7 @@ use crate::state;
 use crate::transport::SyncTransport;
 use crate::SyncError;
 use yapstack_common::sync::{
-    PushChange, PushRequest, SyncCapabilityLevels, MAX_PUSH_BYTES, MAX_PUSH_CHANGES,
+    PushAck, PushChange, PushRequest, SyncCapabilityLevels, MAX_PUSH_BYTES, MAX_PUSH_CHANGES,
 };
 use yapstack_common::write_turnstile::WriteTurnstile;
 
@@ -50,6 +50,11 @@ const CHUNK_ROWS: usize = 5_000;
 /// plaintext → ~0.5 MiB ciphertext → ~0.68 MiB base64, comfortably below the per-request
 /// budget, so several entries still fit in one `POST /sync/push`.
 const CHUNK_PLAINTEXT_BUDGET: usize = 512 * 1024;
+
+/// How many bytes of changes one capture reads into memory at a time (encoded; as rows they
+/// take two to three times that). A library's first capture is hundreds of MiB. Small in unit
+/// tests, so that they cross it.
+const CAPTURE_READ_BYTES: usize = if cfg!(test) { 1 << 20 } else { 16 << 20 };
 
 /// How much base64 ciphertext one push batches together. Only an entry sent on its own may be
 /// bigger, up to the relay's cap ([`MAX_PUSH_BYTES`] raw; [`crate::held`] keeps back what
@@ -584,56 +589,83 @@ pub(crate) fn enqueue_local_with(
     ensure_outbox_table(conn)?;
     let wm = state::push_watermark(conn)?;
     hold_oversized_entries(conn, cipher, client_id, turnstile)?;
-    let rows = read_local_changes_since(conn, wm)?.rows;
-    let read_through = rows.last().map_or(wm, |r| r.db_version);
-    let chunks = {
-        let _turn = turnstile.acquire();
-        plan_capture_chunks(held::hold_back(conn, rows)?)
-    };
-    let mut assigned = Vec::with_capacity(chunks.len());
+    let mut assigned = Vec::new();
     let mut committed_wm = wm;
-    let mut pending = chunks.into_iter().peekable();
-    while let Some(chunk) = pending.next() {
-        let next_first = pending.peek().and_then(|c| c.first()).map(|r| r.db_version);
-        // Monotonic by construction (rows are ordered and every db_version here is > wm), but
-        // clamp anyway so the watermark can never rewind on a surprising input.
-        let next_wm = chunk_commit_watermark(&chunk, next_first).filter(|v| *v > committed_wm);
+    let mut read_through = wm;
+    let mut changes = LocalChanges::after(conn, wm)?;
+    // The last chunk of a piece waits for the next piece, which may continue its `db_version`.
+    let mut carried: Vec<ChangeRow> = Vec::new();
+    while !changes.finished() {
+        // Read before the rows, so every local write below it is among them. The version itself
+        // stays unread: `crsql_commit_alter` stamps the values it backfills with the current one.
+        let version: i64 = conn.query_row("SELECT crsql_db_version()", [], |r| r.get(0))?;
+        let first = read_through == wm;
+        let rows = changes.next(conn, CAPTURE_READ_BYTES)?;
+        read_through = rows.last().map_or(read_through, |r| r.db_version);
+        if changes.finished() {
+            read_through = read_through.max(version - 1);
+        }
+        if first && !changes.finished() {
+            held::hold_ahead(conn, turnstile)?;
+        }
+        {
+            let _turn = turnstile.acquire();
+            carried.extend(held::hold_back(conn, rows)?);
+        }
+        let mut chunks = plan_capture_chunks(std::mem::take(&mut carried));
+        if !changes.finished() {
+            carried = chunks.pop().unwrap_or_default();
+        }
+        let mut pending = chunks.into_iter().peekable();
+        while let Some(chunk) = pending.next() {
+            let next_first = pending
+                .peek()
+                .unwrap_or(&carried)
+                .first()
+                .map(|r| r.db_version);
+            // Monotonic by construction (rows are ordered and every db_version here is > wm),
+            // but clamp anyway so the watermark can never rewind on a surprising input.
+            let next_wm = chunk_commit_watermark(&chunk, next_first).filter(|v| *v > committed_wm);
 
-        // BEGIN IMMEDIATE: grab the write lock up front. This capture path READS then WRITES the
-        // `client_seq` counter (state::next_client_seq) AND the outbox, all in one transaction. A
-        // DEFERRED transaction takes the write lock only at the first write, so a second connection
-        // (drain vs. capture) that read the same counter could force a read-then-write upgrade into
-        // `SQLITE_BUSY` or a primary-key conflict on `client_seq`. IMMEDIATE + the connection's
-        // `busy_timeout` (crsqlite::apply_sync_pragmas) makes the two writers serialize cleanly
-        // (T023 Judge). `new_unchecked` because we hold only a `&Connection` here, not `&mut`.
-        //
-        // The write turn is taken BEFORE `BEGIN` and released after `COMMIT`: SQLite's busy
-        // handler lets this loop re-take the lock microseconds after each commit, ahead of a
-        // writer that is already waiting, so without the turnstile that writer can wait out its
-        // whole busy_timeout across a long backlog. Each chunk draws a fresh ticket, behind
-        // every writer already queued.
-        let turn = turnstile.acquire();
-        let tx =
-            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
-        assigned.push(insert_chunk(
-            &tx,
-            cipher,
-            client_id,
-            schema_version,
-            engine_version,
-            chunk,
-        )?);
-        if let Some(v) = next_wm {
-            state::set_push_watermark(&tx, v)?;
+            // BEGIN IMMEDIATE: grab the write lock up front. This capture path READS then WRITES the
+            // `client_seq` counter (state::next_client_seq) AND the outbox, all in one transaction. A
+            // DEFERRED transaction takes the write lock only at the first write, so a second connection
+            // (drain vs. capture) that read the same counter could force a read-then-write upgrade into
+            // `SQLITE_BUSY` or a primary-key conflict on `client_seq`. IMMEDIATE + the connection's
+            // `busy_timeout` (crsqlite::apply_sync_pragmas) makes the two writers serialize cleanly
+            // (T023 Judge). `new_unchecked` because we hold only a `&Connection` here, not `&mut`.
+            //
+            // The write turn is taken BEFORE `BEGIN` and released after `COMMIT`: SQLite's busy
+            // handler lets this loop re-take the lock microseconds after each commit, ahead of a
+            // writer that is already waiting, so without the turnstile that writer can wait out its
+            // whole busy_timeout across a long backlog. Each chunk draws a fresh ticket, behind
+            // every writer already queued.
+            let turn = turnstile.acquire();
+            let tx = rusqlite::Transaction::new_unchecked(
+                conn,
+                rusqlite::TransactionBehavior::Immediate,
+            )?;
+            assigned.push(insert_chunk(
+                &tx,
+                cipher,
+                client_id,
+                schema_version,
+                engine_version,
+                chunk,
+            )?);
+            if let Some(v) = next_wm {
+                state::set_push_watermark(&tx, v)?;
+            }
+            tx.commit()?;
+            drop(turn);
+            if let Some(v) = next_wm {
+                committed_wm = v;
+            }
+            after_chunk_commit();
         }
-        tx.commit()?;
-        drop(turn);
-        if let Some(v) = next_wm {
-            committed_wm = v;
-        }
-        after_chunk_commit();
     }
-    // Changes held back leave no chunk to carry the watermark past them.
+    // Changes held back, and those of other devices, leave no chunk to carry the watermark
+    // past them. Without this a device that only downloads reads its whole history each cycle.
     if read_through > committed_wm {
         let _turn = turnstile.acquire();
         state::set_push_watermark(conn, read_through)?;
@@ -685,7 +717,7 @@ fn hold_oversized_entries(
         let tx =
             rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
         for r in &cs.rows {
-            held::hold(&tx, r)?;
+            held::hold(&tx, &r.table, &r.pk)?;
         }
         tx.execute("DELETE FROM _yapstack_outbox WHERE client_seq=?1", [seq])?;
         tx.commit()?;
@@ -722,10 +754,51 @@ async fn push_outbox_with_clock<T: SyncTransport + ?Sized>(
     push_outbox_reporting(conn, client_id, transport, now_ms, &mut |_| {}).await
 }
 
+/// Remove the entries the relay stored and remember where, until a pull returns them
+/// ([`relay_history::note_ack`]), in one transaction. Nothing reads an entry after its ack: a
+/// relay that lost it, or a new relay, is sent the rows again from the library itself, under a
+/// new `client_seq`.
+fn settle_acks<'a>(
+    conn: &Connection,
+    acks: impl Iterator<Item = &'a PushAck>,
+) -> Result<usize, SyncError> {
+    let _turn = WriteTurnstile::process().acquire();
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let mut settled = 0;
+    for ack in acks {
+        tx.execute(
+            "DELETE FROM _yapstack_outbox WHERE client_seq=?1",
+            [ack.client_seq],
+        )?;
+        relay_history::note_ack(&tx, ack.client_seq, ack.changeset_seq, ack.deduplicated)?;
+        settled += 1;
+    }
+    tx.commit()?;
+    Ok(settled)
+}
+
+/// Remove the acked entries earlier versions kept, a few at a time so the app's own writes get
+/// their turn. SQLite reuses the space.
+fn delete_acked_entries(conn: &Connection) -> Result<(), SyncError> {
+    // Looked for first: most cycles have none, and a delete takes the write lock regardless.
+    while conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM _yapstack_outbox WHERE acked=1)",
+        [],
+        |r| r.get(0),
+    )? {
+        let _turn = WriteTurnstile::process().acquire();
+        conn.execute(
+            "DELETE FROM _yapstack_outbox WHERE client_seq IN \
+             (SELECT client_seq FROM _yapstack_outbox WHERE acked=1 LIMIT 16)",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
 /// Push unacked outbox entries in as many back-to-back batches as it takes to drain them
-/// (up to `PUSH_MAX_ENTRIES_PER_CYCLE`), marking each acked with its assigned
-/// `changeset_seq`. Idempotent: a re-push of `(client_id, client_seq)` returns the
-/// ORIGINAL seq and never double-inserts.
+/// (up to `PUSH_MAX_ENTRIES_PER_CYCLE`), removing each once it is acked. Idempotent: a
+/// re-push of `(client_id, client_seq)` returns the ORIGINAL seq and never double-inserts.
 ///
 /// Every request respects BOTH server limits: at most [`MAX_PUSH_CHANGES`] entries AND at
 /// most [`MAX_PUSH_BYTES`] raw; several entries together stay under [`PUSH_WIRE_BUDGET`].
@@ -745,6 +818,7 @@ async fn push_outbox_reporting<T: SyncTransport + ?Sized>(
     on_progress: &mut dyn FnMut(Progress),
 ) -> Result<(usize, Option<i64>), SyncError> {
     ensure_outbox_table(conn)?;
+    delete_acked_entries(conn)?;
     let mut total_acked = 0usize;
     // R12: the tenant tip disclosed by the last push response this cycle. `None` when we
     // never made a push request (empty outbox) — the caller then learns the tip from the
@@ -850,15 +924,7 @@ async fn push_outbox_reporting<T: SyncTransport + ?Sized>(
 
         // Apply the genuinely-new acks (deduplicated=false) unconditionally: these entries
         // were freshly stored under their pushed seq.
-        let mut applied = 0usize;
-        for ack in resp.acks.iter().filter(|a| !a.deduplicated) {
-            conn.execute(
-                "UPDATE _yapstack_outbox SET acked=1, changeset_seq=?1 WHERE client_seq=?2",
-                rusqlite::params![ack.changeset_seq, ack.client_seq],
-            )?;
-            relay_history::note_ack(conn, ack.client_seq, ack.changeset_seq, false)?;
-            applied += 1;
-        }
+        let mut applied = settle_acks(conn, resp.acks.iter().filter(|a| !a.deduplicated))?;
 
         // G2 — deduplicated-ack backstop (for a relay that does NOT implement G3). A
         // `deduplicated=true` ack means the relay already holds this `(client_id, client_seq)`.
@@ -892,14 +958,7 @@ async fn push_outbox_reporting<T: SyncTransport + ?Sized>(
             }
             // No regression: a benign retry — the relay already holds OUR ciphertext under this
             // seq. Ack these entries as the idempotency contract intends.
-            for ack in resp.acks.iter().filter(|a| a.deduplicated) {
-                conn.execute(
-                    "UPDATE _yapstack_outbox SET acked=1, changeset_seq=?1 WHERE client_seq=?2",
-                    rusqlite::params![ack.changeset_seq, ack.client_seq],
-                )?;
-                relay_history::note_ack(conn, ack.client_seq, ack.changeset_seq, true)?;
-                applied += 1;
-            }
+            applied += settle_acks(conn, resp.acks.iter().filter(|a| a.deduplicated))?;
         }
 
         total_acked += applied;
@@ -1505,6 +1564,7 @@ fn decode_pulled_changeset(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::change::read_local_changes_since;
     use async_trait::async_trait;
     use rusqlite::types::Value;
     use std::sync::Mutex;
@@ -4635,6 +4695,136 @@ mod tests {
             source[0].db_version,
             "the group's version is committed only once the group is fully captured"
         );
+    }
+
+    #[test]
+    fn capture_reads_the_backlog_in_pieces_and_misses_no_write_made_in_between() {
+        // One transaction, so one db_version spans every piece.
+        let (dir, dev) = capture_backlog_fixture("capture-pieces", 24, 200_000, 24);
+        let conn = dev.conn();
+        let cid = state::client_id(conn).unwrap();
+        let cipher = f1_cipher();
+        let (sv, ev) = (SYNC_SCHEMA_VERSION as i32, CRSQLITE_ENGINE_VERSION as i32);
+        let app = CrsqlDb::open(dir.join("cap.db")).unwrap();
+        let mut written = false;
+        enqueue_local_with(conn, &cipher, cid, sv, ev, &WriteTurnstile::new(), || {
+            if !std::mem::replace(&mut written, true) {
+                // A row already captured, one still to come, and a new one.
+                app.conn()
+                    .execute_batch(
+                        "UPDATE kv SET v = 'edited' WHERE id IN ('k0', 'k23'); \
+                         INSERT INTO kv(id, v) VALUES ('new', 'new');",
+                    )
+                    .unwrap();
+            }
+        })
+        .unwrap();
+
+        let staged = captured_rows(conn, &cipher, cid);
+        let mut last = std::collections::BTreeMap::new();
+        for r in &staged {
+            last.insert(r.pk.clone(), r.val.clone());
+        }
+        let now: std::collections::BTreeMap<_, _> = read_local_changes_since(conn, 0)
+            .unwrap()
+            .rows
+            .into_iter()
+            .map(|r| (r.pk, r.val))
+            .collect();
+        assert_eq!(now.len(), 25);
+        assert!(
+            last == now,
+            "the capture ends with every row's current value"
+        );
+        assert_eq!(staged.len(), 26, "only k0 is sent twice");
+        assert!(enqueue_local(conn, &cipher, cid, sv, ev)
+            .unwrap()
+            .is_empty());
+        drop((app, dev));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn writes_made_just_after_the_last_read_wait_for_the_next_capture() {
+        let (dir, dev) = capture_backlog_fixture("capture-tail", 1, 10, 1);
+        let conn = dev.conn();
+        let cid = state::client_id(conn).unwrap();
+        let cipher = f1_cipher();
+        let (sv, ev) = (SYNC_SCHEMA_VERSION as i32, CRSQLITE_ENGINE_VERSION as i32);
+        // Two versions: the capture never passes the newest, so one alone can't be skipped.
+        let app = CrsqlDb::open(dir.join("cap.db")).unwrap();
+        crate::change::AFTER_LAST_READ.set(Some(Box::new(move || {
+            for id in ["late", "later"] {
+                app.conn()
+                    .execute("INSERT INTO kv(id, v) VALUES (?1, 'x')", [id])
+                    .unwrap();
+            }
+        })));
+
+        enqueue_local(conn, &cipher, cid, sv, ev).unwrap();
+        assert_eq!(captured_rows(conn, &cipher, cid).len(), 1);
+        enqueue_local(conn, &cipher, cid, sv, ev).unwrap();
+        assert_eq!(captured_rows(conn, &cipher, cid).len(), 3);
+        drop(dev);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_capture_cut_short_after_any_chunk_of_any_piece_loses_nothing() {
+        let cipher = f1_cipher();
+        let (sv, ev) = (SYNC_SCHEMA_VERSION as i32, CRSQLITE_ENGINE_VERSION as i32);
+        for committed in 1.. {
+            // One transaction, so no chunk but the last closes its db_version.
+            let (dir, dev) = capture_backlog_fixture("capture-cut", 12, 200_000, 12);
+            let conn = dev.conn();
+            let cid = state::client_id(conn).unwrap();
+            ensure_outbox_table(conn).unwrap();
+            poison_outbox_after(conn, committed);
+            let cut_short = enqueue_local(conn, &cipher, cid, sv, ev).is_err();
+            unpoison_outbox(conn);
+            enqueue_local(conn, &cipher, cid, sv, ev).unwrap();
+            let sent: std::collections::HashSet<_> = captured_rows(conn, &cipher, cid)
+                .into_iter()
+                .map(|r| r.pk)
+                .collect();
+            assert_eq!(sent.len(), 12, "cut short after {committed} chunks");
+            drop(dev);
+            let _ = std::fs::remove_dir_all(&dir);
+            if !cut_short {
+                assert!(committed > 4, "the fixture must span several pieces");
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn a_row_too_big_to_push_is_held_whole_when_its_columns_are_in_different_pieces() {
+        let dev = CrsqlDb::open_in_memory().unwrap();
+        let conn = dev.conn();
+        conn.execute_batch(
+            "CREATE TABLE kv(id TEXT PRIMARY KEY NOT NULL, first TEXT, second TEXT); \
+             SELECT crsql_as_crr('kv');",
+        )
+        .unwrap();
+        let insert = "INSERT INTO kv(id, first, second) VALUES (?1, ?2, ?3)";
+        conn.execute(insert, ["fits", "a", "b"]).unwrap();
+        let piece = "x".repeat(CAPTURE_READ_BYTES);
+        let too_big = "x".repeat(held::MAX_ROW_BYTES);
+        conn.execute(insert, ["big", &piece, &too_big]).unwrap();
+        let cid = state::client_id(conn).unwrap();
+        let cipher = f1_cipher();
+        let (sv, ev) = (SYNC_SCHEMA_VERSION as i32, CRSQLITE_ENGINE_VERSION as i32);
+        enqueue_local(conn, &cipher, cid, sv, ev).unwrap();
+
+        let fits = conn
+            .query_row("SELECT crsql_pack_columns('fits')", [], |r| {
+                r.get::<_, Vec<u8>>(0)
+            })
+            .unwrap();
+        let staged = captured_rows(conn, &cipher, cid);
+        assert_eq!(staged.len(), 2);
+        assert!(staged.iter().all(|r| r.pk == fits));
+        assert_eq!(held::held_rows(conn).unwrap().len(), 1);
     }
 
     #[test]

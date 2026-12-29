@@ -10,6 +10,7 @@ use crate::change::{read_own_row, ChangeRow};
 use crate::state;
 use crate::SyncError;
 use yapstack_common::sync::MAX_PUSH_BYTES;
+use yapstack_common::write_turnstile::WriteTurnstile;
 
 /// The most one row may take in a push, leaving room for the encryption envelope.
 pub(crate) const MAX_ROW_BYTES: usize = MAX_PUSH_BYTES - 4096;
@@ -34,12 +35,25 @@ fn too_big(r: &ChangeRow) -> bool {
     crate::outbox::row_encoded_size(r) > MAX_ROW_BYTES
 }
 
-pub(crate) fn hold(conn: &Connection, r: &ChangeRow) -> Result<(), SyncError> {
+pub(crate) fn hold(conn: &Connection, table: &str, pk: &[u8]) -> Result<(), SyncError> {
     conn.execute(
         "INSERT OR IGNORE INTO _yapstack_held_rows (tbl, pk) VALUES (?1, ?2)",
-        rusqlite::params![r.table, r.pk],
+        rusqlite::params![table, pk],
     )?;
     state::delete_meta(conn, K_CHECKED)
+}
+
+/// Hold every row that may be too big, for a capture that reads its changes in pieces: a row's
+/// columns can be in several, so it must know before it sends the first. A row held needlessly
+/// is released at the end of the same capture ([`rows_to_check`]).
+pub(crate) fn hold_ahead(conn: &Connection, turnstile: &WriteTurnstile) -> Result<(), SyncError> {
+    ensure_table(conn)?;
+    let rows = crate::schema::rows_with_value_over(conn, MAX_ROW_BYTES - 4096)?;
+    let _turn = turnstile.acquire();
+    for (table, pk) in rows {
+        hold(conn, &table, &pk)?;
+    }
+    Ok(())
 }
 
 /// Record which rows are too big and return the changes that can go now. The hold is stored
@@ -50,7 +64,7 @@ pub(crate) fn hold_back(
 ) -> Result<Vec<ChangeRow>, SyncError> {
     ensure_table(conn)?;
     for r in rows.iter().filter(|r| too_big(r)) {
-        hold(conn, r)?;
+        hold(conn, &r.table, &r.pk)?;
     }
     if rows_held(conn)?.is_empty() {
         return Ok(rows);

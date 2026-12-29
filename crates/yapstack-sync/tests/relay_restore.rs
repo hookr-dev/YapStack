@@ -11,6 +11,7 @@ use yapstack_common::sync::{
 };
 use yapstack_sync::crypto::ChangesetCipher;
 use yapstack_sync::outbox::{self, DrainReport};
+use yapstack_sync::state;
 use yapstack_sync::transport::{MockRelay, SyncTransport};
 use yapstack_sync::{CrsqlDb, SyncError, CRSQLITE_ENGINE_VERSION, SYNC_SCHEMA_VERSION};
 
@@ -616,4 +617,144 @@ async fn nothing_is_lost_however_often_the_relay_is_restored() {
         assert_eq!(ids(&notes), written, "seed {seed}");
     }
     assert!(restores > 100, "only {restores} restores");
+}
+
+/// Entries that were sent are deleted, so whatever a relay loses must come from the library.
+#[tokio::test]
+async fn a_relay_that_lost_everything_gets_it_back_without_the_sent_entries() {
+    let relay = Relay::new();
+    let (a, b) = (Device::new(1), Device::new(2));
+    for n in 0..5 {
+        a.publish(&relay, &format!("a{n}")).await;
+        b.publish(&relay, &format!("b{n}")).await;
+    }
+    a.delete("a0");
+    a.sync(&relay).await;
+    a.sync(&relay).await;
+    let left: i64 =
+        a.db.conn()
+            .query_row("SELECT count(*) FROM _yapstack_outbox", [], |r| r.get(0))
+            .unwrap();
+    assert_eq!(left, 0);
+
+    relay.restore_to(0, &[&a]).await;
+    drop(b);
+
+    let notes = settle(&relay, &[&a]).await;
+    assert_eq!(notes.len(), 9, "{:?}", ids(&notes));
+}
+
+/// Earlier versions kept every entry they sent.
+#[tokio::test]
+async fn entries_an_older_build_sent_are_removed_and_unsent_ones_are_not() {
+    let relay = Relay::new();
+    let a = Device::new(1);
+    a.write("unsent", "unsent");
+    outbox::enqueue_local(
+        a.db.conn(),
+        &cipher(),
+        a.id,
+        SYNC_SCHEMA_VERSION as i32,
+        CRSQLITE_ENGINE_VERSION as i32,
+    )
+    .unwrap();
+    a.db.conn()
+        .execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT -40 UNION ALL SELECT i + 1 FROM n WHERE i < -1) \
+             INSERT INTO _yapstack_outbox \
+             (client_seq, ciphertext, schema_version, engine_version, acked, changeset_seq) \
+             SELECT i, x'00', 1, 1, 1, 1 FROM n;",
+        )
+        .unwrap();
+
+    let report = a.sync(&relay).await;
+
+    assert_eq!(report.pushed, 1);
+    assert_eq!(relay.tip(), 1, "nothing already sent goes out again");
+    let left: i64 =
+        a.db.conn()
+            .query_row("SELECT count(*) FROM _yapstack_outbox", [], |r| r.get(0))
+            .unwrap();
+    assert_eq!(left, 0);
+    assert_eq!(ids(&settle(&relay, &[&a]).await), ["unsent"]);
+}
+
+/// The entry goes and its place on the relay is noted in one step. An entry gone without the
+/// note would leave its loss unnoticed.
+#[tokio::test]
+async fn an_ack_cut_short_leaves_the_entry_to_be_sent_again() {
+    let relay = Relay::new();
+    let a = Device::new(1);
+    a.publish(&relay, "first").await;
+    a.db.conn()
+        .execute_batch(
+            "CREATE TRIGGER cut BEFORE INSERT ON _yapstack_unreturned_acks \
+             BEGIN SELECT RAISE(ABORT, 'test: cut short'); END;",
+        )
+        .unwrap();
+    a.write("second", "second");
+    assert!(a.sync(&relay).await.push_error.is_some());
+    assert_eq!(outbox::pending(a.db.conn()).unwrap().entries, 1);
+    a.db.conn().execute_batch("DROP TRIGGER cut;").unwrap();
+
+    let report = a.sync(&relay).await;
+
+    assert_eq!(report.pushed, 1);
+    assert_eq!(relay.tip(), 2, "the relay recognises the entry it has");
+    assert_eq!(settle(&relay, &[&a]).await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_device_that_only_downloads_reads_its_history_once() {
+    let relay = Relay::new();
+    let (a, b) = (Device::new(1), Device::new(2));
+    for n in 0..5 {
+        a.publish(&relay, &format!("a{n}")).await;
+    }
+    b.sync(&relay).await;
+    b.sync(&relay).await;
+    let conn = b.db.conn();
+    let version: i64 = conn
+        .query_row("SELECT crsql_db_version()", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(state::push_watermark(conn).unwrap(), version - 1);
+
+    b.publish(&relay, "b").await;
+    assert_eq!(settle(&relay, &[&a, &b]).await.len(), 6);
+}
+
+#[tokio::test]
+async fn an_idle_cycle_does_not_wait_for_the_write_lock() {
+    let relay = Relay::new();
+    let a = Device::new(1);
+    a.publish(&relay, "a").await;
+    settle(&relay, &[&a]).await;
+    let app = CrsqlDb::open(a.dir.path().join("library.db")).unwrap();
+    app.conn().execute_batch("BEGIN IMMEDIATE").unwrap();
+    a.db.conn().busy_timeout(std::time::Duration::ZERO).unwrap();
+
+    let report = a.sync(&relay).await;
+
+    assert!(report.push_error.is_none(), "{:?}", report.push_error);
+    assert!(report.pull_error.is_none(), "{:?}", report.pull_error);
+}
+
+/// A table rebuild stamps the values it backfills with the current version, not a new one.
+#[tokio::test]
+async fn values_backfilled_after_a_download_are_sent() {
+    let relay = Relay::new();
+    let (a, b) = (Device::new(1), Device::new(2));
+    a.publish(&relay, "a").await;
+    b.sync(&relay).await;
+    b.sync(&relay).await;
+    b.db.conn()
+        .execute_batch(
+            "BEGIN; SELECT crsql_begin_alter('notes'); \
+             INSERT INTO notes(id, body) VALUES ('backfilled', 'b'); \
+             SELECT crsql_commit_alter('notes'); COMMIT;",
+        )
+        .unwrap();
+
+    let notes = settle(&relay, &[&a, &b]).await;
+    assert_eq!(ids(&notes), ["a", "backfilled"]);
 }
