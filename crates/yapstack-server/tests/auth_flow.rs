@@ -518,8 +518,28 @@ async fn roster_counter_anti_rollback_rejects_stale_or_equal() {
         json!({ "device_list": roster, "signature": sig, "counter": 5, "vault_key_epoch": -1, "active_devices": [] }),
     )
     .await;
-    // vault_key_epoch is i64; a negative is < stored 0 -> rejected.
     assert_eq!(resp.status(), StatusCode::CONFLICT);
+    assert_eq!(body_json(resp).await["code"], "key_epoch_stale");
+
+    // A higher one too: a list never changes the vault key (CRYPTO_SPEC §16.6). An older
+    // counter doesn't hide that.
+    for counter in [5, 1] {
+        let (roster, sig) = signed_roster(&vault_key, counter, 1);
+        let resp = put_auth(
+            &app,
+            "/devices/roster",
+            &access,
+            json!({ "device_list": roster, "signature": sig, "counter": counter, "vault_key_epoch": 1, "active_devices": [] }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        assert_eq!(body_json(resp).await["code"], "key_epoch_stale");
+    }
+    let stored = body_json(get_auth(&app, "/devices/roster", &access).await).await;
+    assert_eq!(
+        (&stored["counter"], &stored["vault_key_epoch"]),
+        (&json!(1), &json!(0))
+    );
 
     // A malformed (short) signature is rejected as a bad request (presence check).
     let (roster, _sig) = signed_roster(&vault_key, 2, 0);
@@ -815,7 +835,7 @@ async fn recovery_enrols_device_and_lets_it_rebootstrap_roster_once() {
     let vault_key = [0x33u8; 32];
 
     // Wrong shape for a grant: skipping ahead (counter 2 when stored is 0) → 409; a roster
-    // that does not name the caller active → 403; a changed epoch → 403; promoting a
+    // that does not name the caller active → 403; a changed epoch → 409; promoting a
     // THIRD pending device alongside itself → 403. None consumes the grant.
     let (third, _third_access) = enroll_pending(&app, &email, &auth_key).await;
     let (roster, sig) = signed_roster(&vault_key, 1, 1);
@@ -831,9 +851,10 @@ async fn recovery_enrols_device_and_lets_it_rebootstrap_roster_once() {
     .await;
     assert_eq!(
         resp.status(),
-        StatusCode::FORBIDDEN,
+        StatusCode::CONFLICT,
         "recovery cannot change the epoch"
     );
+    assert_eq!(body_json(resp).await["code"], "key_epoch_stale");
     let (roster, sig) = signed_roster(&vault_key, 1, 0);
     let resp = put_auth(
         &app,

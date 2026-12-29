@@ -344,6 +344,7 @@ describe("SyncSetupWizard — sign in", () => {
           missing: ["Work Laptop"],
           savedMembersKnown: true,
           bringsBackRemoved: false,
+          otherKey: false,
         };
       if (cmd === "sync_accept_device_list") {
         accepted = true;
@@ -396,6 +397,7 @@ describe("SyncSetupWizard — sign in", () => {
           missing: [],
           savedMembersKnown: true,
           bringsBackRemoved: true,
+          otherKey: false,
         };
       if (cmd === "sync_login_finish") throw refusal;
       return null;
@@ -414,6 +416,40 @@ describe("SyncSetupWizard — sign in", () => {
     expect(use).toBeDisabled();
     await userEvent.click(within(dialog()).getByRole("checkbox", { name: /brings back a device/ }));
     expect(use).toBeEnabled();
+    await userEvent.click(use);
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("sync_accept_device_list", {
+        bringBackRemoved: true,
+      }),
+    );
+  });
+
+  it("makes using another key an explicit choice", async () => {
+    const { dialog } = atAccount();
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "sync_login_begin") return { saltMismatch: false };
+      if (cmd === "sync_refused_device_list")
+        return {
+          devices: [{ name: "Mac Studio", fingerprint: "A", mark: "known" }],
+          missing: [],
+          savedMembersKnown: true,
+          bringsBackRemoved: false,
+          otherKey: true,
+        };
+      if (cmd === "sync_login_finish")
+        throw "The account on your Relay has a different key from the one this device last used.";
+      return null;
+    });
+    await userEvent.type(within(dialog()).getByLabelText("Email"), "user@example.com");
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
+    await userEvent.type(await within(dialog()).findByLabelText(/Password for/), "hunter22");
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Sign in/ }));
+    expect(await within(dialog()).findByText(/set up again. If it wasn't, stop/)).toBeInTheDocument();
+    const choice = await within(dialog()).findByRole("checkbox", { name: /under the new key/ });
+    const use = within(dialog()).getByRole("button", { name: "Use this list" });
+    expect(use).toBeDisabled();
+    await userEvent.click(choice);
     await userEvent.click(use);
     await waitFor(() =>
       expect(invokeMock).toHaveBeenCalledWith("sync_accept_device_list", {
@@ -917,6 +953,7 @@ describe("SyncSetupWizard — declined, the list after a recovery, and the salt 
           missing: [],
           savedMembersKnown: true,
           bringsBackRemoved: false,
+          otherKey: false,
         };
       if (cmd === "sync_accept_device_list") {
         accepted = true;

@@ -2139,7 +2139,11 @@ missing: string[];
  * False when the saved list's devices are not known (saved by an earlier version). Then
  * every device is marked `known` and nothing is `missing`.
  */
-savedMembersKnown: boolean; bringsBackRemoved: boolean }
+savedMembersKnown: boolean; bringsBackRemoved: boolean;
+/**
+ * It is signed with another vault key than the saved list.
+ */
+otherKey: boolean }
 /**
  * The workspace's sync capability levels as lane status shows them.
  */

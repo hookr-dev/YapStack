@@ -393,6 +393,7 @@ fn anchor(tenant: u128, counter: i64, fingerprint: Option<&str>) -> AccountAncho
         salt_enc_b64: Some(B64.encode(SALT)),
         roster_counter: counter,
         roster_fingerprint: fingerprint.map(str::to_owned),
+        list_key: None,
         members: None,
         removed: Vec::new(),
         forgotten: false,
@@ -422,6 +423,7 @@ async fn the_anchor_rules_for_a_paired_account() {
         fingerprint: fingerprint.into(),
         label: "Gone".into(),
     };
+    let key = |k: &[u8; 32]| Some(B64.encode(roster_verifying_pub(k)));
     let cases: Vec<(&str, Option<AccountAnchor>, Result<(), R>)> = vec![
         ("nothing saved", None, Ok(())),
         (
@@ -440,9 +442,18 @@ async fn the_anchor_rules_for_a_paired_account() {
             Err(R::OtherAccount),
         ),
         (
+            "another account with another key and an older list",
+            Some(AccountAnchor {
+                list_key: key(&[8; 32]),
+                ..anchor(OTHER_TENANT, 4, Some("x"))
+            }),
+            Err(R::OtherAccount),
+        ),
+        (
             "another account, forgotten",
             Some(AccountAnchor {
                 forgotten: true,
+                list_key: key(&[8; 32]),
                 ..anchor(OTHER_TENANT, 9, None)
             }),
             Ok(()),
@@ -456,17 +467,35 @@ async fn the_anchor_rules_for_a_paired_account() {
             Err(R::Mismatch),
         ),
         (
-            "a higher epoch saved",
+            "the same key",
             Some(AccountAnchor {
-                epoch: 2,
-                ..anchor(TENANT, 5, Some(&same))
+                list_key: key(&KEY),
+                ..anchor(TENANT, 4, Some("x"))
+            }),
+            Ok(()),
+        ),
+        (
+            "another key, with an older list and a lower epoch",
+            Some(AccountAnchor {
+                epoch: 0,
+                list_key: key(&[8; 32]),
+                ..anchor(TENANT, 4, Some("x"))
             }),
             Err(R::Mismatch),
         ),
         (
-            "a lower epoch saved",
+            "the same key with another epoch",
             Some(AccountAnchor {
                 epoch: 0,
+                list_key: key(&KEY),
+                ..anchor(TENANT, 4, Some("x"))
+            }),
+            Err(R::Mismatch),
+        ),
+        (
+            "no key saved, by an earlier version: nothing to compare",
+            Some(AccountAnchor {
+                epoch: 2,
                 ..anchor(TENANT, 4, Some("x"))
             }),
             Ok(()),

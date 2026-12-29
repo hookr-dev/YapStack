@@ -10,7 +10,7 @@
 //!     roster — full cryptographic verification against the vault-derived roster key is
 //!     a CLIENT responsibility, §7.5 step 2/step 4; the relay cannot verify it without
 //!     the vault key and does not try),
-//!   * `vault_key_epoch` monotonicity (never decreases).
+//!   * an upload keeps the stored `vault_key_epoch` (CRYPTO_SPEC §16.6).
 //!
 //! `devices.status` (pending|active) is a plaintext index the relay maintains from
 //! client-supplied metadata (`active_devices`). For MEMBERSHIP it is not the crypto
@@ -646,6 +646,11 @@ pub async fn put_roster(
         return Err(AppError::NotFound);
     };
 
+    // A list changes who is on the account, never its vault key (§16.6). Checked before the
+    // counter: a device with an older key must learn that, not just that its list is old.
+    if req.vault_key_epoch != stored_epoch {
+        return Err(AppError::KeyEpochStale);
+    }
     // ANTI-ROLLBACK (§7.4): the counter MUST strictly increase. `<=` is rejected — this
     // is what blocks replay of an old roster to re-admit an evicted device.
     if req.counter <= stored_counter {
@@ -653,26 +658,14 @@ pub async fn put_roster(
             "roster counter is not newer than the stored roster".into(),
         ));
     }
-    // The vault-key epoch is monotonic non-decreasing (§4.4/§7.4): a roster may keep the
-    // same epoch (membership-only change) but never lower it (that would be a rollback
-    // past a vault-key rotation).
-    if req.vault_key_epoch < stored_epoch {
-        return Err(AppError::Conflict(
-            "vault_key_epoch is older than the stored roster".into(),
-        ));
-    }
     // A7 strictness for the recovery path: exactly the next counter (no skipping ahead
-    // past a concurrent approval — the client re-fetches and retries on 409), the SAME
-    // epoch (a recovering device cannot rotate), and the caller must list itself active
-    // (the grant exists only so the device can admit ITSELF).
+    // past a concurrent approval — the client re-fetches and retries on 409), and the caller
+    // must list itself active (the grant exists only so the device can admit ITSELF).
     if recovery_bootstrap {
         if req.counter != stored_counter + 1 {
             return Err(AppError::Conflict(
                 "recovery re-bootstrap must advance the roster counter by exactly one".into(),
             ));
-        }
-        if req.vault_key_epoch != stored_epoch {
-            return Err(AppError::Forbidden);
         }
         if !req.active_devices.contains(&caller) {
             return Err(AppError::Forbidden);

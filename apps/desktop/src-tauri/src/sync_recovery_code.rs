@@ -314,6 +314,11 @@ pub(super) fn note_joined(s: &Session) {
     });
 }
 
+#[cfg(test)]
+pub(super) fn has_just_joined(s: &Session) -> bool {
+    record(s).is_ok_and(|r| r.known == Known::Joined)
+}
+
 /// When sync starts, and with every check of the device list: a new device asks once.
 pub(super) async fn remember_after_joining(s: &Session) {
     if !record(s).is_ok_and(|r| r.known == Known::Joined) {
