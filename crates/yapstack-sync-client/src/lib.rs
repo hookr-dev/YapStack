@@ -2,14 +2,21 @@
 //! The part of the sync client that every app shares: what the apps say to a relay and how
 //! they check its answers. It sits above `yapstack-sync`, which holds the engine.
 //!
-//! Nothing here reads or writes saved credentials, and nothing here knows which app it is in:
-//! the app passes its own version to the functions that compare versions.
+//! Nothing here knows which app it is in. The app passes its own version to the functions that
+//! compare versions, and its own store for the saved secrets ([`secrets::SecretStore`]).
 
+pub mod cache;
 pub mod device_list;
+pub mod durable;
+pub mod identity;
 pub mod keys;
 pub mod probe;
 pub mod relay;
+pub mod secrets;
+pub mod session_file;
 pub mod sign_in;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 pub mod types;
 pub mod version;
 
