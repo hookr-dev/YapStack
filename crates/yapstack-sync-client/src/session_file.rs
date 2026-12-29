@@ -80,11 +80,24 @@ fn session_aad(epoch: u32) -> Vec<u8> {
 /// `session_aad(epoch)` — same LP construction the changeset/setting surfaces use, now with
 /// the session's `vault_key_epoch` bound in (anti-rollback).
 fn seal_session(wrap_key: &[u8; 32], epoch: u32, plaintext: &[u8]) -> Result<Vec<u8>, String> {
+    seal(wrap_key, plaintext, &session_aad(epoch))
+}
+
+fn seal(key: &[u8; 32], plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>, String> {
     let mut nonce = [0u8; 24];
     OsRng.fill_bytes(&mut nonce);
-    let aad = session_aad(epoch);
-    yapstack_crypto::aead::seal_standard(wrap_key, &nonce, plaintext, &aad)
-        .map_err(|e| e.to_string())
+    yapstack_crypto::aead::seal_standard(key, &nonce, plaintext, aad).map_err(|e| e.to_string())
+}
+
+/// Seal `plaintext` (`seal_standard`, bound to `aad`) and replace the file with it, as a saved
+/// sign-in is written. The apps' only way to write such a file, so none can hold readable data.
+pub fn write_sealed(
+    path: &Path,
+    key: &[u8; 32],
+    plaintext: &[u8],
+    aad: &[u8],
+) -> Result<(), String> {
+    write_session_blob(path, &seal(key, plaintext, aad)?)
 }
 
 /// Open a sealed session file, binding `expected_epoch` into the AAD. Any failure (wrong key,
@@ -200,7 +213,7 @@ pub fn read_session_blob(path: &Path) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
-pub fn write_session_blob(path: &Path, blob: &[u8]) -> Result<(), String> {
+fn write_session_blob(path: &Path, blob: &[u8]) -> Result<(), String> {
     tracing::info!(
         sealed_path = %path.display(),
         bytes = blob.len(),

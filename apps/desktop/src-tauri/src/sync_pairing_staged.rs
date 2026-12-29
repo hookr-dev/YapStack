@@ -152,11 +152,7 @@ pub(super) fn write_staged(record: &StagedRecord) -> Result<(), String> {
         }
     };
     let json = Zeroizing::new(serde_json::to_vec(record).map_err(|e| e.to_string())?);
-    let mut nonce = [0u8; 24];
-    OsRng.fill_bytes(&mut nonce);
-    let blob = yapstack_crypto::aead::seal_standard(&key, &nonce, &json, &staged_aad())
-        .map_err(|e| e.to_string())?;
-    write_session_blob(&staged_path()?, &blob)
+    write_sealed(&staged_path()?, &key, &json, &staged_aad())
 }
 
 pub(super) fn delete_staged() -> Result<(), String> {
@@ -167,7 +163,9 @@ pub(super) fn delete_staged() -> Result<(), String> {
 /// Test seam: a record that can't be opened.
 #[cfg(test)]
 pub(super) fn write_unreadable_staged() {
-    write_session_blob(&staged_path().unwrap(), b"not a sealed record").unwrap();
+    let path = staged_path().unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, b"not a sealed record").unwrap();
     store_set(STAGED_KEY_ENTRY, &B64.encode([7u8; 32])).unwrap();
 }
 
