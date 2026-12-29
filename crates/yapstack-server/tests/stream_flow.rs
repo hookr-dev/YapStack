@@ -356,3 +356,40 @@ async fn a_stream_ends_with_its_token_and_no_change_is_lost() {
         Some(3)
     );
 }
+
+/// Constant traffic doesn't keep a stream open past its token.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn a_busy_stream_ends_with_its_token() {
+    let state = setup().await;
+    let app = build_router(state.clone());
+    let addr = serve(app.clone()).await;
+    let (token, tenant, _client) = signup(&app).await;
+    let mut ending = subscribe(addr, &accepted_for(&state, &token, 4)).await;
+    let mut other = subscribe(addr, &token).await;
+
+    let traffic = tokio::spawn(async move {
+        for seq in 1.. {
+            state.sse.wake(tenant, seq);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    let opened = tokio::time::Instant::now();
+    while read_wake(&mut ending, Duration::from_secs(3))
+        .await
+        .is_some()
+    {
+        assert!(opened.elapsed().as_secs() < 10, "it outlived its token");
+        // Read as well, so that it can't end for falling behind.
+        assert!(read_wake(&mut other, Duration::from_secs(3))
+            .await
+            .is_some());
+    }
+    assert!(opened.elapsed().as_secs() >= 3, "it ended early");
+    for _ in 0..50 {
+        assert!(read_wake(&mut other, Duration::from_secs(3))
+            .await
+            .is_some());
+    }
+    traffic.abort();
+}

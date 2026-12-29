@@ -567,8 +567,8 @@ What this costs:
 - One use that is never followed by a renewal isn't noticed. It gives that device's access to
   the relay until the access token runs out: 15 minutes from the renewal, plus the 60 seconds
   allowed for clock differences. A change stream (`/sync/stream`) opened with it ends then too.
-  An audio link issued before then works for its own 15 minutes, as with any access token. All
-  content is still encrypted.
+  An audio or snapshot link issued before then works for its own 15 minutes, as with any access
+  token. All content is still encrypted.
 - If the copy was of the current token and was renewed first, the device's next renewal is
   answered like a retry, so the sign-in ends one renewal later than before, or not at all if
   the copy is never renewed again.
