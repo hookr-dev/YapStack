@@ -375,6 +375,13 @@ jobs:
           # Gives test binaries the manifest they need to load. See the script.
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER: pwsh -NoProfile -File ${{ github.workspace }}\scripts\windows-test-runner.ps1
 
+      - name: Check the code for the Windows credential store
+        # Only a build without debug assertions has it, and the tests above have them. Turned
+        # off for this one crate, so the rest isn't checked a second time in release.
+        run: >-
+          cargo check -p yapstack-desktop --lib --features sync
+          --config 'profile.dev.package.yapstack-desktop.debug-assertions=false'
+
       - name: Run the sync client's tests
         run: cargo test -p yapstack-sync-client
         env:
