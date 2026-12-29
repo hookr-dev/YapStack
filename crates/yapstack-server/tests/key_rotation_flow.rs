@@ -1519,6 +1519,8 @@ async fn a_phone_waits_for_an_older_apps_pull_and_then_counts_it() {
     let r = relay().await;
     let (a, first, second) = two_devices(&r).await;
     let phone = waiting(&r, &a, "ios").await;
+    // Makes the floor row. Two first uses would queue at its insert, whatever they lock.
+    assert_eq!(r.pull(&first, LEVEL_2).await.0, StatusCode::OK);
     let mut reader = db::begin_tenant_tx(&r.st.pool, a.tenant).await.unwrap();
     let (pid,): (i32,) = sqlx::query_as("SELECT pg_backend_pid()")
         .fetch_one(&mut *reader)
