@@ -10,8 +10,9 @@ import { errorText } from "./sync-page";
 
 /** What the commands can't say themselves, for as long as the app runs. Never the code. */
 interface Remembered {
-  /** The code that waits was saved and sent from here, and no clear answer came yet. Trying again
-   *  settles it. */
+  /** The code that waits was saved and sent from here, and no clear answer came yet, so trying
+   *  again settles it. The status says the same of a code that was left before it was saved, if an
+   *  earlier one is unconfirmed. */
   sent: boolean;
   /** What became of a code whose screen went away before it could say so. The app takes a clear
    *  answer as told. */
@@ -72,7 +73,7 @@ export function asStop(e: unknown): RecoveryCodeStop {
 }
 
 export interface RecoveryCodeState extends Remembered {
-  /** Nothing proves which code works, so the person keeps them all. */
+  /** A code that was sent may be the one that works, so the person keeps them all. */
   unsettled: boolean;
   /** Null until the app has answered once. */
   status: RecoveryCodeStatusDto | null;
@@ -84,13 +85,13 @@ export interface RecoveryCodeState extends Remembered {
   /** The dialog showed what became of the code. */
   told: () => void;
   dismiss: () => Promise<void>;
-  /** The dialog owns the waiting code while it's open, so nothing here may touch it. */
+  /** While the dialog is open it says where the code stands, so the page doesn't ask. */
   hold: (open: boolean) => void;
 }
 
 /** Where the account's recovery code stands, asked when the page opens, when `connection`
- *  changes, when a switch settles, when the window comes back and after the dialog. `account` is null while this
- *  device can't replace the code. */
+ *  changes, when a switch settles, when the window comes back and after the dialog. `account` is
+ *  null while this device can't replace the code. */
 export function useRecoveryCode(account: string | null, connection: string): RecoveryCodeState {
   const [status, setStatus] = useState<RecoveryCodeStatusDto | null>(null);
   const [rejection, setRejection] = useState<RecoveryCodeStop | null>(null);
@@ -106,19 +107,10 @@ export function useRecoveryCode(account: string | null, connection: string): Rec
     const ask = ++asked.current;
     const stale = () => ask !== asked.current;
     try {
-      let next = await syncCommands.recoveryCodeStatus();
+      const next = await syncCommands.recoveryCodeStatus();
       if (stale()) return;
-      // While a switch is under way, its own answer says what became of the code.
-      if (next && !switching.has(account)) {
-        if (!next.waiting || next.lastCode !== "unconfirmed") {
-          remember(account, { sent: false });
-        } else if (!remembered.get(account)?.sent) {
-          // The page can't tell whether this one was saved or sent, so trying again could switch
-          // to a code nobody has. The app keeps the record of any that was sent.
-          await syncCommands.cancelRecoveryCode();
-          next = await syncCommands.recoveryCodeStatus();
-          if (stale()) return;
-        }
+      if (next && !(next.waiting && next.lastCode === "unconfirmed")) {
+        remember(account, { sent: false });
       }
       if (next?.notice) remember(account, { untold: null });
       setStatus(next);
@@ -151,11 +143,16 @@ export function useRecoveryCode(account: string | null, connection: string): Rec
 
   const notice = status?.notice;
   const dismiss = async () => {
-    if (notice) await syncCommands.dismissRecoveryCodeNotice(notice.version);
-    // Its screen is gone and it was never sent.
-    else if (status?.waiting && status.lastCode === "neverSent") {
+    // A code whose screen is gone and that was never sent. Other notices don't speak of it, so it
+    // gets its own after them.
+    if (
+      status?.waiting &&
+      status.lastCode === "neverSent" &&
+      (!notice || notice.kind === "earlierCodeActive")
+    ) {
       await syncCommands.cancelRecoveryCode();
     }
+    if (notice) await syncCommands.dismissRecoveryCodeNotice(notice.version);
     if (account) remember(account, { untold: null });
     await refresh();
   };

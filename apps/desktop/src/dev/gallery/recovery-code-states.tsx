@@ -106,17 +106,18 @@ const FIXTURES: Fixture[] = [
     id: "row-unsettled",
     label: "Row, switch not confirmed",
     drive: async () => {
-      await sendTo("Keep both codes for now")();
+      await sendTo("Keep all your codes for now")();
       await click("Later");
       await button("Try again to switch recovery codes");
       await showRow();
     },
   },
-  { id: "row-restarted", label: "Row, not confirmed before a restart", now: { lastCode: "unconfirmed" }, drive: showRow },
+  { id: "row-restarted", label: "Row, switch never arrived", now: { lastCode: "unconfirmed" }, drive: showRow },
   { id: "row-restarted-offline", label: "Row, not confirmed before a restart, Relay unreachable", now: { lastCode: "unconfirmed", problem: { reason: "unreachable" } }, drive: showRow },
   { id: "notice-elsewhere", label: "Notice, replaced on another device", now: notice({ kind: "changedElsewhere", device: "Office PC", version: 2 }) },
   { id: "notice-went-back", label: "Notice, Relay went back to an older code", now: notice({ kind: "wentBack", version: 2 }) },
   { id: "notice-active", label: "Notice, last code is active", now: notice({ kind: "lastCodeActive", version: 2 }) },
+  { id: "notice-earlier-active", label: "Notice, an earlier code is active", now: notice({ kind: "earlierCodeActive", version: 2 }) },
   { id: "notice-not-active", label: "Notice, last code isn't active", now: notice({ kind: "lastCodeNotActive", version: 2 }) },
   { id: "check", label: "1. Check, Touch ID", drive: async () => { await open(); await button("Use Touch ID"); } },
   { id: "check-password", label: "1. Check, password (Windows)", now: { biometrics: false }, drive: async () => { await open(); await heading("Replace recovery code"); } },
@@ -165,10 +166,10 @@ const FIXTURES: Fixture[] = [
   { id: "switching", label: "3. Switching", commands: { sync_activate_recovery_code: never }, drive: send },
   { id: "discard", label: "Closing before the switch", drive: async () => { await toSave(); await click("Cancel"); await heading("Discard the new code?"); } },
   { id: "active", label: "4. Active", drive: sendTo("Your new code is active") },
-  { id: "unknown", label: "4. Not confirmed", commands: outcome(UNCONFIRMED), drive: sendTo("Keep both codes for now") },
-  { id: "unknown-again", label: "4. Not confirmed again", commands: outcome(UNCONFIRMED), drive: async () => { await sendTo("Keep both codes for now")(); await click("Try again"); await until(() => document.querySelector("[role=dialog] [role=alert]")); } },
-  { id: "unknown-signed-out", label: "4. Not confirmed, signed out", commands: outcome({ outcome: "unknown", why: { reason: "signedOut" } }), drive: sendTo("Keep both codes for now") },
-  { id: "unknown-no-code", label: "4. Not confirmed, can't be sent again", commands: outcome({ outcome: "unknown", why: { reason: "noCode" } }), drive: sendTo("Keep both codes for now") },
+  { id: "unknown", label: "4. Not confirmed", commands: outcome(UNCONFIRMED), drive: sendTo("Keep all your codes for now") },
+  { id: "unknown-again", label: "4. Not confirmed again", commands: outcome(UNCONFIRMED), drive: async () => { await sendTo("Keep all your codes for now")(); await click("Try again"); await until(() => document.querySelector("[role=dialog] [role=alert]")); } },
+  { id: "unknown-signed-out", label: "4. Not confirmed, signed out", commands: outcome({ outcome: "unknown", why: { reason: "signedOut" } }), drive: sendTo("Keep all your codes for now") },
+  { id: "unknown-no-code", label: "4. Not confirmed, can't be sent again", commands: outcome({ outcome: "unknown", why: { reason: "noCode" } }), drive: sendTo("Keep all your codes for now") },
   { id: "replaced", label: "4. Another device was first", commands: outcome({ outcome: "replaced", device: "Office PC", thisDevice: false }), drive: sendTo("The new code won't work") },
   { id: "replaced-here", label: "4. An earlier code from here was first", commands: outcome({ outcome: "replaced", device: "MacBook Pro", thisDevice: true }), drive: sendTo("The new code won't work") },
   { id: "not-active-retry", label: "4. Not active, can try again", commands: notActive({ reason: "unreachable" }, true), drive: sendTo("The new code isn't active yet") },
@@ -178,7 +179,7 @@ const FIXTURES: Fixture[] = [
   { id: "narrow-notice", label: "Narrowest window, notice", narrow: true, now: notice({ kind: "changedElsewhere", device: "DESKTOP-9F3K2L1M8Q7R6T5V4W3X2Y1Z0-RESEARCH-LAB", version: 2 }) },
   { id: "narrow-save", label: "Narrowest window, save", narrow: true, drive: toSave },
   { id: "narrow-wrong", label: "Narrowest window, wrong characters", narrow: true, drive: async () => { await toSwitch(); await type("#recovery-code-end", "AAAA"); } },
-  { id: "narrow-unknown", label: "Narrowest window, not confirmed", narrow: true, commands: outcome(UNCONFIRMED), drive: sendTo("Keep both codes for now") },
+  { id: "narrow-unknown", label: "Narrowest window, not confirmed", narrow: true, commands: outcome(UNCONFIRMED), drive: sendTo("Keep all your codes for now") },
 ];
 
 /** Settings › Sync with the recovery code's row, notices and each step of replacing it. */

@@ -191,7 +191,7 @@ describe("the recovery code's row", () => {
   });
 
   it.each<[RecoveryCodeStop | null, string, string | null]>([
-    [null, "Nothing shows which one works until you make a new one.", "Replace recovery code"],
+    [null, "Your last switch didn't reach your Relay, so make a new code.", "Replace recovery code"],
     [{ reason: "unreachable" }, "Your Relay couldn't be reached.", "Try again to check the recovery code"],
     [{ reason: "signedOut" }, "Sign in again to find out which one works.", null],
     [{ reason: "relayNeedsUpdate" }, "Your Relay needs an update first.", null],
@@ -280,7 +280,7 @@ describe("replacing the code", () => {
     const save = await dialog("Save your new code");
     expect(within(save).getByText(SHOWN)).toBeInTheDocument();
     expect(within(save).getByText("Not active yet")).toBeInTheDocument();
-    expect(within(save).getByText("Your old code works until you switch.")).toBeInTheDocument();
+    expect(within(save).getByText("Keep older codes until you switch.")).toBeInTheDocument();
 
     await click("I saved it");
     const step = await dialog("Switch to the new code");
@@ -363,13 +363,13 @@ describe("what became of the code", () => {
     ["another device was first", { outcome: "replaced", device: "Office PC", thisDevice: false }, "The new code won't work", /^Office PC switched to a different code first\. Keep that one/],
     ["an unlisted device was first", { outcome: "replaced", device: null, thisDevice: false }, "The new code won't work", /^Another device switched to a different code first/],
     ["an earlier code from here was first", { outcome: "replaced", device: "Mac", thisDevice: true }, "The new code won't work", /^A code you made earlier on this device is already active/],
-    ["not approved", { outcome: "notActive", why: { reason: "notApproved" }, canRetry: false }, "The new code won't work", /^Keep your old code and throw this one away/],
+    ["not approved", { outcome: "notActive", why: { reason: "notApproved" }, canRetry: false }, "The new code won't work", /^Throw this one away and keep what you had before/],
     ["key changed", { outcome: "notActive", why: { reason: "keyMismatch" }, canRetry: false }, "The new code won't work", /Use another of your devices/],
     ["no code", { outcome: "notActive", why: { reason: "noCode" }, canRetry: false }, "The new code won't work", /cleared before you switched/],
-    ["not sent", { outcome: "notActive", why: { reason: "unreachable" }, canRetry: true }, "The new code isn't active yet", /Keep both codes until you've switched/],
-    ["no answer", UNCONFIRMED, "Keep both codes for now", /either one could be the code that works/],
-    ["signed out", { outcome: "unknown", why: { reason: "signedOut" } }, "Keep both codes for now", /Sign in again, then come back here/],
-    ["nothing left to send", { outcome: "unknown", why: { reason: "noCode" } }, "Keep both codes for now", /Making another one settles it/],
+    ["not sent", { outcome: "notActive", why: { reason: "unreachable" }, canRetry: true }, "The new code isn't active yet", /Keep all your codes until you've switched/],
+    ["no answer", UNCONFIRMED, "Keep all your codes for now", /the new code or an older one could be/],
+    ["signed out", { outcome: "unknown", why: { reason: "signedOut" } }, "Keep all your codes for now", /Sign in again, then come back here/],
+    ["nothing left to send", { outcome: "unknown", why: { reason: "noCode" } }, "Keep all your codes for now", /can't be sent again, so make another/],
   ])("%s", async (_name, outcome, title, text) => {
     app.outcomes = [outcome];
     show();
@@ -403,7 +403,7 @@ describe("what became of the code", () => {
     app.outcomes = [UNCONFIRMED, UNCONFIRMED, UNCONFIRMED];
     show();
     await switchCodes();
-    await dialog("Keep both codes for now");
+    await dialog("Keep all your codes for now");
     expect(screen.queryByRole("alert")).toBeNull();
     await click("Try again");
     const said = await screen.findByRole("alert");
@@ -416,7 +416,7 @@ describe("what became of the code", () => {
     app.outcomes = [UNCONFIRMED, { outcome: "unknown", why: { reason: "signedOut" } }];
     show();
     await switchCodes();
-    await dialog("Keep both codes for now");
+    await dialog("Keep all your codes for now");
     await click("Try again");
     await screen.findByText(/Sign in again, then come back here/);
     expect(screen.queryByText("Tried again, but nothing changed.")).toBeNull();
@@ -426,7 +426,7 @@ describe("what became of the code", () => {
     app.outcomes = [UNCONFIRMED];
     const page = show();
     await switchCodes();
-    await dialog("Keep both codes for now");
+    await dialog("Keep all your codes for now");
     await click("Later");
     expect(await screen.findByText(/^Keep the codes you saved\./)).toBeInTheDocument();
     expect(calls("sync_cancel_recovery_code")).toHaveLength(0);
@@ -446,7 +446,7 @@ describe("what became of the code", () => {
     app.status.problem = null;
     show();
     await switchCodes();
-    await dialog("Keep both codes for now");
+    await dialog("Keep all your codes for now");
     app.status.problem = { reason: "unreachable" };
     await click("Later");
     await waitFor(() => expect(calls("sync_recovery_code_status").length).toBeGreaterThan(1));
@@ -454,19 +454,18 @@ describe("what became of the code", () => {
     expect(screen.getByRole("button", { name: "Try again to switch recovery codes" })).toBeEnabled();
   });
 
-  it("replaces codes nobody can tell apart, saying to keep them all until then", async () => {
+  it("replaces a code whose switch never arrived", async () => {
     app.status.lastCode = "unconfirmed";
     show();
     await screen.findByText(/^Keep the codes you saved\./);
     await makeCode();
-    expect(screen.getByText("Keep your other codes until you switch.")).toBeInTheDocument();
     await click("I saved it");
     expect(await dialog("Switch to the new code")).toHaveAccessibleDescription(
-      "Your other codes stop working when you switch.",
+      "Older codes stop working when you switch.",
     );
     await userEvent.type(screen.getByLabelText(/Last 4 characters/), "ga7s{Enter}");
     expect(await dialog("Your new code is active")).toHaveAccessibleDescription(
-      "Your other codes no longer work, so you can throw them away.",
+      "Older codes no longer work, so you can throw them away.",
     );
     await click("Done");
     await waitFor(() => expect(screen.queryByText(/^Keep the codes/)).toBeNull());
@@ -476,14 +475,13 @@ describe("what became of the code", () => {
     app.outcomes = [{ outcome: "unknown", why: { reason: "noCode" } }];
     const page = show();
     await switchCodes();
-    await dialog("Keep both codes for now");
+    await dialog("Keep all your codes for now");
     await click("Make another code");
     await click("Use Touch ID");
     await dialog("Save your new code");
     page.unmount();
     show();
-    await screen.findByText(/^Keep the codes you saved\. Nothing shows/);
-    expect(calls("sync_cancel_recovery_code")).toHaveLength(1);
+    await screen.findByText(/^Keep the codes you saved\. Your last switch didn't/);
     expect(screen.queryByRole("button", { name: "Try again to switch recovery codes" })).toBeNull();
     expect(screen.getByRole("button", { name: "Replace recovery code" })).toBeEnabled();
     expect(calls("sync_activate_recovery_code")).toHaveLength(1);
@@ -496,7 +494,7 @@ describe("what became of the code", () => {
     ];
     show();
     await switchCodes();
-    await dialog("Keep both codes for now");
+    await dialog("Keep all your codes for now");
     await click("Try again");
     expect(await screen.findByText(/Sign in again, then come back here/)).toBeInTheDocument();
     expect(screen.queryByText(/old code/i)).toBeNull();
@@ -633,6 +631,7 @@ describe("notices", () => {
     [{ kind: "changedElsewhere", device: null, version: 3 }, "Your recovery code was replaced on another device", /change your password/],
     [{ kind: "wentBack", version: 3 }, "Your Relay went back to an older recovery code", /The code you saved last no longer works, so replace it here/],
     [{ kind: "lastCodeActive", version: 3 }, "Your new recovery code is active", /Your old one no longer works/],
+    [{ kind: "earlierCodeActive", version: 3 }, "An earlier recovery code you made here is active", /Keep that one and throw the others away, including the last one you made/],
     [{ kind: "lastCodeNotActive", version: 3 }, "The last recovery code you made here isn't active", /keep the one you had before/],
   ])("%o stays until dismissed", async (notice, title, body) => {
     app.status.notice = notice;
@@ -675,6 +674,35 @@ describe("notices", () => {
     await click("Dismiss recovery code notice");
     expect(calls("sync_cancel_recovery_code")).toHaveLength(1);
     expect(screen.queryByText("The last recovery code you made here isn't active")).toBeNull();
+  });
+
+  it("one Dismiss is enough for an earlier code and the unsent one it speaks of", async () => {
+    app.status = {
+      waiting: true,
+      lastCode: "neverSent",
+      notice: { kind: "earlierCodeActive", version: 2 },
+    };
+    show();
+    await screen.findByText("An earlier recovery code you made here is active");
+    await click("Dismiss recovery code notice");
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Dismiss recovery code notice" })).toBeNull(),
+    );
+    expect(screen.queryByText(/you made here/)).toBeNull();
+  });
+
+  it("another notice leaves the unsent code to its own", async () => {
+    app.status = {
+      waiting: true,
+      lastCode: "neverSent",
+      notice: { kind: "changedElsewhere", device: "Office PC", version: 2 },
+    };
+    show();
+    await screen.findByText(/^Your recovery code was replaced on/);
+    await click("Dismiss recovery code notice");
+    expect(
+      await screen.findByText("The last recovery code you made here isn't active"),
+    ).toBeInTheDocument();
   });
 
   it("believes the Relay about a code that was sent before the page was reloaded", async () => {

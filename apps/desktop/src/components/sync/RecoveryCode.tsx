@@ -30,13 +30,10 @@ import { CodeBlock } from "./wizard-parts";
 /// (CRYPTO_SPEC §16.7).
 export function RecoveryCodeNoticeCard({ recovery }: { recovery: RecoveryCodeState }) {
   const dismiss = useAttempt(recovery.dismiss);
-  const { status, unsettled, untold } = recovery;
+  const { status, untold } = recovery;
   const notice = status?.notice;
-  const aboutLast = notice?.kind === "lastCodeActive" || notice?.kind === "lastCodeNotActive";
   let text: ReturnType<typeof noticeText> | null = null;
-  if (notice && !(unsettled && aboutLast)) text = noticeText(notice);
-  // Which code counts is still open, and the row says what to do about it.
-  else if (unsettled) return null;
+  if (notice) text = noticeText(notice);
   else if (untold) text = untoldText(untold);
   else if (status?.lastCode === "neverSent") text = NOT_ACTIVE;
   if (!text) return null;
@@ -97,7 +94,7 @@ function replacedText(result: Extract<RecoveryCodeOutcome, { outcome: "replaced"
 
 const NOT_ACTIVE = {
   title: "The last recovery code you made here isn't active",
-  body: "Throw it away and keep the one you had before. Not sure that one works? Replace it here.",
+  body: "Throw it away and keep the one you had before.",
 };
 
 function noticeText(notice: RecoveryCodeNotice): { title: ReactNode; body: ReactNode } {
@@ -125,6 +122,11 @@ function noticeText(notice: RecoveryCodeNotice): { title: ReactNode; body: React
       return {
         title: "Your new recovery code is active",
         body: "It's the last one you made on this device. Your old one no longer works.",
+      };
+    case "earlierCodeActive":
+      return {
+        title: "An earlier recovery code you made here is active",
+        body: "Keep that one and throw the others away, including the last one you made. Can't tell which it is? Replace it here.",
       };
     case "lastCodeNotActive":
       return NOT_ACTIVE;
@@ -156,7 +158,7 @@ export function RecoveryCodeRow({ recovery }: { recovery: RecoveryCodeState }) {
   const made = status?.changedAt ? shortDate(status.changedAt) : null;
   let description: ReactNode;
   if (unsettled) {
-    let why = "Nothing shows which one works until you make a new one.";
+    let why = "Your last switch didn't reach your Relay, so make a new code.";
     if (stop?.reason === "signedOut") why = "Sign in again to find out which one works.";
     else if (sent) why = "Your Relay hasn't confirmed which one works.";
     else if (problem) why = problem.reason;
@@ -229,7 +231,6 @@ export function RecoveryCodeRow({ recovery }: { recovery: RecoveryCodeState }) {
       {open && (
         <ReplaceDialog
           settle={open === "settle"}
-          unsettled={unsettled}
           biometrics={!!status?.biometrics}
           makeCode={recovery.makeCode}
           switchCodes={recovery.switchCodes}
@@ -253,31 +254,8 @@ type Step =
 
 const reasonOf = (result: RecoveryCodeOutcome) => ("why" in result ? result.why.reason : null);
 
-/** What to do with the codes from before, when one of them is known to work and when not. */
-const OLD_WORKS = {
-  save: "Your old code works until you switch.",
-  switch: "Your old code stops working when you switch.",
-  discard: "Your old code keeps working. The new one never will.",
-  active: "The old one no longer works, so you can throw it away.",
-  retry: "Keep both codes until you've switched.",
-  void: "Keep your old code and throw this one away.",
-  unknown: "Keep both codes for now",
-  which: "either one could be the code that works",
-};
-const OLD_UNSETTLED: typeof OLD_WORKS = {
-  save: "Keep your other codes until you switch.",
-  switch: "Your other codes stop working when you switch.",
-  discard: "Keep the codes you had before. The new one will never work.",
-  active: "Your other codes no longer work, so you can throw them away.",
-  retry: "Keep all your codes until you've switched.",
-  void: "Keep your other codes and throw this one away.",
-  unknown: "Keep all your codes for now",
-  which: "any of them could be the code that works",
-};
-
 function ReplaceDialog({
   settle,
-  unsettled,
   biometrics,
   makeCode,
   switchCodes,
@@ -287,8 +265,6 @@ function ReplaceDialog({
 }: {
   /** Ask again about a switch that wasn't confirmed, instead of making a code. */
   settle: boolean;
-  /** Nothing proves which of the codes from before works. */
-  unsettled: boolean;
   biometrics: boolean;
   makeCode: RecoveryCodeState["makeCode"];
   switchCodes: () => Promise<RecoveryCodeOutcome>;
@@ -297,7 +273,6 @@ function ReplaceDialog({
   returnFocus: () => void;
 }) {
   const [step, setStep] = useState<Step>(settle ? { at: "settling" } : { at: "check" });
-  const [old, setOld] = useState(unsettled && !settle ? OLD_UNSETTLED : OLD_WORKS);
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState<RecoveryCodeStop | null>(null);
   const [passwordOnly, setPasswordOnly] = useState(!biometrics);
@@ -371,7 +346,6 @@ function ReplaceDialog({
   };
   const again = () => {
     setRefused(null);
-    if (step.at === "result" && step.result.outcome === "unknown") setOld(OLD_UNSETTLED);
     setStep({ at: "check" });
   };
 
@@ -477,7 +451,6 @@ function ReplaceDialog({
         return (
           <SaveStep
             code={step.code}
-            footnote={old.save}
             heading={heading(
               "Save your new code",
               "Put it in a password manager or write it down. It won't be shown again.",
@@ -491,7 +464,7 @@ function ReplaceDialog({
           <SwitchStep
             code={step.code}
             busy={busy}
-            heading={heading("Switch to the new code", old.switch)}
+            heading={heading("Switch to the new code", "Older codes stop working when you switch.")}
             onBack={() => setStep({ at: "save", code: step.code })}
             onSwitch={() => void activate()}
           />
@@ -499,7 +472,7 @@ function ReplaceDialog({
       case "discard":
         return (
           <>
-            {heading("Discard the new code?", old.discard)}
+            {heading("Discard the new code?", "It will never work. Keep what you had before.")}
             <DialogFooter>
               <Button
                 size="sm"
@@ -526,7 +499,7 @@ function ReplaceDialog({
       case "active":
         return (
           <>
-            {heading("Your new code is active", old.active)}
+            {heading("Your new code is active", "Older codes no longer work, so you can throw them away.")}
             <DialogFooter>{close("Done")}</DialogFooter>
           </>
         );
@@ -541,12 +514,12 @@ function ReplaceDialog({
         return (
           <>
             {heading(
-              old.unknown,
+              "Keep all your codes for now",
               result.why.reason === "signedOut"
-                ? `Your sign-in expired, so ${old.which}. Sign in again, then come back here to find out.`
+                ? "Your sign-in expired, so the new code or an older one could be the one that works. Sign in again, then come back here to find out."
                 : result.why.reason === "noCode"
-                  ? `The new code can't be sent again, and ${old.which}. Making another one settles it.`
-                  : `Your Relay didn't confirm the switch, so ${old.which}.`,
+                  ? "The new code or an older one could be the one that works. The new one can't be sent again, so make another."
+                  : "Your Relay didn't confirm the switch, so the new code or an older one could be the one that works.",
             )}
             {busy ? <SlowWait /> : sameAgain}
             <DialogFooter>
@@ -587,7 +560,7 @@ function ReplaceDialog({
         if (result.canRetry) {
           return (
             <>
-              {heading("The new code isn't active yet", `${why.reason} ${old.retry}`)}
+              {heading("The new code isn't active yet", `${why.reason} Keep all your codes until you've switched.`)}
               {busy ? <SlowWait /> : sameAgain}
               <DialogFooter>
                 <Button
@@ -608,7 +581,7 @@ function ReplaceDialog({
           <>
             {heading(
               "The new code won't work",
-              `${old.void} ${why.reason}`,
+              `Throw this one away and keep what you had before. ${why.reason}`,
             )}
             {details}
             <DialogFooter>
@@ -640,13 +613,11 @@ function ReplaceDialog({
 
 function SaveStep({
   code,
-  footnote,
   heading,
   onCancel,
   onSaved,
 }: {
   code: string;
-  footnote: string;
   heading: ReactNode;
   onCancel: () => void;
   onSaved: () => void;
@@ -674,7 +645,7 @@ function SaveStep({
             </span>
           }
           code={formatRecoveryCode(code)}
-          footnote={footnote}
+          footnote="Keep older codes until you switch."
         />
         <Button variant="outline" size="sm" className="w-full" onClick={() => void copy()}>
           {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
