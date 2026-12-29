@@ -1259,7 +1259,8 @@ async fn relay_tail<T: SyncTransport + ?Sized>(
 
 /// Reseed the local `client_seq` counter to `target` (the relay tail), reset the push
 /// watermark so the next capture RE-WALKS the full change stream, and DROP the unacked outbox
-/// entries whose seqs may collide — all in ONE IMMEDIATE transaction so the reseed, watermark
+/// entries whose seqs may collide (starting the recovery over if it staged any of them, see
+/// [`relay_history::before_dropping_unsent`]) — all in ONE IMMEDIATE transaction so the reseed, watermark
 /// reset, and purge are atomic with respect to a concurrent capture writer (same discipline as
 /// `enqueue_local`). Shared by the G1 regression repair and the G3 conflict recovery. Never
 /// rewinds: callers only ever pass a `target >= local`.
@@ -1267,6 +1268,7 @@ fn reseed_counter_to_tail(conn: &Connection, target: i64) -> Result<(), SyncErro
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
     state::set_client_seq(&tx, target)?;
     state::set_push_watermark(&tx, 0)?;
+    relay_history::before_dropping_unsent(&tx)?;
     tx.execute("DELETE FROM _yapstack_outbox WHERE acked=0", [])?;
     tx.commit()?;
     Ok(())
@@ -1531,7 +1533,7 @@ fn resend_missing(
         let _turn = WriteTurnstile::process().acquire();
         let tx =
             rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
-        insert_chunk(
+        let seq = insert_chunk(
             &tx,
             cipher,
             client_id,
@@ -1539,6 +1541,7 @@ fn resend_missing(
             engine_version,
             chunk,
         )?;
+        relay_history::note_resent(&tx, seq)?;
         tx.commit()?;
     }
     relay_history::finish_recovery(conn)
