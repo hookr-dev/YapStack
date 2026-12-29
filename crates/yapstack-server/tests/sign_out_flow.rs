@@ -364,6 +364,7 @@ async fn sign_in_is_live(a: &Account, access: &str) -> bool {
         tenant_id: auth.tenant,
         client_id: auth.client_id,
         sign_in: auth.sid,
+        expires_at: auth.exp,
     };
     let mut tx = db::begin_tenant_tx(&a.st.pool, auth.tenant_id)
         .await
