@@ -369,7 +369,7 @@ async fn a_busy_stream_ends_with_its_token() {
     let mut other = subscribe(addr, &token).await;
 
     let traffic = tokio::spawn(async move {
-        for seq in 1.. {
+        for seq in 1..=i64::MAX {
             state.sse.wake(tenant, seq);
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
