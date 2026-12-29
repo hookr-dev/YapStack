@@ -2362,7 +2362,7 @@ Phones follow only after key rotation and a replaceable recovery code (PD8, §16
 
 > **Status: owner-ratified 2026-12-28, after independent review. Only part of A14 is built:** the
 > relay routes `POST /auth/password/check` and `GET` and `PUT /auth/recovery-code`, migration 0020,
-> and the desktop commands of §16.7, for epoch 0 and v1 wraps. There is no screen yet.
+> and the desktop commands of §16.7, for epoch 0 and v1 wraps. The screen is SYNC_SPEC §10.1.
 > `wrap_hash` (§16.6), and in §16.7 "What the app may say" and what counts as a change, were
 > owner-ratified 2026-12-29.
 > A13 (rotation) amends §4.2 to §4.4, §7.4 and §7.5. A14 (recovery code) amends §6.3 and §15.10.

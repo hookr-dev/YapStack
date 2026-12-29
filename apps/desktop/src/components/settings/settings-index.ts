@@ -233,6 +233,7 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
       "sign in",
       "sign out",
       "password",
+      "recovery code",
       "server",
       "relay",
       "self-hosted",

@@ -30,6 +30,7 @@ import { RawDetails } from "@/components/Notice";
 import { deriveSyncHealth } from "@/lib/syncDisplay";
 import { describeSyncError } from "@/lib/syncErrors";
 import { ActionError, ConfirmAction, InlineError } from "./ConfirmAction";
+import { RecoveryCodeNoticeCard, RecoveryCodeRow } from "./RecoveryCode";
 import { SelfHostingLink } from "./SelfHostingLink";
 import { SETUP_QUESTION, SetupChoices } from "./SetupChoices";
 import { AddedDevices, SyncDevices } from "./SyncDevices";
@@ -38,6 +39,7 @@ import { SyncStatusCard, type SyncStage } from "./SyncStatusCard";
 import { errorText, focusSyncHeading, hostOf } from "./sync-page";
 import { useAttempt } from "./useAttempt";
 import { useKnownDevices, type KnownDevices } from "./useKnownDevices";
+import { useRecoveryCode } from "./useRecoveryCode";
 
 /** Idle refresh cadence for the page — the status poll and the downloaded-audio row
  *  share it so the whole page moves on one clock. */
@@ -111,6 +113,12 @@ export function SyncTab() {
   }, [signedIn, phase, refreshSyncStatus]);
 
   const devices = useKnownDevices(syncStatus);
+  const approved = !devices.removed && !devices.declined && !isSelfPending(devices);
+  const recovery = useRecoveryCode(
+    signedIn && approved ? `${syncStatus.serverUrl} ${syncStatus.email}` : null,
+    phase === "auth_expired" || phase === "unreachable" ? phase : "ok",
+    syncStatus?.lastSuccess ?? null,
+  );
 
   // A paired computer that hasn't answered the question yet (CRYPTO_SPEC §15.4 step 14).
   const [pairedWaiting, setPairedWaiting] = useState(false);
@@ -228,8 +236,7 @@ export function SyncTab() {
   const stage = stageOf(syncStatus, devices);
   const health = deriveSyncHealth({ conn: relayConn, status: syncStatus, signedIn, syncEnabled });
   // Only an approved device may approve or remove others.
-  const onRemoveDevice =
-    devices.removed || devices.declined || isSelfPending(devices) ? undefined : removeDevice;
+  const onRemoveDevice = approved ? removeDevice : undefined;
   const signOutButton = (
     <SignOut
       label="Sign out"
@@ -259,6 +266,8 @@ export function SyncTab() {
         <AddedDevices status={syncStatus} onDismiss={dismissAdded} onRemove={onRemoveDevice} />
       )}
 
+      {syncStatus && approved && <RecoveryCodeNoticeCard recovery={recovery} />}
+
       {syncStatus && (
         <SyncDevices
           roster={devices.roster}
@@ -279,8 +288,9 @@ export function SyncTab() {
           <SettingRow
             label="Email"
             description={<span className="break-words">{syncStatus.email}</span>}
-            control={onRemoveDevice && <ChangePasswordDialog />}
+            control={approved && <ChangePasswordDialog />}
           />
+          {approved && <RecoveryCodeRow recovery={recovery} />}
           <SettingRow
             label="Relay"
             description={<span className="break-words">{hostOf(syncStatus.serverUrl)}</span>}
