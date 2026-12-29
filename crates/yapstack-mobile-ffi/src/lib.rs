@@ -15,3 +15,5 @@ mod dictations;
 mod library;
 #[cfg(feature = "full")]
 mod write;
+#[cfg(feature = "full")]
+mod writer;

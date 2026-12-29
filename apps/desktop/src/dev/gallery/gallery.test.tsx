@@ -1,9 +1,11 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setupMatchMedia } from "@/test/match-media";
+import { forgetRemembered } from "@/components/sync/useRecoveryCode";
 import { useAppStore } from "@/stores/appStore";
 import { installTauriShim } from "./ipc";
 import { EMPTY_LIBRARY } from "./library";
+import { RECOVERY_CODE_STATES } from "./recovery-code-states";
 import { STATES_BY_ID } from "./states";
 import { GalleryFrame } from "./Gallery";
 
@@ -24,5 +26,15 @@ describe("state gallery", () => {
     expect(
       await screen.findByText("Thanks for the update. I'll review the pull request this afternoon."),
     ).toBeInTheDocument();
+  });
+
+  it.each(RECOVERY_CODE_STATES.map((s) => s.id))("%s gets to its state", async (id) => {
+    forgetRemembered();
+    delete document.documentElement.dataset.galleryReady;
+    mountState(id);
+    await waitFor(() => expect(document.documentElement.dataset.galleryReady).toBe("true"), {
+      timeout: 4000,
+    });
+    expect(await screen.findByText("Recovery code")).toBeInTheDocument();
   });
 });

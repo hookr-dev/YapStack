@@ -1052,7 +1052,10 @@ describe("SyncTab — audio backup row (S2)", () => {
 
   it("says why retrying the recordings failed", async () => {
     const { invoke } = await import("@tauri-apps/api/core");
-    vi.mocked(invoke).mockRejectedValue("database is locked");
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === "audio_retry_failed_uploads") throw "database is locked";
+      return null;
+    });
     setup({ status: makeStatus({ audioUploadFailed: 2 }) });
     render(<SyncTab />);
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));

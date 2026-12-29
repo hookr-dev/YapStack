@@ -37,6 +37,10 @@ fn public(device: Uuid) -> [u8; 32] {
     key(device).verifying_key().to_bytes()
 }
 
+fn database_url() -> String {
+    std::env::var("DATABASE_URL").expect("DATABASE_URL for --ignored tests")
+}
+
 fn access(tokens: &Value) -> &str {
     tokens["access_token"].as_str().unwrap()
 }
@@ -55,8 +59,11 @@ impl Relay {
     }
 
     async fn with_login_limit(login_per_minute: u32) -> Self {
-        let url = std::env::var("DATABASE_URL").expect("DATABASE_URL for --ignored tests");
-        let owner = db::connect(&url).await.unwrap();
+        Self::at(&database_url(), login_per_minute).await
+    }
+
+    async fn at(url: &str, login_per_minute: u32) -> Self {
+        let owner = db::connect(url).await.unwrap();
         db::migrate(&owner).await.unwrap();
         let pool = db::connect(&format!("{url}?options=-c%20role%3Dyapstack_app"))
             .await
@@ -1439,7 +1446,18 @@ async fn ending_the_session_leaves_an_enrolled_device_its_sign_in() {
 #[tokio::test]
 #[ignore = "requires a live Postgres via DATABASE_URL"]
 async fn expired_permissions_are_deleted_and_ids_in_use_are_never_taken_over() {
-    let r = Relay::new().await;
+    // A database of its own: every other test's relay sweeps the shared one as it starts, and
+    // would delete the rows aged here.
+    let admin = db::connect(&database_url()).await.unwrap();
+    // First, because migrating either database alters the role that both share.
+    db::migrate(&admin).await.unwrap();
+    let name = format!("yapstack_pairing_{}", Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE DATABASE {name}"))
+        .execute(&admin)
+        .await
+        .unwrap();
+    let url = format!("{}/{name}", database_url().rsplit_once('/').unwrap().0);
+    let r = Relay::at(&url, 1000).await;
     let a = r.signup().await;
     let b = r.signup().await;
     let old = Pairing::new();
@@ -1481,6 +1499,10 @@ async fn expired_permissions_are_deleted_and_ids_in_use_are_never_taken_over() {
     let (_, t3_tokens) = a.second_device().await;
     assert_eq!(a.open(&t3_tokens, &held).await, StatusCode::CONFLICT);
     assert_eq!(r.rows(b.tenant).await.len(), 1);
+    sqlx::query(&format!("DROP DATABASE {name} WITH (FORCE)"))
+        .execute(&admin)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

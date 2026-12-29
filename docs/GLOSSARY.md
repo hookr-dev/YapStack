@@ -68,7 +68,7 @@ Full specification: [`SYNC_SPEC.md`](SYNC_SPEC.md). Cryptographic terms are norm
 
 - **Relay** — the self-hosted blind server (`crates/yapstack-server`). Stores ciphertext and opaque metadata; never decrypts, never merges; its only outbound calls are a metadata HEAD and a GC DELETE against the operator's own object storage.
 - **Vault key** — the per-account random key that (via per-item data keys) encrypts all content. Wrapped under the password-derived master key and, independently, the recovery code.
-- **Recovery code** — 160-bit system-generated code shown once at signup (`AAAA-BBBB-…`, 8×4). Unwraps the vault key when the password is lost. Lost password + lost code = unrecoverable data.
+- **Recovery code** — 160-bit system-generated code shown once, at signup or when it is replaced from an approved device (`AAAA-BBBB-…`, 8×4). Only the newest active one works. Unwraps the vault key when the password is lost. Lost password + lost code = unrecoverable data.
 - **Device identity** — per-install `client_id` (UUIDv4) + Ed25519 keypair, kept in the OS keychain; survives sign-out.
 - **Device fingerprint** — `SHA-256(ed25519_pub)` → base32, 4×4 groups. Shown on both screens during approval.
 - **Roster** — the signed device list (counter, epoch, members) authored by a vault-key holder; the cryptographic source of truth for membership. The relay stores it opaquely and enforces only that the counter strictly increases.

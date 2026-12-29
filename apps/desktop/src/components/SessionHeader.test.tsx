@@ -354,6 +354,44 @@ describe("SessionHeader — title edit vs. LOCAL rename (misattribution)", () =>
   });
 });
 
+describe("SessionHeader — keyboard focus after the delete dialog", () => {
+  const dialogClosed = () =>
+    waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+
+  it("returns to the actions button when Esc closes a dialog opened from the menu", async () => {
+    render(<SessionHeader session={makeSession()} />);
+    const actions = screen.getByRole("button", { name: "Session actions" });
+    await userEvent.click(actions);
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Delete session" }));
+    expect(await screen.findByRole("button", { name: "Cancel" })).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    await dialogClosed();
+    expect(actions).toHaveFocus();
+  });
+
+  it.each(["{Escape}", "{Enter}"])(
+    "returns to where it was when %s closes a dialog opened by the shortcut",
+    async (key) => {
+      render(
+        <>
+          <SessionHeader session={makeSession()} />
+          <textarea aria-label="Note" />
+        </>,
+      );
+      const note = screen.getByRole("textbox", { name: "Note" });
+      act(() => {
+        note.focus();
+        window.dispatchEvent(new CustomEvent("yapstack:confirm-delete-session"));
+      });
+      expect(await screen.findByRole("button", { name: "Cancel" })).toHaveFocus();
+      await userEvent.keyboard(key);
+      await dialogClosed();
+      expect(note).toHaveFocus();
+      expect(useAppStore.getState().deleteSession).not.toHaveBeenCalled();
+    },
+  );
+});
+
 // Pattern D (commit-after-navigation): handleSaveTitle refreshes viewSession
 // AFTER updateSessionTitle + getSession resolve. If the user opened a different
 // session during that async gap, committing the renamed row would show the wrong

@@ -84,6 +84,7 @@ pnpm check
 
 - Each state is a row in `apps/desktop/src/dev/gallery/states.tsx`, and its anchor id (`#bubble-error`) is stable. A state renders alone at `?window=gallery&state=<id>&theme=<light|dark>`, so its store and events can't leak into another state's.
 - `dev/gallery/ipc.ts` stands in for the Tauri runtime with `@tauri-apps/api/mocks`. Events round-trip in-page, `db_select` list queries read from the fixture library, a state's `commands` answer other commands by name, and every other command resolves to null.
+- A state only reached by clicking has a `drive` that clicks its way there after mounting. The frame counts as ready once it's done.
 - `dev/gallery/library.ts` is the seeded library: sessions, segments, notes and dictations, timestamped relative to now.
 - The gallery is DEV-only. `main.tsx` imports it behind `import.meta.env.DEV`, so `vite build` drops it.
 - When you add a component state, add a row. `dev/gallery/gallery.test.tsx` mounts every row, so a state that stops rendering fails `pnpm check`.
@@ -168,7 +169,7 @@ The `tauri.conf.json` has `externalBin` configured to bundle `binaries/yapstack-
 
 ## Building the iOS Rust library
 
-`crates/yapstack-mobile-ffi` exports Rust crates to the iOS app through UniFFI. Cargo features choose what a build carries: `polish` (only `yapstack-polish`, for the keyboard extension) and `full` (for the app: polish plus `yapstack-schema`, `yapstack-library` and the library writes, so the phone keeps its library in the desktop's `yapstack.db` schema). Neither build links sync, crypto or cr-sqlite yet, and the keyboard's never will; check with `cargo tree -e normal -p yapstack-mobile-ffi --features polish`.
+`crates/yapstack-mobile-ffi` exports Rust crates to the iOS app through UniFFI. Cargo features choose what a build carries: `polish` (only `yapstack-polish`, for the keyboard extension) and `full` (for the app: polish plus `yapstack-schema`, `yapstack-library` and the library writes, so the phone keeps its library in the desktop's `yapstack.db` schema). A third, `sync`, adds cr-sqlite so `full` can also write a library turned into a synced database; the app doesn't build it yet. The keyboard's build never links sync, crypto or cr-sqlite; check with `cargo tree -e normal -p yapstack-mobile-ffi --features polish`.
 
 ```bash
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim

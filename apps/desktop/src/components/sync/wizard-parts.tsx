@@ -30,3 +30,25 @@ export function StepHeading({ title, children }: { title: string; children?: Rea
     </>
   );
 }
+
+/** A code the person has to read or copy, set large in the middle of its own box. */
+export function CodeBlock({
+  label,
+  code,
+  footnote,
+}: {
+  label: ReactNode;
+  code: string;
+  footnote?: ReactNode;
+}) {
+  return (
+    <div className="rounded-lg border bg-muted/40 p-3 text-center">
+      <div className="mb-1 text-2xs text-muted-foreground">{label}</div>
+      {/* A recovery code breaks after its fourth group, so its two lines line up. */}
+      <p className="mx-auto w-fit max-w-[22ch] text-left font-mono text-base tracking-wide select-text">
+        {code}
+      </p>
+      {footnote && <p className="mt-1.5 text-2xs text-muted-foreground">{footnote}</p>}
+    </div>
+  );
+}

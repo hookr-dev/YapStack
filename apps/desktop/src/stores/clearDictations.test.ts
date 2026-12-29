@@ -21,7 +21,7 @@ vi.mock("@tauri-apps/api/event", () => tauriEventMock());
 vi.mock("@tauri-apps/api/window", () => tauriWindowMock());
 vi.mock("@tauri-apps/api/dpi", () => tauriDpiMock());
 vi.mock("@tauri-apps/api/webviewWindow", () => tauriWebviewWindowMock());
-vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
+vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn(), dismiss: vi.fn() } }));
 vi.mock("@/lib/tauri", () => {
   const mock = tauriCommandsMock();
   return { commands: { ...mock.commands, backendReady: vi.fn(async () => true) } };
@@ -174,5 +174,41 @@ describe("deleting one dictation", () => {
     await store().deleteDictationHistoryEntry("d1");
     expect(deleted).toEqual([]);
     expect(rows()).toEqual(["d2"]);
+  });
+});
+
+describe("the notice about kept dictations", () => {
+  const NOTICE = "dictation-audio-cleanup";
+
+  beforeEach(async () => {
+    add("d1", "/a/d1.wav");
+    add("d2", "/a/d2.wav");
+    state.undeletable.add("/a/d1.wav").add("/a/d2.wav");
+    await store().clearDictationHistory();
+    expect(toast.error).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ id: NOTICE }));
+    vi.mocked(toast.dismiss).mockClear();
+    state.undeletable.clear();
+  });
+
+  it("goes when clearing again deletes them", async () => {
+    await store().clearDictationHistory();
+    expect(rows()).toEqual([]);
+    expect(toast.dismiss).toHaveBeenCalledWith(NOTICE);
+  });
+
+  it("stays until the last of them is deleted", async () => {
+    add("other", null);
+    await store().deleteDictationHistoryEntry("other");
+    await store().deleteDictationHistoryEntry("d1");
+    expect(toast.dismiss).not.toHaveBeenCalled();
+    await store().deleteDictationHistoryEntry("d2");
+    expect(toast.dismiss).toHaveBeenCalledWith(NOTICE);
+  });
+
+  it("stays when they are kept again", async () => {
+    state.undeletable.add("/a/d1.wav");
+    await store().clearDictationHistory();
+    expect(rows()).toEqual(["d1"]);
+    expect(toast.dismiss).not.toHaveBeenCalled();
   });
 });
