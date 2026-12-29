@@ -3,11 +3,10 @@
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
-use data_encoding::BASE32_NOPAD;
 use ed25519_dalek::SigningKey;
-use sha2::{Digest, Sha256};
 
 use super::{check_list_signature, next_epoch, open_envelope, Key, Keyring, RotationError};
+use crate::fingerprint::DeviceFingerprint;
 use crate::roster::SignedRoster;
 
 /// One of this device's envelopes from `GET /account/keys`. Has no `Debug`: it holds the
@@ -40,9 +39,9 @@ pub struct Receiver<'a> {
     pub keyring: &'a Keyring,
     /// Of the last list it saved.
     pub list_counter: u64,
-    /// Fingerprints of every device it saw removed (§7.4), as base32 without spaces (§12). Its own
-    /// may be among them: that key coming back is no reason to stop.
-    pub removed_devices: &'a [String],
+    /// Every device it saw removed (§7.4). Its own key may be among them: that one coming back is
+    /// no reason to stop.
+    pub removed_devices: &'a [DeviceFingerprint],
 }
 
 /// What to save, all of it or nothing. Has no `Debug`: it holds keys.
@@ -128,19 +127,15 @@ impl Receiver<'_> {
             return Err(RotationError::ListCounter);
         }
         for device in list.devices.iter().filter(|d| d.ed25519_pub != own_key) {
-            let fingerprint = fingerprint(&device.ed25519_pub)?;
-            if self.removed_devices.contains(&fingerprint) {
+            let key: [u8; 32] = B64
+                .decode(&device.ed25519_pub)
+                .ok()
+                .and_then(|key| key.try_into().ok())
+                .ok_or(RotationError::Malformed)?;
+            if self.removed_devices.contains(&DeviceFingerprint::of(&key)) {
                 return Err(RotationError::BringsBackRemoved);
             }
         }
         Ok(())
     }
-}
-
-/// §12: base32 of the first 10 bytes of SHA-256 over the raw public key.
-fn fingerprint(ed25519_pub: &str) -> Result<String, RotationError> {
-    let key = B64
-        .decode(ed25519_pub)
-        .map_err(|_| RotationError::Malformed)?;
-    Ok(BASE32_NOPAD.encode(&Sha256::digest(key)[..10]))
 }

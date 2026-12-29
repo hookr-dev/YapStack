@@ -12,6 +12,7 @@
 
 pub mod aead;
 pub mod audio_stream;
+pub mod fingerprint;
 pub mod hkdf;
 pub mod kdf;
 pub mod pairing;
