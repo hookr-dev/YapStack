@@ -121,7 +121,7 @@ apps/desktop/src/…              React front end
   components/SyncStatusGlyph.tsx  sidebar glyph + app-wide poll + approval toast
   stores/appStore.ts              syncConfig (persisted, no secrets), syncStatus, relayConn, sync://applied refresh
 apps/desktop/src-tauri/src/sync.rs   desktop integration: credential store, ceremonies, cutover, drain lanes, commands
-crates/yapstack-sync              engine: CRR schema migration, outbox, quarantine, cascade/uniqueness, audio queue + fetch, transport
+crates/yapstack-sync              engine: library conversion, CRR schema migration, outbox, quarantine, cascade/uniqueness, audio queue + fetch, transport
 crates/yapstack-crypto            RustCrypto implementation of CRYPTO_SPEC (+ KATs)
 crates/yapstack-common            wire DTOs shared by client and relay (auth.rs, sync.rs)
 crates/yapstack-entitlements      Limit types, AllowAll / StoredLimits, admin wire types

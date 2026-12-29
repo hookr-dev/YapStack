@@ -19,6 +19,7 @@
 pub mod audio;
 pub mod cascade;
 pub mod change;
+pub mod conversion;
 pub mod crsqlite;
 pub mod crypto;
 pub mod held;
