@@ -251,6 +251,9 @@ const ROUTES: &[(&str, &str, Access)] = &[
     ("POST", "/auth/password/check", ActiveOnly),
     ("GET", "/auth/recovery-code", ActiveOnly),
     ("PUT", "/auth/recovery-code", ActiveOnly),
+    ("POST", "/auth/recovery-code/saved", ActiveOnly),
+    ("GET", "/account/keys", ActiveOnly),
+    ("POST", "/account/rotate", ActiveOnly),
     ("GET", "/devices", AnySignIn),
     ("GET", "/devices/roster", AnySignIn),
     ("PUT", "/devices/roster", ActiveOnly),
@@ -381,6 +384,26 @@ async fn every_route_is_classified_and_content_needs_an_active_device() {
                     "wrapped_vault_key_recovery": B64.encode([0x01u8; 105]),
                     "recovery_auth_key": B64.encode([0x02u8; 32]),
                     "proof": B64.encode([0x03u8; 64])
+                })),
+            ),
+            (_, "/auth/recovery-code/saved") => {
+                ((*route).to_string(), Some(json!({ "version": 0 })))
+            }
+            (_, "/account/keys") => (format!("{route}?after=0"), None),
+            (_, "/account/rotate") => (
+                (*route).to_string(),
+                Some(json!({
+                    "from_epoch": 0,
+                    "device_list": {
+                        "version": 1, "tenant_id": a.tenant, "vault_key_epoch": 1, "counter": 1,
+                        "devices": []
+                    },
+                    "signature": signature, "current_auth_key": auth_key,
+                    "wrapped_vault_key_password": B64.encode([0x01u8; 105]),
+                    "wrapped_vault_key_recovery": B64.encode([0x01u8; 105]),
+                    "recovery_auth_key": B64.encode([0x02u8; 32]),
+                    "wrapped_keyring": B64.encode([0x01u8; 109]),
+                    "envelopes": [], "proof": B64.encode([0x03u8; 64])
                 })),
             ),
             ("PUT", "/devices/roster") => (

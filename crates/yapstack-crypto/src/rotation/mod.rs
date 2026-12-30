@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Changing the account's vault key (CRYPTO_SPEC §16, A13): the wraps, the keyring, the envelope
 //! for each device, the rotator's proof, and what a receiver checks. This module does no
-//! networking and stores nothing. No app calls it yet.
+//! networking and stores nothing. The relay checks the rotator's proof with it; no app calls it
+//! yet.
 //!
 //! What the caller still has to do:
 //!

@@ -145,6 +145,10 @@ pub struct LoginFinishResponse {
     /// device verifies `device_list` against this using the vault-derived roster key it
     /// unwraps locally; the relay never authors or verifies it (it holds no vault key).
     pub signature: Option<String>,
+    /// base64 of the account's earlier vault keys, sealed under the current one (CRYPTO_SPEC
+    /// §16.3). Absent at epoch 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrapped_keyring: Option<String>,
 }
 
 // --------------------------------------------------------------------- refresh
@@ -202,6 +206,10 @@ pub struct RecoverResponse {
     pub wrapped_vault_key_recovery: String,
     pub device_list: Option<Value>,
     pub signature: Option<String>,
+    /// base64 of the account's earlier vault keys, sealed under the current one (CRYPTO_SPEC
+    /// §16.3). Absent at epoch 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrapped_keyring: Option<String>,
 }
 
 // ------------------------------------------------------------- change password
@@ -226,6 +234,9 @@ pub struct ChangePasswordRequest {
     pub auth_key: String,
     /// The vault key re-wrapped under the NEW `master_key` (committing envelope, §4.2).
     pub wrapped_vault_key_password: String,
+    /// The epoch of the vault key in the wrap (CRYPTO_SPEC §16.6). Absent means 0.
+    #[serde(default)]
+    pub vault_key_epoch: u32,
 }
 
 // ------------------------------------------------------------- recovery code
@@ -276,6 +287,75 @@ pub struct ReplaceRecoveryCodeRequest {
     pub recovery_auth_key: String,
     /// base64 of the device key's signature over `yapstack.recovery.replace.v1`.
     pub proof: String,
+}
+
+/// `POST /auth/recovery-code/saved`: the user confirmed having saved the code of this version. The
+/// answer is a [`RecoveryCodeInfo`].
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct RecoveryCodeSavedRequest {
+    pub version: u64,
+}
+
+// ------------------------------------------------------------- vault-key rotation
+
+/// `GET /account/keys?after=<epoch>` (CRYPTO_SPEC §16.6): what a device needs to get from the
+/// vault key it holds to the current one. Has no `Debug`: it holds envelopes.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct AccountKeysResponse {
+    pub vault_key_epoch: u32,
+    pub device_list: Value,
+    /// base64 Ed25519 signature over the list.
+    pub signature: String,
+    /// base64. Absent at epoch 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrapped_keyring: Option<String>,
+    /// The caller's own, with `to_epoch` after the one it asked for, ascending.
+    pub envelopes: Vec<VaultKeyEnvelope>,
+}
+
+/// One step in [`AccountKeysResponse`]: the key of `to_epoch`, for a device that has the one of
+/// `from_epoch`.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct VaultKeyEnvelope {
+    pub from_epoch: u32,
+    pub to_epoch: u32,
+    /// base64 of 80 bytes.
+    pub envelope: String,
+}
+
+/// `POST /account/rotate` (CRYPTO_SPEC §16.6). Binary fields are base64. Has no `Debug`: the two
+/// auth keys are secret.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct RotateKeyRequest {
+    pub from_epoch: u32,
+    /// The same devices as the stored list, with the next counter and the next epoch.
+    pub device_list: Value,
+    pub signature: String,
+    pub current_auth_key: String,
+    pub wrapped_vault_key_password: String,
+    pub wrapped_vault_key_recovery: String,
+    pub recovery_auth_key: String,
+    pub wrapped_keyring: String,
+    /// One for each device of the list, ascending by client id bytes.
+    pub envelopes: Vec<RotationEnvelope>,
+    /// The device key's signature over `yapstack.rotate.v1`.
+    pub proof: String,
+}
+
+/// The new key for one device, in [`RotateKeyRequest`].
+#[derive(Clone, Serialize, Deserialize)]
+pub struct RotationEnvelope {
+    pub client_id: Uuid,
+    /// base64 of 80 bytes.
+    pub envelope: String,
+}
+
+/// The answer to a rotation that was accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RotateKeyResponse {
+    pub vault_key_epoch: u32,
+    /// Of the new recovery code, for `POST /auth/recovery-code/saved`.
+    pub recovery_version: u64,
 }
 
 // --------------------------------------------------------------------- devices
@@ -422,6 +502,10 @@ pub struct PairFinishResponse {
     pub device_list: Value,
     /// base64.
     pub signature: String,
+    /// base64 of the account's earlier vault keys, sealed under the current one (CRYPTO_SPEC
+    /// §16.3). Absent at epoch 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrapped_keyring: Option<String>,
 }
 
 /// `PUT /devices/roster` success: the accepted anti-rollback watermarks, echoed back so

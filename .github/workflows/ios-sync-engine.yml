@@ -17,6 +17,7 @@ on:
     paths: &paths
       - crates/yapstack-sync/**
       - crates/yapstack-sync-client/**
+      - crates/yapstack-schema/**
       - crates/yapstack-crypto/**
       - crates/yapstack-common/**
       - vendor/cr-sqlite/**

@@ -77,6 +77,14 @@ impl Db {
         sqlx::query(sql).execute(&self.owner().await).await.unwrap();
     }
 
+    /// Several statements at once.
+    async fn run_all(&self, sql: &str) {
+        sqlx::raw_sql(sql)
+            .execute(&self.owner().await)
+            .await
+            .unwrap();
+    }
+
     /// Run the relay program until it exits. Returns whether it succeeded, and its log. It
     /// has no address to listen on, so a relay that gets past the database check exits too.
     fn program(&self, url: &str, migrate_only: bool) -> (bool, String) {
@@ -161,6 +169,7 @@ async fn released_migrations_never_change() {
         (18, "c23b3ae5f614a43b81242becacec8312"),
         (19, "828339552b09fd8e32e647ff7f2fdd61"),
         (20, "31fddc23a6f9e02894000ec233f41843"),
+        (21, "1149409c6865332e634d39cae1362de5"),
     ];
     let shipped: Vec<(i64, String)> = migrator()
         .await
@@ -370,4 +379,74 @@ async fn a_changed_migration_is_refused_and_nothing_is_applied() {
         assert_eq!(db.applied().await, before);
         db.finish().await;
     }
+}
+
+/// 0021 on a relay with an account from before it: every row stays as it was, at epoch 0 and
+/// without a keyring, and the account's device signs in as before.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn an_account_from_before_key_rotation_goes_on_as_it_was() {
+    let db = Db::migrated_without(&[21]).await;
+    let [user, workspace, device] = [(); 3].map(|()| uuid::Uuid::new_v4());
+    let auth_key = [7u8; 32];
+    let verifier = yapstack_crypto::kdf::server_verifier(&auth_key, &[9; 16]).unwrap();
+    db.run_all(&format!(
+        "INSERT INTO workspaces (id, name) VALUES ('{workspace}', '');
+         INSERT INTO users (id, email, verifier, server_salt, salt_enc, \
+                            wrapped_vault_key_password, wrapped_vault_key_recovery) \
+         VALUES ('{user}', 'before@example.com', '\\x{}', '\\x{}', '\\x{}', '\\x01', '\\x02');
+         INSERT INTO workspace_members (workspace_id, user_id, role) \
+         VALUES ('{workspace}', '{user}', 'owner');
+         INSERT INTO devices (client_id, workspace_id, user_id, ed25519_pub, status) \
+         VALUES ('{device}', '{workspace}', '{user}', '\\x{}', 'active');
+         INSERT INTO device_roster (workspace_id, device_list, signature, counter, \
+                                    vault_key_epoch) \
+         VALUES ('{workspace}', '{{\"counter\": 4}}', '\\x05', 4, 0);",
+        hex::encode(verifier.as_slice()),
+        hex::encode([9; 16]),
+        hex::encode([8; 16]),
+        hex::encode([6; 32]),
+    ))
+    .await;
+    let owner = db.owner().await;
+    let rows = || async {
+        let mut all: Vec<serde_json::Value> = Vec::new();
+        for table in ["users", "devices", "device_roster"] {
+            all.push(
+                sqlx::query_scalar(&format!("SELECT row_to_json(t) FROM {table} t"))
+                    .fetch_one(&owner)
+                    .await
+                    .unwrap(),
+            );
+        }
+        all
+    };
+    let mut before = rows().await;
+    let (ok, log) = db.program(&db.url(), true);
+    assert!(ok, "{log}");
+    before[2]["wrapped_keyring"] = serde_json::Value::Null;
+    assert_eq!(rows().await, before);
+
+    let config = yapstack_server::Config::from_toml_str(&format!(
+        "database_url = \"{}\"\njwt_secret = \"a\"\nserver_pepper = \"b\"\n",
+        db.app_url()
+    ))
+    .unwrap();
+    let app = yapstack_server::build_router(yapstack_server::AppState::new(db.app().await, config));
+    let auth_key = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, auth_key);
+    let body = serde_json::json!({ "email": "before@example.com", "auth_key": auth_key });
+    let request = axum::http::Request::post("/auth/login/finish")
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(body.to_string()))
+        .unwrap();
+    let answer = tower::ServiceExt::oneshot(app, request).await.unwrap();
+    assert_eq!(answer.status(), 200);
+    let answer = http_body_util::BodyExt::collect(answer.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    let answer: serde_json::Value = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(answer["device_list"], before[2]["device_list"]);
+    assert_eq!(answer.get("wrapped_keyring"), None);
+    db.finish().await;
 }
