@@ -1,5 +1,5 @@
 //! The desktop's store passed to `yapstack_sync_client::saved_list`, which keeps what this install
-//! remembers about an account's signed device list, and what the desktop does after a sign-in.
+//! remembers about an account's signed device list.
 
 use super::*;
 pub(super) use yapstack_sync_client::remembered::anchor_account_name;
@@ -44,10 +44,7 @@ pub(super) fn store_anchor(s: &Session, roster: Option<&SignedRoster>) -> Result
     saved_list::store_anchor(&DesktopStore, s, roster)
 }
 
-pub(super) fn replace_account_anchor(s: &Session, roster: &SignedRoster) -> Result<(), String> {
-    saved_list::replace_account_anchor(&DesktopStore, s, roster)
-}
-
+#[cfg(test)]
 pub(super) fn salt_is_unexpected(
     server_url: &str,
     email: &str,
@@ -103,17 +100,13 @@ pub(super) fn rename_account_anchor(s: &Session) -> Result<(), String> {
     saved_list::rename_account_anchor(&DesktopStore, s)
 }
 
+#[cfg(test)]
 pub(super) fn store_signed_in(
     session: &Session,
     roster: &SignedRoster,
     first_list: bool,
 ) -> Result<(), String> {
-    saved_list::store_signed_in(&DesktopStore, session, roster, first_list, || {
-        // A staged pairing doesn't survive a sign-in (CRYPTO_SPEC §15.4).
-        drop_staged_for_sign_in();
-        // A password or recovery sign-in saves the enrolled set (CRYPTO_SPEC PD1).
-        super::pairing_check::save_enrolled_set();
-    })
+    saved_list::store_signed_in(&DesktopStore, session, roster, first_list, after_sign_in)
 }
 
 pub(super) fn check_paired_account_locked(
