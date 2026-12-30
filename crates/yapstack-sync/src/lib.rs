@@ -28,6 +28,7 @@ pub mod outbox;
 pub mod quarantine;
 pub mod relay_history;
 mod relay_reply;
+mod reseal;
 pub mod schema;
 pub mod snapshot;
 pub mod state;
@@ -126,6 +127,10 @@ pub enum SyncError {
     /// push needing level `level` holds in `client_seq` order until the relay is updated.
     #[error("the Relay needs an update before changes that need sync capability {level} can sync")]
     CapabilityGateMissing { level: i32 },
+    /// Unsent changes are under a key this device doesn't hold. Nothing is pushed until it has
+    /// fetched the account's earlier keys (CRYPTO_SPEC §16.9).
+    #[error("Some changes on this device can't be sent until it has your account's earlier keys.")]
+    UnsentUnreadable,
     #[error("http error: {0}")]
     Http(#[from] reqwest::Error),
 }

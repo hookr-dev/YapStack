@@ -1704,6 +1704,7 @@ pub(super) async fn new_flow(
             salt_enc_b64: Some(B64.encode(grant.salt_enc)),
             roster_counter: roster.counter as i64,
             roster_fingerprint: Some(roster_fingerprint),
+            keyring_b64: None,
         },
         roster,
         number: number.clone(),

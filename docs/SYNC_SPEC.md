@@ -650,6 +650,9 @@ A newer app on an older relay is refused the retry, as before.
    journal is kept and the database stays closed until that recovery runs at the next
    launch. If that restore fails too, the app doesn't open a library at all, since that
    would create an empty one; it keeps the journal and tries again at the launch after.
+   A full disk can leave SQLite's own `-journal` of the converted file at the live path.
+   A rollback or recovery moves it aside with that file before the original goes back,
+   since SQLite would otherwise apply it to the original.
    An earlier backup is moved aside before the swap; if it can't be moved, the cutover
    stops. With the journal written, AI apps' new reads get "updating"; the cutover then
    waits up to 6 seconds for every other connection to the live file to close and keeps
@@ -767,7 +770,8 @@ deleted. An entry over the limit left by an older build is taken out of the outb
 row held the same way. `(client_id, client_seq)` is the idempotency key; the relay returns dense
 commit-ordered `changeset_seq`s and rejects a reused `client_seq` with **different**
 content (counter regression after a restore) with 409, on which the client reseeds its
-counter from the relay's per-client tail. An acked entry is deleted in the transaction that notes its
+counter from the relay's per-client tail. After a key change, entries still under an earlier key
+are sealed again first (CRYPTO_SPEC §16.9). An acked entry is deleted in the transaction that notes its
 place on the relay (`_yapstack_unreturned_acks`), and entries that earlier versions kept are
 deleted a few at a time. Nothing needs one after its ack: relay recovery (§6.4.1), a reseed and a
 new relay all read the rows from the library and send them under new `client_seq`s, and the
@@ -831,7 +835,8 @@ itself (`relay_history.rs`); the relay takes no part.
 - **Recovery.** Binary-search the checkpoints for the newest one the relay still has (else the
   start), move the cursor there and pull. Rows that arrive are merged as usual and their hashes
   noted. At the tip, every row changed here since that checkpoint that did not arrive, **from any
-  author**, is staged for push; so are rows waiting for an app update. Progress is on disk, so a
+  author**, is staged for push; so are rows waiting for an app update. Both are read about 16 MiB at a
+  time. Progress is on disk, so a
   cut-short recovery continues. Nothing that the relay still has is sent again, except by two
   devices that recover at the same moment.
 - **Staged entries that are dropped unsent.** A reseed (§6.3) drops the unsent entries and reads
@@ -1027,7 +1032,7 @@ device. A permanently dead device leaves an interrupted row, reclaimable via the
 | `POST /auth/recover` | none; per-IP | recovery verifier check, repeated under the user row lock; device identity honoured only with a valid proof (A10); enrols the presented device pending with a one-shot, 15-min `recovery_grant_at` (same-account rows only, else 409; none for a removed device, but one for a declined one); recovery wrap + roster; tokens bound to the device |
 | `GET /devices` | access JWT | device index (client_id, pubkey, label, platform, status, added_at, sync_capability, capability_seen_at, declined, request_id) |
 | `GET /devices/roster` | access JWT (pending allowed) | stored signed roster + watermarks |
-| `PUT /devices/roster` | access JWT with `client_id` whose row is **active** (plus the current `auth_key` when `revoked_devices` is non-empty), or pending with a fresh `recovery_grant_at` (then exactly counter+1, same epoch, names itself, promotes nobody else) | epoch is the stored one (else 409 `key_epoch_stale`), counter strictly increases, 64-byte signature present; promotes `active_devices`; revokes `revoked_devices` (active callers only, never self) and records `removed_at`; consumes the grant. With `paired_device`, `pair_session` (hex), `pair_handshake` and `enrol_proof` (base64), all four or none, it adds a device by pairing: see below |
+| `PUT /devices/roster` | access JWT with `client_id` whose row is **active** (plus the current `auth_key` when `revoked_devices` is non-empty), or pending with a fresh `recovery_grant_at` (then exactly counter+1, same epoch, names itself, promotes nobody else) | epoch is the stored one (else 409 `key_epoch_stale`), counter strictly increases, 64-byte signature present; promotes `active_devices`; revokes `revoked_devices` (active callers only, never self) and records `removed_at`; consumes the grant. With `paired_device`, `pair_session` (hex), `pair_handshake` and `enrol_proof` (base64), all four or none, it adds a device by pairing: see below. When it makes a phone active: 426 `update_required` if the caller reports less than level 2, 409 `sync_capability_blocked` if another device does, and otherwise the floor rises to 2 |
 | `POST /devices/decline` | access JWT of an **active** device; per-(tenant, IP) 120/min | turns a pending device down (§5.4); 409 `already_approved` for an active one, 409 `recovering` while its recovery grant is fresh, 409 `request_changed` when it has asked again since, 404 for anything else that isn't waiting in this account; declining twice succeeds |
 | `POST /sync/push` | access JWT of an active device; per-(tenant, IP) 120/min | ≤1000 changes, ≤5 MiB raw; dense commit-ordered seqs from `tenant_seq` under `FOR UPDATE`; idempotent; 409 on content-differing reuse; choke-metered; 409 `sync_capability_floor` when `X-YapStack-Batch-Capability` is above the floor (taken `FOR SHARE` before `tenant_seq`) |
 | `GET /sync/pull?since&limit` | access JWT of an active device | dense pages bounded by rows and bytes (always at least one change; `has_more` and `next_seq` follow the page actually sent), never gated by entitlements; records `X-YapStack-Sync-Capability` (absent = 0) on the caller's device row; 426 `update_required` below the floor; every page carries `required_sync_capability` and `requested_sync_capability` |
@@ -1042,9 +1047,9 @@ device. A permanently dead device leaves an interrupted row, reclaimable via the
 An access token names its sign-in in `sid`, the refresh family that issued it, so two sign-ins
 of one device in the same second still differ. `auth::require_live_sign_in` refuses a token
 whose sign-in was signed out, ended by a password change or has expired, and one from an
-older relay without `sid`. `POST /pair/session`, the pairing upload, `PUT /auth/password`,
-`POST /auth/password/check`, the three recovery-code routes, `GET /account/keys` and
-`POST /account/rotate` call it. Every other route accepts such a token until it expires, as before.
+older relay without `sid`. `POST /pair/session`, the pairing upload, `POST /auth/password/check`,
+the three recovery-code routes, `GET /account/keys` and `POST /account/rotate` call it.
+`PUT /auth/password` calls it only for a token with `sid`, and lets one without through. Every other route accepts such a token until it expires, as before.
 
 Every device-authored write is gated on the caller's device row: push, audio presign,
 snapshot presign, device decline and `PUT /auth/password` through `devices::require_active_caller`
@@ -1282,6 +1287,16 @@ Push, audio presign and snapshot presign carry the epoch they sealed under
 than the stored epoch gets 409 `key_epoch_stale` with `vault_key_epoch`, never `conflict`. Pull
 answers with `vault_key_epoch`. Sign-ins and recovery read wrap, list and keyring together under
 the user row lock, so an answer never mixes two epochs.
+
+**Following it** (`yapstack-sync-client`, `key_follow.rs`; no app calls it yet).
+`follow_key_change` asks `GET /account/keys`, makes every check of CRYPTO_SPEC §16.5 and saves the
+new key, the earlier ones and the list's counter in the session in one write. If the session's
+account, key, keyring or list moved meanwhile, it starts again. If nothing changed it writes
+nothing, unless an older app dropped the keyring. The app reads its saved lists for it, then
+compares and saves the new list. An error leaves the session as it was, except that a write that
+fails can leave the new key saved; memory then follows the file. A lower epoch is a restored
+relay. So is a missing route above epoch 0, if `GET /sync/info` answers without `key_rotation`;
+otherwise the device asks again later.
 
 ---
 

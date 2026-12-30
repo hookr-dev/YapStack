@@ -299,7 +299,6 @@ impl Staging {
 
     fn clear(&self) {
         remove_db_files(&self.0);
-        let _ = std::fs::remove_file(sidecar(&self.0, "-journal"));
     }
 
     /// The space there is for the conversion, with what the copy takes up now.
