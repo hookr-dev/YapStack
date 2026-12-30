@@ -245,6 +245,10 @@ pub struct AddedDevice {
     pub fingerprint: String,
 }
 
+pub fn same_account(a: &Session, b: &Session) -> bool {
+    a.tenant_id == b.tenant_id && a.client_id == b.client_id
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
