@@ -2367,8 +2367,8 @@ Phones follow only after key rotation and a replaceable recovery code (PD8, §16
 > A13, the apps have only step 1 of the build order: the key check of §16.2 without the keyring, `next_epoch`
 > (§16.9), and the fixed epoch of `PUT /devices/roster` (§16.6). The shared crypto of step 4 and
 > the relay of step 5 are built too, but no app uses them. Of step 6, the sync engine has the
-> reading of §16.3 and seals the unsent changes of §16.9 again, and the shared sync client follows a
-> change; no app uses either yet. No key changes yet.
+> reading of §16.3 and seals the unsent changes of §16.9 again, and the shared client follows a
+> change (§16.5, §16.9); no app calls that or has an earlier key yet. No key changes yet.
 > `wrap_hash` (§16.6), and in §16.7 "What the app may say" and what counts as a change, were
 > owner-ratified 2026-12-29.
 > A13 (rotation) amends §4.2 to §4.4, §7.4 and §7.5. A14 (recovery code) amends §6.3 and §15.10.
@@ -2767,9 +2767,9 @@ the list is saved. No key changes today. With rotation, a list fetched before th
 new key would be refused as one with the wrong epoch, "Ask whoever runs the Relay". It has to be
 fetched again instead (step 6 of §16.12).
 
-**Unsent changes** are sealed when they are captured (`outbox.rs`). When the lanes start and after
-every key change, **before** anything new is captured, the device tests each unacknowledged entry's
-data-key wrap with the current key. It compares its `client_seq` counter with the relay's **first**,
+**Unsent changes** are sealed when they are captured (`outbox.rs`). In every cycle, **before**
+anything new is captured, the device tests each unacknowledged entry's data-key wrap with the
+current key. It compares its `client_seq` counter with the relay's **first**,
 and seals nothing again until the relay has answered: a library put back from a backup has a lower
 counter, and its new numbers would be ones the relay already holds. One that doesn't open is:
 
