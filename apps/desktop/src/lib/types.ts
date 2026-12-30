@@ -883,8 +883,8 @@ async syncRemoveDevice(fingerprint: string, password: string) : Promise<Result<S
  * salt this device knows no longer stops a sign-in. The anchors stay, marked forgotten: a
  * first list, or one of the same tenant (or salt, with a password), is still compared with
  * the saved list, and a list that brings back a removed device always needs the restore
- * prompt (`saved_list::store_signed_in`). Distinct from `sync_sign_out`, which keeps the
- * anchor as it is.
+ * prompt (`yapstack_sync_client::saved_list::store_signed_in`). Distinct from `sync_sign_out`,
+ * which keeps the anchor as it is.
  */
 async syncForgetAccount(serverUrl: string, email: string) : Promise<Result<null, string>> {
     try {

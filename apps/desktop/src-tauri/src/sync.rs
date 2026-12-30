@@ -60,11 +60,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
 use uuid::Uuid;
 
-use yapstack_common::auth::{
-    ChangePasswordRequest, DevicesResponse, LoginBeginRequest, LoginBeginResponse,
-    LoginFinishRequest, LoginFinishResponse, RecoverRequest, RecoverResponse, RosterEnvelope,
-    RosterUploadRequest, SignupRequest, TokenResponse,
-};
+use yapstack_common::auth::{DevicesResponse, RosterUploadRequest};
 use yapstack_crypto::roster::{self, RosterDeviceEntry, SignedRoster};
 use yapstack_sync::conversion::live_is_crr_prepared;
 use yapstack_sync::crypto::ChangesetCipher;
@@ -91,14 +87,13 @@ use yapstack_sync_client::removed::*;
 use yapstack_sync_client::renewal::*;
 use yapstack_sync_client::secrets::*;
 use yapstack_sync_client::session_file::*;
-use yapstack_sync_client::sign_in::*;
 use yapstack_sync_client::status::*;
 use yapstack_sync_client::types::*;
 pub use yapstack_sync_client::wake::note_local_write;
 use yapstack_sync_client::wake::*;
 use yapstack_sync_client::{
-    cache, discard_legacy_sync_copy, drain, identity, perform_cutover, recovery_record, remembered,
-    removed, renewal, status, B64,
+    cache, discard_legacy_sync_copy, drain, perform_cutover, recovery_record, remembered, removed,
+    renewal, sign_in, status, B64,
 };
 
 const KEYCHAIN_SERVICE: &str = "dev.yapstack.app.sync";
@@ -298,7 +293,8 @@ pub fn noting_the_person<R: tauri::Runtime>(
     }
 }
 
-/// Set by a test to make a read fail as if the person had clicked Deny.
+/// Set by a test to make a read fail as if the person had clicked Deny. Like the two below, only
+/// for a test that runs `tests::alone`.
 #[cfg(test)]
 static REFUSE_READS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The same for writes and deletes.
@@ -1494,8 +1490,9 @@ fn device_label() -> String {
         .unwrap_or_else(|| format!("{} device", std::env::consts::OS))
 }
 
+#[cfg(test)]
 fn load_or_create_device_identity() -> Result<([u8; 32], Uuid), String> {
-    identity::load_or_create_device_identity(&DesktopStore)
+    yapstack_sync_client::identity::load_or_create_device_identity(&DesktopStore)
 }
 
 /// Build the UI status DTO for a signed-in session, fetching the live device index
@@ -2105,8 +2102,8 @@ fn turn_off(runtime: &SyncRuntimeState) -> Result<Session, String> {
 /// salt this device knows no longer stops a sign-in. The anchors stay, marked forgotten: a
 /// first list, or one of the same tenant (or salt, with a password), is still compared with
 /// the saved list, and a list that brings back a removed device always needs the restore
-/// prompt (`saved_list::store_signed_in`). Distinct from `sync_sign_out`, which keeps the
-/// anchor as it is.
+/// prompt (`yapstack_sync_client::saved_list::store_signed_in`). Distinct from `sync_sign_out`,
+/// which keeps the anchor as it is.
 #[tauri::command(async)] // Not on the main thread: a read can wait for a system prompt.
 #[specta::specta]
 pub fn sync_forget_account(server_url: String, email: String) -> Result<(), String> {
@@ -2872,6 +2869,15 @@ fn clear_downloads(db_path: &Path) -> Result<AudioCacheStatsDto, String> {
 //     the signed roster. Password / master_key / vault_key / recovery code never leave
 //     this process. The vault key is stored in the OS keychain only (§10).
 
+/// What the desktop does once a sign-in is stored.
+fn after_sign_in() {
+    // A staged pairing doesn't survive a sign-in (CRYPTO_SPEC §15.4).
+    drop_staged_for_sign_in();
+    // The account password or recovery code was typed here: save the enrolled set (CRYPTO_SPEC
+    // PD1).
+    pairing_check::save_enrolled_set();
+}
+
 /// Create the account (§3.2 signup). Derives auth+master keys from the password, mints a
 /// random vault key and a CSPRNG recovery code, wraps the vault key under BOTH the master
 /// key and the recovery key (committing envelopes, §4.2/§6.2), authors the epoch-0 signed
@@ -2881,120 +2887,7 @@ fn clear_downloads(db_path: &Path) -> Result<AudioCacheStatsDto, String> {
 #[tauri::command]
 #[specta::specta]
 pub async fn sync_signup(req: SignupArgs) -> Result<SignupResultDto, String> {
-    let server_url = base_url(&req.server_url);
-
-    // §2.3 client stretch → auth/master split.
-    let mut salt_enc = [0u8; 16];
-    OsRng.fill_bytes(&mut salt_enc);
-    let stretch = yapstack_crypto::kdf::client_stretch(req.password.as_bytes(), &salt_enc)
-        .map_err(|e| e.to_string())?;
-    let (auth_key, master_key_v) = yapstack_crypto::kdf::split_keys(&stretch);
-    let master_key: [u8; 32] = master_key_v
-        .as_slice()
-        .try_into()
-        .map_err(|_| "master_key length".to_string())?;
-
-    // §4.1 random vault key.
-    let mut vault_key = [0u8; 32];
-    OsRng.fill_bytes(&mut vault_key);
-
-    // §6.1 recovery code (160-bit CSPRNG) → wrap key + auth key (§6.2).
-    let mut recovery_bytes = [0u8; 20];
-    OsRng.fill_bytes(&mut recovery_bytes);
-    let (recovery_key, recovery_auth_key) = recovery_key_and_auth(&recovery_bytes);
-
-    // §4.2/§6.2 committing wraps of the vault key.
-    let wrapped_pw = wrap_vault_key(&master_key, &vault_key, WRAP_VAULT_PW_DOMAIN)?;
-    let wrapped_rec = wrap_vault_key(&recovery_key, &vault_key, WRAP_VAULT_REC_DOMAIN)?;
-
-    // §7.1 device identity (persistent, survives sign-out) + §7.5 first-device self-enrolled
-    // roster (counter 0, epoch 0). Sourcing from the identity entry means a re-login on this
-    // same install later presents the SAME client_id and is recognised, not re-enrolled.
-    let had_account = load_identity()?.is_some();
-    let (dev_seed, client_id) = load_or_create_device_identity()?;
-    let dev_pub = SigningKey::from_bytes(&dev_seed).verifying_key().to_bytes();
-    let dev_pub_b64 = B64.encode(dev_pub);
-    let label = device_label();
-    let added_at = chrono::Utc::now().to_rfc3339();
-    // The server assigns the workspace/tenant id at signup, so it is not known here; the
-    // epoch-0 roster is signed with tenant_id=nil and re-anchored to the real tenant when
-    // an existing device first re-signs (approval, §7.5). Client verification checks the
-    // Ed25519 signature + §7.4 counter, not tenant equality, so this is sound for v1.
-    let roster = SignedRoster {
-        version: 1,
-        tenant_id: Uuid::nil(),
-        vault_key_epoch: 0,
-        counter: 0,
-        devices: vec![RosterDeviceEntry {
-            client_id,
-            ed25519_pub: dev_pub_b64.clone(),
-            label: label.clone(),
-            added_at,
-        }],
-    };
-    let (device_list_value, signature_b64, roster_fp) =
-        sign_roster_for_upload(&roster, &vault_key)?;
-
-    let body = SignupRequest {
-        email: req.email.clone(),
-        auth_key: B64.encode(auth_key),
-        recovery_auth_key: B64.encode(recovery_auth_key),
-        salt_enc: B64.encode(salt_enc),
-        wrapped_vault_key_password: B64.encode(&wrapped_pw),
-        wrapped_vault_key_recovery: B64.encode(&wrapped_rec),
-        device_list: RosterEnvelope {
-            device_list: device_list_value,
-            signature: signature_b64,
-            counter: 0,
-            vault_key_epoch: 0,
-            client_id,
-            ed25519_pub: dev_pub_b64,
-            label,
-            platform: std::env::consts::OS.to_string(),
-        },
-    };
-
-    let url = format!("{server_url}/auth/signup");
-    let tokens: TokenResponse = send_json(reqwest::Client::new().post(&url).json(&body))
-        .await
-        .map_err(|e| explain_second_account(e, true, had_account))?;
-
-    let device_fingerprint = sha256_fingerprint(&dev_pub);
-    let session = Session {
-        server_url,
-        email: req.email,
-        vault_key_b64: B64.encode(vault_key),
-        epoch: 0,
-        tenant_id: tokens.tenant_id,
-        bearer: tokens.access_token,
-        refresh_token: Some(tokens.refresh_token),
-        device_fingerprint: Some(device_fingerprint.clone()),
-        sync_enabled: false,
-        client_id,
-        device_sk_b64: B64.encode(dev_seed),
-        salt_enc_b64: Some(B64.encode(salt_enc)),
-        roster_counter: 0,
-        roster_fingerprint: Some(roster_fp),
-        keyring_b64: None,
-    };
-    store_session(&session)?;
-    // A new account: its anchor replaces any that this address and email had before.
-    replace_account_anchor(&session, &roster)?;
-    if let Err(e) = recovery_code::forget_recovery_code_notices(&session.server_url, &session.email)
-    {
-        tracing::warn!("recovery code: couldn't clear an earlier account's records: {e}");
-    }
-    // A staged pairing doesn't survive a new account (CRYPTO_SPEC §15.4).
-    drop_staged_for_sign_in();
-    // The account password was typed here: save the enrolled set (CRYPTO_SPEC PD1).
-    pairing_check::save_enrolled_set();
-
-    // The recovery code is displayed once and never persisted (§6.1). base32, ungrouped;
-    // the UI groups it 8×4.
-    Ok(SignupResultDto {
-        recovery_code: data_encoding::BASE32_NOPAD.encode(&recovery_bytes),
-        device_fingerprint,
-    })
+    sign_in::sign_up(&DesktopStore, device_label, req, after_sign_in).await
 }
 
 /// Round 1 of two-round login (§3.2): fetch `salt_enc`, run the §3.2-C3 known-device
@@ -3006,36 +2899,7 @@ pub async fn sync_login_begin(
     server_url: String,
     email: String,
 ) -> Result<LoginBeginResultDto, String> {
-    let server_url = base_url(&server_url);
-    let url = format!("{server_url}/auth/login/begin");
-    let resp: LoginBeginResponse =
-        send_json(reqwest::Client::new().post(&url).json(&LoginBeginRequest {
-            email: email.clone(),
-        }))
-        .await?;
-    let served_salt = B64
-        .decode(resp.salt_enc.as_bytes())
-        .map_err(|_| "relay salt_enc: invalid base64".to_string())?;
-
-    // §3.2-C3: on a known device, a changed salt is a tamper/downgrade signal. Item 1: read the
-    // baseline salt from the PER-ACCOUNT ANCHOR (survives sign-out) first, falling back to the
-    // live session — so a routine sign-out no longer reverts a known device to silent TOFU.
-    let salt_mismatch = salt_is_unexpected(&server_url, &email, &served_salt)?;
-
-    // A10: the relay MUST issue a nonce. Fail closed — a relay (or a relay-in-the-middle)
-    // that omits it would otherwise silently downgrade this sign-in to a device-less token
-    // that can never sync. There are no pre-A10 relays to stay compatible with.
-    let nonce = decode_login_nonce(resp.nonce.as_deref())?;
-    *pending_login_cell()
-        .lock()
-        .map_err(|_| "login state lock".to_string())? = Some(PendingLogin {
-        server_url,
-        email,
-        salt_enc: served_salt,
-        nonce,
-        issued_at: Instant::now(),
-    });
-    Ok(LoginBeginResultDto { salt_mismatch })
+    sign_in::login_begin(&DesktopStore, server_url, email).await
 }
 
 /// Round 2 of login (§3.2): derive `auth_key`, present this device's Ed25519 pubkey +
@@ -3045,115 +2909,8 @@ pub async fn sync_login_begin(
 #[tauri::command]
 #[specta::specta]
 pub async fn sync_login_finish(password: String) -> Result<SyncStatusDto, String> {
-    let pending = pending_login_cell()
-        .lock()
-        .map_err(|_| "login state lock".to_string())?
-        .clone()
-        .ok_or_else(|| "Call login_begin first.".to_string())?;
-
-    let stretch = yapstack_crypto::kdf::client_stretch(password.as_bytes(), &pending.salt_enc)
-        .map_err(|e| e.to_string())?;
-    let (auth_key, master_key_v) = yapstack_crypto::kdf::split_keys(&stretch);
-    let master_key: [u8; 32] = master_key_v
-        .as_slice()
-        .try_into()
-        .map_err(|_| "master_key length".to_string())?;
-
-    let (dev_seed, client_id) = load_or_create_device_identity()?;
-    let dev_pub = SigningKey::from_bytes(&dev_seed).verifying_key().to_bytes();
-
-    // A10 proof of possession over the login/begin nonce (device key, never the vault key).
-    // A nonce older than ~4 min (the user paused on the password field) is refreshed
-    // transparently — re-running begin with the C3 salt check against the salt we already
-    // stretched under — and a 401 is retried once the same way before it is attributed to
-    // the password. A wrong password never consumes the nonce (verifier fails first).
-    let url = format!("{}/auth/login/finish", pending.server_url);
-    let auth_key_b64 = B64.encode(auth_key);
-    let mut nonce = pending.nonce.clone();
-    if pending.issued_at.elapsed() > LOGIN_NONCE_MAX_AGE {
-        nonce = refresh_login_nonce(&pending).await?;
-    }
-    let mut attempts = 0;
-    let resp: LoginFinishResponse = loop {
-        attempts += 1;
-        let (nonce_b64, proof_b64) =
-            login_pop(&nonce, &dev_seed, client_id, &dev_pub, &pending.email);
-        let sent = reqwest::Client::new()
-            .post(&url)
-            .json(&LoginFinishRequest {
-                email: pending.email.clone(),
-                auth_key: auth_key_b64.clone(),
-                client_id: Some(client_id),
-                ed25519_pub: Some(B64.encode(dev_pub)),
-                label: Some(device_label()),
-                platform: Some(std::env::consts::OS.to_string()),
-                nonce: nonce_b64,
-                proof: proof_b64,
-            })
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
-        let status = sent.status();
-        if status == reqwest::StatusCode::UNAUTHORIZED && attempts < 2 {
-            nonce = refresh_login_nonce(&pending).await?;
-            continue;
-        }
-        if status == reqwest::StatusCode::UNAUTHORIZED {
-            return Err("That password is wrong.".to_string());
-        }
-        if !status.is_success() {
-            let body = sent.text().await.unwrap_or_default();
-            let error = format!("relay error {}: {}", status.as_u16(), body.trim());
-            return Err(explain_second_account(error, false, true));
-        }
-        break sent.json().await.map_err(|e| e.to_string())?;
-    };
-
-    let wrapped_pw = B64
-        .decode(resp.wrapped_vault_key_password.as_bytes())
-        .map_err(|_| "wrapped_vault_key_password: invalid base64".to_string())?;
-    let vault_key = unwrap_vault_key(&master_key, &wrapped_pw, WRAP_VAULT_PW_DOMAIN)?;
-
-    // §7.5 step 2: verify the roster with the vault-derived key we just unwrapped.
-    let (roster, roster_fp) = verify_roster_signed(
-        resp.device_list.as_ref(),
-        resp.signature.as_deref(),
-        &vault_key,
-    )?;
-    let first_list = check_roster_names_account(&roster, resp.tenant_id)?;
-    let (epoch, counter) = (roster.vault_key_epoch, roster.counter);
-    let this_active = roster.devices.iter().any(|d| d.client_id == client_id);
-
-    let served_salt = B64
-        .decode(resp.salt_enc.as_bytes())
-        .map_err(|_| "relay salt_enc: invalid base64".to_string())?;
-    let device_fingerprint = sha256_fingerprint(&dev_pub);
-    let session = Session {
-        server_url: pending.server_url,
-        email: pending.email,
-        vault_key_b64: B64.encode(vault_key),
-        epoch,
-        tenant_id: resp.tenant_id,
-        bearer: resp.access_token,
-        refresh_token: Some(resp.refresh_token),
-        device_fingerprint: Some(device_fingerprint),
-        // A newly-enrolled device is PENDING (not yet a roster member) and must not run
-        // the drain until approved; keep sync disabled until this device is active.
-        sync_enabled: keeps_sync_on(
-            load_session()?.as_ref(),
-            resp.tenant_id,
-            client_id,
-            this_active,
-        ),
-        client_id,
-        device_sk_b64: B64.encode(dev_seed),
-        salt_enc_b64: Some(B64.encode(served_salt)),
-        roster_counter: counter as i64,
-        roster_fingerprint: Some(roster_fp),
-        keyring_b64: None,
-    };
-    // Compared with what this install saved for the account, and saved with its anchor.
-    store_signed_in(&session, &roster, first_list)?;
+    let session =
+        sign_in::login_finish(&DesktopStore, device_label, password, after_sign_in).await?;
     Ok(build_status_dto(&session).await)
 }
 
@@ -3168,194 +2925,16 @@ pub async fn sync_recover(
     email: String,
     recovery_code: String,
 ) -> Result<SyncStatusDto, String> {
-    let server_url = base_url(&server_url);
-    let normalized: String = recovery_code
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != '-')
-        .flat_map(char::to_uppercase)
-        .collect();
-    let decoded = data_encoding::BASE32_NOPAD
-        .decode(normalized.as_bytes())
-        .map_err(|_| "recovery code: not valid base32".to_string())?;
-    let recovery_bytes: [u8; 20] = decoded
-        .as_slice()
-        .try_into()
-        .map_err(|_| "recovery code: expected 160 bits".to_string())?;
-    let (recovery_key, recovery_auth_key) = recovery_key_and_auth(&recovery_bytes);
-
-    // A7: present this device's identity so the relay enrols it (pending + a one-shot
-    // recovery grant) and binds `client_id` into the tokens — the recovery code proves we
-    // hold the vault key, so this device may admit itself to the roster below.
-    let (dev_seed, client_id) = load_or_create_device_identity()?;
-    let dev_pub = SigningKey::from_bytes(&dev_seed).verifying_key().to_bytes();
-
-    // A10: fetch a fresh nonce (login/begin also serves the salt, unused here) and prove
-    // possession of this device's key; a relay that issues no nonce is refused (A10).
-    let begin_url = format!("{server_url}/auth/login/begin");
-    let begin: LoginBeginResponse = send_json(reqwest::Client::new().post(&begin_url).json(
-        &LoginBeginRequest {
-            email: email.clone(),
-        },
-    ))
-    .await?;
-    let nonce_bytes = decode_login_nonce(begin.nonce.as_deref())?;
-    let (nonce_b64, proof_b64) = login_pop(&nonce_bytes, &dev_seed, client_id, &dev_pub, &email);
-    let url = format!("{server_url}/auth/recover");
-    let resp: RecoverResponse =
-        send_json(reqwest::Client::new().post(&url).json(&RecoverRequest {
-            email: email.clone(),
-            recovery_auth_key: B64.encode(recovery_auth_key),
-            client_id: Some(client_id),
-            ed25519_pub: Some(B64.encode(dev_pub)),
-            label: Some(device_label()),
-            platform: Some(std::env::consts::OS.to_string()),
-            nonce: nonce_b64,
-            proof: proof_b64,
-        }))
-        .await
-        .map_err(|e| explain_second_account(e, false, true))?;
-
-    let wrapped_rec = B64
-        .decode(resp.wrapped_vault_key_recovery.as_bytes())
-        .map_err(|_| "wrapped_vault_key_recovery: invalid base64".to_string())?;
-    let vault_key = unwrap_vault_key(&recovery_key, &wrapped_rec, WRAP_VAULT_REC_DOMAIN)?;
-    let (prev_roster, prev_fp) = verify_roster_signed(
-        resp.device_list.as_ref(),
-        resp.signature.as_deref(),
-        &vault_key,
-    )?;
-    let first_list = check_roster_names_account(&prev_roster, resp.tenant_id)?;
-    let epoch = prev_roster.vault_key_epoch;
-    let already_member = prev_roster.devices.iter().any(|d| d.client_id == client_id);
-
-    let served_salt = B64
-        .decode(resp.salt_enc.as_bytes())
-        .map_err(|_| "relay salt_enc: invalid base64".to_string())?;
-    let mut session = Session {
+    let session = sign_in::recover(
+        &RENEWAL,
+        device_label,
         server_url,
         email,
-        vault_key_b64: B64.encode(vault_key),
-        epoch,
-        tenant_id: resp.tenant_id,
-        bearer: resp.access_token,
-        refresh_token: Some(resp.refresh_token),
-        device_fingerprint: Some(sha256_fingerprint(&dev_pub)),
-        sync_enabled: keeps_sync_on(
-            load_session()?.as_ref(),
-            resp.tenant_id,
-            client_id,
-            already_member,
-        ),
-        client_id,
-        device_sk_b64: B64.encode(dev_seed),
-        salt_enc_b64: Some(B64.encode(served_salt)),
-        roster_counter: prev_roster.counter as i64,
-        roster_fingerprint: Some(prev_fp),
-        keyring_b64: None,
-    };
-
-    // The session is stored FIRST: the recovery sign-in itself succeeded, so even if the
-    // self-admission below cannot complete (an older relay that enrols nothing, a
-    // concurrent approval) the user is signed in and the honest state shows — pending
-    // (wizard approval step) or "not enrolled" (`sync_enable`).
-    store_signed_in(&session, &prev_roster, first_list)?;
-
-    // A7 recovery re-bootstrap: if this device is not a roster member, admit it ourselves.
-    // The verified membership is carried forward verbatim (no eviction), this device is
-    // appended, the counter advances by exactly one at the SAME epoch, and the roster is
-    // signed with the vault-derived key we just unwrapped. The relay accepts this single
-    // upload from a still-pending caller only because the recovery login set its one-shot
-    // grant; the security code changes, and any surviving device sees an ordinary
-    // counter advance. A 409 means a concurrent approval moved the counter: surface it
-    // (the user can simply sign in again with the code) rather than skipping ahead.
-    // An older relay ignores the identity fields and enrols nothing; `GET /devices` then
-    // lacks this device, and we skip the upload it would refuse. A device that is already
-    // a roster member has nothing to admit and never consults the index.
-    let enrolled_here = if already_member {
-        false
-    } else {
-        http_get_devices(&session)
-            .await?
-            .devices
-            .iter()
-            .any(|d| d.client_id == client_id)
-    };
-    if !already_member && !enrolled_here {
-        tracing::warn!(
-            "sync recover: relay did not enrol this device (older relay?) — signed in, \
-             cannot self-admit; another device must approve it"
-        );
-    }
-    if !already_member && enrolled_here {
-        let mut entries = prev_roster.devices.clone();
-        entries.push(RosterDeviceEntry {
-            client_id,
-            ed25519_pub: B64.encode(dev_pub),
-            label: device_label(),
-            added_at: chrono::Utc::now().to_rfc3339(),
-        });
-        let active_ids: Vec<Uuid> = entries.iter().map(|e| e.client_id).collect();
-        let new_counter = prev_roster.counter as i64 + 1;
-        let roster = SignedRoster {
-            version: 1,
-            tenant_id: resp.tenant_id,
-            vault_key_epoch: epoch,
-            counter: new_counter as u64,
-            devices: entries,
-        };
-        let (device_list_value, signature_b64, roster_fp) =
-            sign_roster_for_upload(&roster, &vault_key)?;
-        let put = http_put_roster(
-            &session,
-            &prev_roster,
-            &RosterUploadRequest {
-                device_list: device_list_value,
-                signature: signature_b64,
-                counter: new_counter,
-                vault_key_epoch: epoch as i64,
-                active_devices: active_ids,
-                revoked_devices: Vec::new(),
-                current_auth_key: None,
-            },
-            RENEWAL.timeout,
-        )
-        .await;
-        match put {
-            Ok(RosterPutOutcome::Ok(_)) => {
-                save_uploaded_list(&mut session, &roster, &roster_fp)?;
-            }
-            Ok(RosterPutOutcome::Conflict) => {
-                return Err(
-                    "Another device changed the device list while this one was recovering. \
-                     Enter the recovery code again to retry."
-                        .to_string(),
-                );
-            }
-            // No grant for this device: it was REMOVED from the account (re-enrolled pending,
-            // must be approved again) or the relay is older. Signed in, not self-admitted —
-            // the status shows pending and the wizard's approval step takes over.
-            Err(e) if e.starts_with("relay error 403") => {
-                tracing::warn!(
-                    "sync recover: relay refused self-admission ({e}); waiting for approval"
-                );
-            }
-            Err(e) => return Err(e),
-        }
-    }
-
+        recovery_code,
+        after_sign_in,
+    )
+    .await?;
     Ok(build_status_dto(&session).await)
-}
-
-/// What to say to someone who waits, when the sign-in couldn't be renewed.
-fn not_renewed(failure: RefreshFailure) -> String {
-    match failure {
-        RefreshFailure::Rejected(_) => SIGN_IN_EXPIRED.to_string(),
-        RefreshFailure::Transient(e) if e == cache::STORAGE_UNREADABLE => e,
-        RefreshFailure::Network(e) | RefreshFailure::Transient(e) => {
-            tracing::warn!("sync: the sign-in couldn't be renewed: {e}");
-            pairing::UNREACHABLE.to_string()
-        }
-    }
 }
 
 /// Change the account password (CRYPTO_SPEC §4.3 as amended by A9). Re-derives the
@@ -3372,65 +2951,7 @@ pub async fn sync_change_password(
     current_password: Option<String>,
     new_password: String,
 ) -> Result<(), String> {
-    let session = load_session()?.ok_or_else(|| "Sign in first.".to_string())?;
-    let salt_b64 = session
-        .salt_enc_b64
-        .clone()
-        .ok_or_else(|| "Sign in again first.".to_string())?;
-    let salt_enc = B64
-        .decode(salt_b64.as_bytes())
-        .map_err(|_| "corrupt cached salt".to_string())?;
-    let vault_key = session.vault_key()?;
-
-    let stretch = yapstack_crypto::kdf::client_stretch(new_password.as_bytes(), &salt_enc)
-        .map_err(|e| e.to_string())?;
-    let (auth_key, master_key_v) = yapstack_crypto::kdf::split_keys(&stretch);
-    let master_key: [u8; 32] = master_key_v
-        .as_slice()
-        .try_into()
-        .map_err(|_| "master_key length".to_string())?;
-    let wrapped_pw = wrap_vault_key(&master_key, &vault_key, WRAP_VAULT_PW_DOMAIN)?;
-
-    let current_auth_key = match current_password {
-        Some(cur) => {
-            let s = yapstack_crypto::kdf::client_stretch(cur.as_bytes(), &salt_enc)
-                .map_err(|e| e.to_string())?;
-            let (cur_auth, _) = yapstack_crypto::kdf::split_keys(&s);
-            Some(B64.encode(cur_auth))
-        }
-        None => None,
-    };
-
-    let recovered = current_auth_key.is_none();
-    let change = ChangePasswordRequest {
-        current_auth_key,
-        auth_key: B64.encode(auth_key),
-        wrapped_vault_key_password: B64.encode(&wrapped_pw),
-        vault_key_epoch: session.epoch,
-    };
-    let said = change_password_renewing(&RENEWAL, &session, &change)
-        .await
-        .map_err(not_renewed)?;
-    match said {
-        PasswordChange::Done => Ok(()),
-        PasswordChange::NoReply => Err(pairing::UNREACHABLE.to_string()),
-        PasswordChange::NotAuthorized if !recovered => {
-            Err("The current password is wrong.".to_string())
-        }
-        PasswordChange::NotAuthorized => Err(
-            "The 15-minute window after a recovery sign-in has passed. Sign in with your \
-             recovery code again to set a new password, or enter your current password."
-                .to_string(),
-        ),
-        PasswordChange::Refused(reqwest::StatusCode::FORBIDDEN, _) => Err(
-            "This device isn't approved yet. Approve it from another device, then change \
-             the password from Settings → Sync."
-                .to_string(),
-        ),
-        PasswordChange::Refused(status, body) => {
-            Err(format!("relay error {}: {}", status.as_u16(), body.trim()))
-        }
-    }
+    sign_in::change_password(&RENEWAL, current_password, new_password).await
 }
 
 /// Approve a pending device (§7.5 step 3/4). The human has already compared the
@@ -3572,6 +3093,32 @@ mod tests {
     /// The signed-in session is one slot for the whole process, and so are the lanes. Tests
     /// that fill the slot or run the lanes hold this.
     pub(super) static SESSION_SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// Whether this process runs only `test`. If not, runs it in one that does, and fails if it
+    /// fails there.
+    ///
+    /// For a test that makes the password storage unreadable or counts its uses. Both hold for the
+    /// whole process, so the test would disturb others, and what an earlier test left running
+    /// would be counted too. Alone, every use counts, on whatever thread it is.
+    pub(super) fn alone(test: &str) -> bool {
+        const ALONE: &str = "YAPSTACK_TEST_ALONE";
+        if std::env::var(ALONE).is_ok_and(|only| only == test) {
+            return true;
+        }
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([test, "--nocapture"])
+            .env(ALONE, test)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            run.status.success() && said.contains("test result: ok. 1 passed"),
+            "{test} in its own process: {}\n{said}{}",
+            run.status,
+            String::from_utf8_lossy(&run.stderr)
+        );
+        false
+    }
 
     #[test]
     fn applied_event_emitted_only_when_peer_rows_merged() {
@@ -5716,7 +5263,8 @@ mod tests {
             clear_session().unwrap();
         }
 
-        /// Also forgets what is in memory when it can't be read.
+        /// Also forgets what is in memory when it can't be read. Only for a test that runs
+        /// [`alone`].
         #[cfg(unix)]
         fn storage_readable(yes: bool) {
             use std::os::unix::fs::PermissionsExt;
@@ -5773,6 +5321,9 @@ mod tests {
         #[cfg(unix)]
         #[tokio::test(flavor = "multi_thread")]
         async fn sync_starts_once_by_itself_when_storage_can_be_read_again() {
+            if !alone("sync_starts_once_by_itself_when_storage_can_be_read_again") {
+                return;
+            }
             let _slot = SESSION_SLOT.lock().await;
             use_test_store();
             let (url, relay) = serve(relay());
@@ -5791,6 +5342,9 @@ mod tests {
         async fn recordings_saved_while_storage_cannot_be_read_are_uploaded_later() {
             const SESSION: &str = "22222222222222222222222222222222";
             const DICTATION: &str = "33333333333333333333333333333333";
+            if !alone("recordings_saved_while_storage_cannot_be_read_are_uploaded_later") {
+                return;
+            }
             let _slot = SESSION_SLOT.lock().await;
             use_test_store();
             let (url, relay) = serve(relay());
@@ -5887,6 +5441,9 @@ mod tests {
         #[cfg(unix)]
         #[tokio::test(flavor = "multi_thread")]
         async fn sync_stopped_while_storage_cannot_be_read_stays_off() {
+            if !alone("sync_stopped_while_storage_cannot_be_read_stays_off") {
+                return;
+            }
             let _slot = SESSION_SLOT.lock().await;
             use_test_store();
             let (url, relay) = serve(relay());
@@ -5901,6 +5458,9 @@ mod tests {
         #[cfg(unix)]
         #[tokio::test(flavor = "multi_thread")]
         async fn after_a_refusal_at_launch_only_try_again_starts_sync() {
+            if !alone("after_a_refusal_at_launch_only_try_again_starts_sync") {
+                return;
+            }
             let _slot = SESSION_SLOT.lock().await;
             use_test_store();
             reset_cache_for_test();
@@ -5955,6 +5515,9 @@ mod tests {
 
         #[tokio::test(flavor = "multi_thread")]
         async fn the_status_poll_and_the_launch_fingerprint_never_ask() {
+            if !alone("the_status_poll_and_the_launch_fingerprint_never_ask") {
+                return;
+            }
             let _slot = SESSION_SLOT.lock().await;
             let (_, relay) = signed_in_here().await;
             let before = COULD_ASK.load(Ordering::SeqCst);
@@ -5963,9 +5526,12 @@ mod tests {
             reset_cache_for_test();
             let status = sync_status().await;
             let after_poll = COULD_ASK.load(Ordering::SeqCst);
-            // The same read asks when it isn't one of those two.
+            // The same read asks when it isn't one of those two, and counts on any thread.
             reset_cache_for_test();
-            load_session().unwrap();
+            tokio::task::spawn_blocking(load_session)
+                .await
+                .unwrap()
+                .unwrap();
             let after_other = COULD_ASK.load(Ordering::SeqCst);
             clear_session().unwrap();
             assert_eq!(fingerprint, None);
@@ -5982,6 +5548,9 @@ mod tests {
         /// The refusal is of something else than the sign-in, which stays in memory.
         #[tokio::test(flavor = "multi_thread")]
         async fn the_status_says_so_right_after_a_refusal_until_the_person_asks() {
+            if !alone("the_status_says_so_right_after_a_refusal_until_the_person_asks") {
+                return;
+            }
             let _slot = SESSION_SLOT.lock().await;
             let (_, relay) = signed_in_here().await;
             load_session().unwrap();
@@ -6014,6 +5583,9 @@ mod tests {
         /// A write reads first, so it can bring up the prompt as well.
         #[tokio::test]
         async fn a_refused_write_is_final_too() {
+            if !alone("a_refused_write_is_final_too") {
+                return;
+            }
             let _slot = SESSION_SLOT.lock().await;
             use_test_store();
             reset_cache_for_test();
@@ -6036,6 +5608,9 @@ mod tests {
         /// the handler that all commands come through.
         #[tokio::test]
         async fn a_command_of_the_person_asks_again_and_the_apps_own_do_not() {
+            if !alone("a_command_of_the_person_asks_again_and_the_apps_own_do_not") {
+                return;
+            }
             let _slot = SESSION_SLOT.lock().await;
             use_test_store();
             reset_cache_for_test();
@@ -6086,6 +5661,9 @@ mod tests {
         /// Turning sync off fails while the storage can't be used, and then sync goes on.
         #[tokio::test(flavor = "multi_thread")]
         async fn sync_that_could_not_be_turned_off_goes_on() {
+            if !alone("sync_that_could_not_be_turned_off_goes_on") {
+                return;
+            }
             let _slot = SESSION_SLOT.lock().await;
             use_test_store();
             reset_cache_for_test();
@@ -6158,6 +5736,9 @@ mod tests {
         #[cfg(unix)]
         #[tokio::test(flavor = "multi_thread")]
         async fn after_a_refusal_at_launch_anything_the_person_does_lets_sync_start() {
+            if !alone("after_a_refusal_at_launch_anything_the_person_does_lets_sync_start") {
+                return;
+            }
             let _slot = SESSION_SLOT.lock().await;
             use_test_store();
             reset_cache_for_test();
@@ -6180,6 +5761,9 @@ mod tests {
         #[cfg(unix)]
         #[tokio::test(flavor = "multi_thread")]
         async fn a_sign_in_that_cannot_be_saved_is_not_renewed() {
+            if !alone("a_sign_in_that_cannot_be_saved_is_not_renewed") {
+                return;
+            }
             let _slot = SESSION_SLOT.lock().await;
             use_test_store();
             reset_cache_for_test();
@@ -6221,6 +5805,9 @@ mod tests {
         #[cfg(unix)]
         #[tokio::test(flavor = "multi_thread")]
         async fn storage_that_cannot_be_read_signs_nobody_out() {
+            if !alone("storage_that_cannot_be_read_signs_nobody_out") {
+                return;
+            }
             let _slot = SESSION_SLOT.lock().await;
             use_test_store();
             let (url, relay) = serve(relay());
