@@ -10,10 +10,6 @@ use yapstack_sync::{outbox, schema, state, CrsqlDb};
 
 use crate::library::*;
 
-/// Perform the enable-time CRR cutover on the LIVE DB. See the module section above
-/// for the full sequence. Idempotent: a no-op (returns `Ok`) if the live DB is
-/// already CRR-prepared. On ANY failure the live DB is restored byte-identically and
-/// the verbatim error is returned; the app's DB pool is always left reopened.
 /// `_yapstack_sync_meta` key recording which TENANT the live DB's sync watermarks + outbox
 /// currently belong to (item 1). The watermarks in `state.rs` are tenant-agnostic, so without
 /// this a sign-out → sign-in as a DIFFERENT account would keep account A's stale watermark and

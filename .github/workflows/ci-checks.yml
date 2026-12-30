@@ -193,10 +193,12 @@ jobs:
       - name: No app has the sync client's test hooks
         # `test-support` can stop turning on sync halfway and move the clock that tells when a
         # sign-in's token runs out. Only tests may have it, through `[dev-dependencies]`, which
-        # this leaves out.
+        # this leaves out. `--target all` includes dependencies for other systems. The check passes
+        # if `sync-e2e` turns the hooks on: that feature is for the two-device scenarios, and no app
+        # is built with it.
         run: |
           tree=$(cargo tree --locked --workspace --features yapstack-desktop/sync,yapstack-mobile-ffi/full,yapstack-mobile-ffi/sync \
-            -e normal,build --prefix none -f '{p} [{f}]' | grep '^yapstack-sync-client ')
+            -e normal,build --target all --prefix none -f '{p} [{f}]' | grep '^yapstack-sync-client ')
           echo "$tree"
           ! grep test-support <<<"$tree"
 

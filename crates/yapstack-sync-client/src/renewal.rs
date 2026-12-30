@@ -288,7 +288,12 @@ pub async fn devices_renewing(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use super::*;
+    use crate::cache::tests::{empty_cache, known_device, Flaky};
+    use crate::cache::STORAGE_UNREADABLE;
+    use crate::test_support::sample_session;
     use crate::B64;
 
     #[test]
@@ -339,6 +344,201 @@ mod tests {
         let mut off = stripped;
         off.sync_enabled = false;
         assert!(!keeps_sync_on(Some(&off), tenant, client, true));
+    }
+
+    type Host = RenewalHost<Flaky, fn(&Session, &str)>;
+
+    /// What the app was told about refused renewals. Only one test makes any.
+    static TOLD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// This device, signed in with "old" and "r1" to a relay that answers `/auth/refresh` with
+    /// `answer`, and takes only the access token "new" for anything else. Also the refresh tokens
+    /// it was sent.
+    fn signed_in(
+        mut answer: impl FnMut(&Host, usize) -> (&'static str, serde_json::Value) + Send + 'static,
+    ) -> (&'static Host, Arc<Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let told: fn(&Session, &str) = |_, body| TOLD.lock().unwrap().push(body.to_string());
+        let app: &'static Host = Box::leak(Box::new(RenewalHost {
+            store: Flaky::default(),
+            timeout: Duration::from_secs(5),
+            on_refused: told,
+        }));
+        known_device(&app.store);
+        let mut session = sample_session();
+        session.server_url = format!("http://{}", listener.local_addr().unwrap());
+        (session.bearer, session.refresh_token) = ("old".into(), Some("r1".into()));
+        app.store.store_session_to_store(&session).unwrap();
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let seen = sent.clone();
+        std::thread::spawn(move || {
+            for sock in listener.incoming() {
+                let mut sock = BufReader::new(sock.unwrap());
+                let (mut head, mut length) = (String::new(), 0);
+                while !head.ends_with("\r\n\r\n") {
+                    let start = head.len();
+                    if sock.read_line(&mut head).unwrap() == 0 {
+                        break;
+                    }
+                    let line = head[start..].to_lowercase();
+                    if let Some(n) = line.strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                sock.read_exact(&mut body).unwrap();
+                let (status, reply) = if head.starts_with("POST /auth/refresh") {
+                    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    let token = body["refresh_token"].as_str().unwrap().to_string();
+                    let asked = {
+                        let mut seen = seen.lock().unwrap();
+                        seen.push(token);
+                        seen.len()
+                    };
+                    answer(app, asked)
+                } else if head.to_lowercase().contains("bearer new\r\n") {
+                    ("200 OK", serde_json::json!({ "devices": [] }))
+                } else {
+                    ("401 Unauthorized", serde_json::json!({}))
+                };
+                let reply = reply.to_string();
+                let _ = write!(
+                    sock.get_mut(),
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n\
+                     date: {}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                    chrono::Utc::now().to_rfc2822(),
+                    reply.len()
+                );
+            }
+        });
+        (app, sent)
+    }
+
+    fn tokens(access: &str, refresh: &str) -> (&'static str, serde_json::Value) {
+        let body = serde_json::json!({
+            "access_token": access, "refresh_token": refresh, "tenant_id": Uuid::nil(),
+        });
+        ("200 OK", body)
+    }
+
+    fn saved(app: &Host) -> (String, Option<String>) {
+        let session = app.store.load_session_from_store().unwrap().unwrap();
+        (session.bearer, session.refresh_token)
+    }
+
+    fn run(test: impl std::future::Future<Output = ()>) {
+        let mut rt = tokio::runtime::Builder::new_current_thread();
+        rt.enable_all().build().unwrap().block_on(test);
+    }
+
+    fn passing<T>(result: Result<T, RefreshFailure>) -> String {
+        match result {
+            Err(RefreshFailure::Transient(e)) => e,
+            Err(e) => panic!("{e:?}"),
+            Ok(_) => panic!("it was renewed"),
+        }
+    }
+
+    #[test]
+    fn storage_that_cannot_be_read_is_not_a_refused_sign_in() {
+        let _turn = empty_cache();
+        let (app, sent) = signed_in(|_, _| tokens("new", "r2"));
+        let before = app.store.load_session_from_store().unwrap().unwrap();
+        run(async {
+            // Never read yet.
+            app.store.session_fails.store(true, Ordering::Relaxed);
+            assert_eq!(passing(refresh_access_token(app).await), STORAGE_UNREADABLE);
+            let shared = token_instead_of(app, "old").await;
+            assert_eq!(passing(shared), STORAGE_UNREADABLE);
+            let devices = devices_renewing(app, &before).await;
+            assert_eq!(devices.err().unwrap(), STORAGE_UNREADABLE);
+            assert_eq!(sent.lock().unwrap().len(), 0);
+
+            // In memory, but the new tokens can't be merged into what is saved.
+            app.store.session_fails.store(false, Ordering::Relaxed);
+            load_session(&app.store).unwrap().unwrap();
+            app.store.session_fails.store(true, Ordering::Relaxed);
+            passing(refresh_access_token(app).await);
+            app.store.session_fails.store(false, Ordering::Relaxed);
+            assert_eq!(saved(app), ("old".into(), Some("r1".into())));
+
+            // It recovers with the token it still has.
+            assert_eq!(refresh_access_token(app).await.unwrap(), "new");
+            assert_eq!(saved(app), ("new".into(), Some("r2".into())));
+            assert_eq!(*sent.lock().unwrap(), ["r1", "r1"]);
+        });
+    }
+
+    #[test]
+    fn a_sign_in_that_changed_while_renewing_is_kept_and_its_token_not_mixed_up() {
+        let _turn = empty_cache();
+        let (app, _) = signed_in(|app, _| {
+            update_session(&app.store, |s| {
+                (s.bearer, s.refresh_token) = ("another".into(), Some("another-r".into()));
+            })
+            .unwrap();
+            tokens("new", "r2")
+        });
+        run(async {
+            let told = passing(refresh_access_token(app).await);
+            assert_eq!(told, "the sign-in changed meanwhile");
+            assert_eq!(saved(app), ("another".into(), Some("another-r".into())));
+        });
+    }
+
+    #[test]
+    fn an_answer_that_ran_out_is_renewed_once_more_and_no_more() {
+        let _turn = empty_cache();
+        let (app, sent) = signed_in(|_, asked| {
+            let exp = chrono::Utc::now().timestamp() - 60;
+            let claims = serde_json::json!({ "exp": exp, "n": asked }).to_string();
+            let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+            let token = format!("h.{}.s", b64.encode(claims));
+            tokens(&token, &format!("r{}", asked + 1))
+        });
+        run(async {
+            let access = refresh_access_token(app).await.unwrap();
+            assert_eq!(saved(app), (access, Some("r3".into())));
+            assert_eq!(*sent.lock().unwrap(), ["r1", "r2"]);
+        });
+    }
+
+    #[test]
+    fn callers_with_the_same_token_share_one_renewal() {
+        let _turn = empty_cache();
+        let (app, sent) = signed_in(|_, _| tokens("new", "r2"));
+        run(async {
+            let session = load_session(&app.store).unwrap().unwrap();
+            let (a, b, devices) = tokio::join!(
+                token_instead_of(app, "old"),
+                token_instead_of(app, "old"),
+                devices_renewing(app, &session)
+            );
+            assert_eq!((a.unwrap().0, b.unwrap().0), ("new".into(), "new".into()));
+            assert!(devices.unwrap().devices.is_empty());
+            assert_eq!(*sent.lock().unwrap(), ["r1"]);
+        });
+    }
+
+    #[test]
+    fn only_a_refusal_ends_the_sign_in_and_the_app_is_told_why() {
+        let _turn = empty_cache();
+        let (app, _) = signed_in(|_, asked| match asked {
+            1 => ("503 Service Unavailable", serde_json::json!({})),
+            _ => (
+                "401 Unauthorized",
+                serde_json::json!({ "code": "device_removed" }),
+            ),
+        });
+        run(async {
+            passing(refresh_access_token(app).await);
+            assert!(TOLD.lock().unwrap().is_empty());
+            let refused = refresh_access_token(app).await;
+            assert!(matches!(refused, Err(RefreshFailure::Rejected(_))));
+            assert_eq!(*TOLD.lock().unwrap(), [r#"{"code":"device_removed"}"#]);
+            assert_eq!(saved(app), ("old".into(), Some("r1".into())));
+        });
     }
 
     /// A first sync of many hours outlasts any number of tokens, as long as each one moves

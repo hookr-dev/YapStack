@@ -233,7 +233,7 @@ pub fn store_identity(store: &impl SessionStore, id: &DeviceIdentity) -> Result<
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::identity::{load_identity_from_store, load_or_create_device_identity};
     use crate::secrets::{SecretStore, KEYCHAIN_ACCOUNT_IDENTITY};
@@ -323,10 +323,10 @@ mod tests {
 
     /// Everything in memory, with reads that can be made to fail while writes work.
     #[derive(Default)]
-    struct Flaky {
+    pub(crate) struct Flaky {
         kept: MemoryStore,
-        session_fails: AtomicBool,
-        secrets_fail: AtomicBool,
+        pub(crate) session_fails: AtomicBool,
+        pub(crate) secrets_fail: AtomicBool,
     }
     impl SecretStore for Flaky {
         fn get(&self, account: &str) -> Result<Option<String>, String> {
@@ -364,14 +364,14 @@ mod tests {
 
     /// The cache is one for the whole process, so tests that go through it take turns, each
     /// starting with an empty one.
-    fn empty_cache() -> std::sync::MutexGuard<'static, ()> {
+    pub(crate) fn empty_cache() -> std::sync::MutexGuard<'static, ()> {
         static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         *cred_cache().write().unwrap_or_else(|e| e.into_inner()) = CredCacheInner::default();
         turn
     }
 
-    fn known_device(store: &Flaky) -> DeviceIdentity {
+    pub(crate) fn known_device(store: &Flaky) -> DeviceIdentity {
         let id = DeviceIdentity {
             client_id: uuid::Uuid::from_u128(42),
             device_sk_b64: crate::B64.encode([5u8; 32]),
