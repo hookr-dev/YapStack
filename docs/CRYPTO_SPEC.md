@@ -2929,6 +2929,14 @@ place of the trust-model test of §15.13.
 7. Desktop: Remove rotates, and Change the key. Before any app can change a key, `hold` (§16.2,
    §16.8) MUST also cover accepting a restore on a signed-out device: after step 6 alone it goes on
    under the earlier key, which a removed device may know.
+   The restore prompt of §16.2 MUST also appear when the relay's key has the same number as the
+   device's or a higher one, and the new keyring lacks the device's key. Step 6 tells such a device
+   to update, and the prompt is its only way out. Tested with a device that step 6 stopped after a
+   restore and another key change: after the update it accepts, changes the key and syncs again,
+   and loses nothing.
+   **Open, to decide in this step:** whether the prompt also appears when the new keyring is missing
+   or doesn't open. §16.2 reads that way, because the proof is missing there too. Step 6 says that
+   the earlier keys can't be opened and to ask whoever runs the relay.
    **First, someone checks §16.4 against Thormarker's paper**: that it covers this construction,
    and that its result carries over to `Npsk0`.
 
