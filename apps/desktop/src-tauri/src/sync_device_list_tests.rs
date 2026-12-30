@@ -1264,6 +1264,68 @@ async fn recover(url: &str) -> Result<SyncStatusDto, String> {
     sync_recover(url.into(), EMAIL.into(), code).await
 }
 
+/// The password or the recovery code was typed here: a pairing that waits for its answer is
+/// dropped and its sign-in ended, and the fingerprints enrolled now are saved (CRYPTO_SPEC
+/// §15.4, PD1).
+#[tokio::test]
+async fn signing_in_and_recovering_drop_a_staged_pairing_and_save_the_fingerprints() {
+    use pairing_check::platform::{FakeReader, READER};
+    const SAVED_SET: &str = "biometric-set-v1";
+    let _slot = tests::SESSION_SLOT.lock().await;
+    for command in ["sign in", "recover"] {
+        let known = list(5, &[1]);
+        let (url, relay) = serve(Relay {
+            list: Some(known.clone()),
+            ..Default::default()
+        });
+        saved_list::clear_account_anchor(&url, EMAIL).unwrap();
+        clear_session().unwrap();
+        pairing_staged::write_staged(&pairing_staged::StagedRecord {
+            session: Session {
+                refresh_token: Some("staged".into()),
+                ..session(&url, EMAIL, &known)
+            },
+            roster: known,
+            number: "123456".into(),
+            name: "Kitchen PC".into(),
+            started_with: None,
+            new_identity: false,
+            confirmed: false,
+            renewed_at: pairing_staged::unix_now(),
+        })
+        .unwrap();
+        let _ = store_delete(SAVED_SET, DELETE_REASON_OVERWRITE);
+        *READER.lock().unwrap() = Some(FakeReader {
+            set: Some(b"enrolled at sign-in".to_vec()),
+            matches: true,
+            ..Default::default()
+        });
+
+        let result = match command {
+            "sign in" => sign_in(&url).await,
+            _ => recover(&url).await,
+        };
+        *READER.lock().unwrap() = None;
+        let set = store_get(SAVED_SET).unwrap();
+        let _ = store_delete(SAVED_SET, DELETE_REASON_OVERWRITE);
+        let staged = pairing_staged::has_staged();
+        let _ = pairing_staged::delete_staged();
+
+        result.unwrap();
+        assert!(!staged, "{command}: the staged pairing stays");
+        assert!(set.is_some(), "{command}: the fingerprints aren't saved");
+        // Ended in the background.
+        for _ in 0..200 {
+            if !relay.lock().unwrap().signed_out.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(relay.lock().unwrap().signed_out, ["staged"], "{command}");
+        clear_session().unwrap();
+    }
+}
+
 /// A recovery code unwraps the vault key without the salt, so a relay can answer it with any
 /// tenant and salt. After a fake salt and Forget, it still can't bring back a removed device
 /// without the restore prompt, with an unnamed first list or a list it names for another
