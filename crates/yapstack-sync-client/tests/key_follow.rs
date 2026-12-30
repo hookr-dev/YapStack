@@ -25,6 +25,7 @@ use yapstack_sync_client::key_follow::{
 };
 use yapstack_sync_client::secrets::{SecretStore, SessionStore, KEYCHAIN_ACCOUNT_SESSION_KEY};
 use yapstack_sync_client::session_file::*;
+use yapstack_sync_client::status::expire_session_terminally;
 use yapstack_sync_client::types::Session;
 use yapstack_sync_client::B64;
 
@@ -50,6 +51,8 @@ struct Store {
     writes: Cell<usize>,
     /// The write of the file's key that fails, counted from 1.
     fail_write: Cell<usize>,
+    /// After that write nothing can be read either.
+    then_unreadable: Cell<bool>,
 }
 
 impl SecretStore for Store {
@@ -62,6 +65,7 @@ impl SecretStore for Store {
     fn set(&self, account: &str, value: &str) -> Result<(), String> {
         self.writes.set(self.writes.get() + 1);
         if self.writes.get() == self.fail_write.get() {
+            self.unreadable.set(self.then_unreadable.get());
             return Err("stopped".into());
         }
         self.secrets
@@ -131,6 +135,7 @@ fn signed_in(epoch: u32) -> Setup {
         unreadable: Cell::new(false),
         writes: Cell::new(0),
         fail_write: Cell::new(0),
+        then_unreadable: Cell::new(false),
     };
     let mut session = Session {
         server_url: "http://127.0.0.1:9".into(),
@@ -688,13 +693,34 @@ fn in_memory(store: &Store) -> Session {
     load_session(store).unwrap().unwrap()
 }
 
-/// What the app does when the relay won't renew a sign-in: it saves what it has in memory,
-/// without the tokens.
+/// The relay won't renew the sign-in.
 fn end_sign_in(store: &Store) {
-    let mut s = in_memory(store);
-    s.bearer.clear();
-    s.refresh_token = None;
-    store_session(store, &s).unwrap();
+    expire_session_terminally(store);
+}
+
+/// The file has the new key, and the app has only the old one in memory: the last write failed,
+/// and so did the read after it. Then the sign-in ends, while the file can or can't be read.
+#[test]
+fn the_end_of_a_sign_in_never_puts_an_old_key_back() {
+    for still_unreadable in [false, true] {
+        let setup = signed_in(1);
+        let store = &setup.store;
+        relay(store, vec![ok(&plain_answer(1, 2))]);
+        store.fail_write.set(2);
+        store.then_unreadable.set(true);
+        assert!(matches!(error(follow(store)), FollowError::Storage(_)));
+        assert_eq!(in_memory(store).epoch, 1, "the case this is about");
+
+        store.unreadable.set(still_unreadable);
+        end_sign_in(store);
+        store.unreadable.set(false);
+        let s = store.saved();
+        assert_eq!((s.epoch, s.vault_key().unwrap()), (2, key(2)));
+        if !still_unreadable {
+            assert!(s.bearer.is_empty() && s.refresh_token.is_none());
+            assert_eq!(json(&in_memory(store)), json(&s));
+        }
+    }
 }
 
 /// As above, but the app goes on running with what it has in memory.
