@@ -1281,9 +1281,11 @@ the user row lock, so an answer never mixes two epochs.
 `follow_key_change` asks `GET /account/keys`, makes every check of CRYPTO_SPEC §16.5 and saves the
 new key, the earlier ones and the list's counter in the session in one write. If the session's
 account, key, keyring or list moved meanwhile, it starts again. If nothing changed it writes
-nothing, unless an older app dropped the keyring. The app reads its saved lists for it, and saves
-the new list afterwards. Any error leaves the session as it was, and a lower epoch, or no such
-route above epoch 0, is a restored relay.
+nothing, unless an older app dropped the keyring. The app reads its saved lists for it, then
+compares and saves the new list. An error leaves the session as it was, except that a write that
+fails can leave the new key saved; memory then follows the file. A lower epoch is a restored
+relay. So is a missing route above epoch 0, if `GET /sync/info` answers without `key_rotation`;
+otherwise the device asks again later.
 
 ---
 

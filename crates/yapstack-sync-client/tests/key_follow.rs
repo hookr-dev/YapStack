@@ -20,7 +20,9 @@ use yapstack_crypto::roster::{RosterDeviceEntry, SignedRoster};
 use yapstack_crypto::rotation::{seal_envelope, Keyring, Recipient, RotationError};
 use yapstack_sync_client::cache::{cred_cache, load_session, store_session, update_session};
 use yapstack_sync_client::device_list::sign_roster_for_upload;
-use yapstack_sync_client::key_follow::{follow_key_change, FollowError, Followed, SavedLists};
+use yapstack_sync_client::key_follow::{
+    follow_key_change, FollowError, Followed, RemovedDevices, SavedLists,
+};
 use yapstack_sync_client::secrets::{SecretStore, SessionStore, KEYCHAIN_ACCOUNT_SESSION_KEY};
 use yapstack_sync_client::session_file::*;
 use yapstack_sync_client::types::Session;
@@ -252,7 +254,7 @@ fn ok(answer: &AccountKeysResponse) -> (u16, String) {
 fn no_lists(_: &Session) -> Result<SavedLists, String> {
     Ok(SavedLists {
         counter: -1,
-        removed: Vec::new(),
+        removed: RemovedDevices::Nobody,
     })
 }
 
@@ -304,7 +306,7 @@ fn refused(setup: &Setup, answer: &AccountKeysResponse, lists: SavedLists, why: 
 fn none_saved() -> SavedLists {
     SavedLists {
         counter: -1,
-        removed: Vec::new(),
+        removed: RemovedDevices::Nobody,
     }
 }
 
@@ -388,15 +390,23 @@ fn own_earlier_keys_stay_through_a_change() {
     assert_eq!(epochs(&store.saved()), [1, 0, 0]);
 }
 
+/// What a relay says about itself. Those from before key changes don't name `key_rotation`.
+fn info(key_rotation: &str) -> (u16, String) {
+    let body = format!(r#"{{"protocol_version":1,"engine_version":"1"{key_rotation}}}"#);
+    (200, body)
+}
+
 #[test]
 fn a_relay_without_the_route_is_fine_only_at_epoch_0() {
+    let no_route = || vec![(404, String::new()), info("")];
     let setup = signed_in(0);
-    relay(&setup.store, vec![(404, String::new())]);
+    let seen = relay(&setup.store, no_route());
     assert!(matches!(follow(&setup.store), Ok(Followed::Unsupported(_))));
+    assert!(seen.lock().unwrap()[1].starts_with("GET /sync/info "));
     drop(setup);
 
     let setup = signed_in(2);
-    relay(&setup.store, vec![(404, String::new())]);
+    relay(&setup.store, no_route());
     assert_eq!(
         error(follow(&setup.store)),
         FollowError::RelayWentBack {
@@ -404,6 +414,27 @@ fn a_relay_without_the_route_is_fine_only_at_epoch_0() {
             device: 2
         }
     );
+}
+
+/// A proxy says "not found" while the relay behind it is down.
+#[test]
+fn a_proxys_not_found_is_no_restored_relay() {
+    let setup = signed_in(2);
+    let store = &setup.store;
+    let not_found = || (404, "404 page not found".to_string());
+    // Still down, then up again when it is asked about itself.
+    relay(
+        store,
+        vec![
+            not_found(),
+            not_found(),
+            not_found(),
+            info(r#","key_rotation":1"#),
+        ],
+    );
+    for _ in 0..2 {
+        assert!(matches!(error(follow(store)), FollowError::TryLater(_)));
+    }
 }
 
 #[test]
@@ -446,12 +477,12 @@ fn a_failed_check_saves_nothing() {
     refused(&setup, &same_counter, none_saved(), ListCounter);
     let seen_6 = SavedLists {
         counter: 6,
-        removed: Vec::new(),
+        removed: RemovedDevices::Nobody,
     };
     refused(&setup, &plain_answer(1, 2), seen_6, ListCounter);
     let removed = SavedLists {
         counter: 5,
-        removed: vec![DeviceFingerprint::of(&public(&OTHER_SEED))],
+        removed: RemovedDevices::These(vec![DeviceFingerprint::of(&public(&OTHER_SEED))]),
     };
     refused(&setup, &plain_answer(1, 2), removed, BringsBackRemoved);
     drop(setup);
@@ -509,7 +540,7 @@ fn an_answer_that_says_nothing_is_asked_for_again_later() {
 fn storage_that_cant_be_read_is_never_nobody() {
     let setup = signed_in(1);
     let store = &setup.store;
-    relay(store, vec![ok(&plain_answer(1, 2)); 2]);
+    relay(store, vec![ok(&plain_answer(1, 2)); 3]);
     let before = store.blob();
 
     // At the start, with nothing in memory yet.
@@ -521,6 +552,15 @@ fn storage_that_cant_be_read_is_never_nobody() {
     store.unreadable.set(false);
     let got = error(follow_with(store, |_| Err("locked".into())));
     assert_eq!(got, FollowError::Storage("locked".into()));
+
+    // It read the removed devices, and there is nothing in what it read.
+    let got = error(follow_with(store, |_| {
+        Ok(SavedLists {
+            counter: 5,
+            removed: RemovedDevices::These(Vec::new()),
+        })
+    }));
+    assert!(matches!(got, FollowError::Storage(_)));
 
     // At the save.
     let got = error(follow_with(store, |s| {
@@ -642,6 +682,82 @@ fn a_stop_at_any_write_leaves_a_whole_sign_in() {
         assert_eq!(epochs(&store.saved()), [1, 0]);
         assert_eq!(store.saved().epoch, 2);
     }
+}
+
+fn in_memory(store: &Store) -> Session {
+    load_session(store).unwrap().unwrap()
+}
+
+/// What the app does when the relay won't renew a sign-in: it saves what it has in memory,
+/// without the tokens.
+fn end_sign_in(store: &Store) {
+    let mut s = in_memory(store);
+    s.bearer.clear();
+    s.refresh_token = None;
+    store_session(store, &s).unwrap();
+}
+
+/// As above, but the app goes on running with what it has in memory.
+#[test]
+fn an_app_that_goes_on_after_a_failed_write_keeps_the_new_key() {
+    let next_call: fn(&Store) = |store| assert!(follow(store).is_ok());
+    let renewal: fn(&Store) = |store| {
+        update_session(store, |s| s.bearer = "renewed".into()).unwrap();
+    };
+    let orders: [&[fn(&Store)]; 4] = [
+        &[next_call, renewal, end_sign_in],
+        &[renewal, end_sign_in, next_call],
+        &[end_sign_in, next_call],
+        &[next_call, end_sign_in],
+    ];
+    // The file is replaced between the two writes.
+    for (write, saved) in [(1, 1), (2, 2)] {
+        for steps in orders {
+            let setup = signed_in(1);
+            let store = &setup.store;
+            relay(
+                store,
+                vec![ok(&plain_answer(1, 2)), ok(&plain_answer(saved, 2))],
+            );
+            store.fail_write.set(write);
+            assert!(matches!(error(follow(store)), FollowError::Storage(_)));
+            assert_eq!(store.saved().epoch, saved);
+            assert_eq!(json(&in_memory(store)), json(&store.saved()));
+            for step in steps {
+                step(store);
+                assert!(store.saved().epoch >= saved, "the new key is gone");
+                assert_eq!(json(&in_memory(store)), json(&store.saved()));
+            }
+            let s = store.saved();
+            assert_eq!((s.epoch, s.vault_key().unwrap()), (2, key(2)));
+            assert_eq!(epochs(&s), [1, 0]);
+        }
+    }
+}
+
+/// Whatever left it there, an older sign-in in memory doesn't stay.
+#[test]
+fn memory_behind_the_file_catches_up() {
+    let setup = signed_in(1);
+    let store = &setup.store;
+    relay(
+        store,
+        vec![ok(&plain_answer(1, 2)), ok(&plain_answer(2, 2))],
+    );
+    let old = store.saved();
+    let new = {
+        let mut s = old.clone();
+        s.vault_key_b64 = B64.encode(key(2));
+        s.epoch = 2;
+        s.set_keyring(&keys_before(2));
+        s
+    };
+    store_session(store, &new).unwrap();
+    store.writes.set(0);
+    cred_cache().write().unwrap().session = Some(old);
+    assert!(matches!(follow(store), Ok(Followed::Current(..))));
+    assert_eq!(json(&in_memory(store)), json(&new));
+    assert_eq!(store.writes.get(), 0);
 }
 
 /// Otherwise a renewal beside a key change can put the sign-in from before it back in memory.

@@ -2367,7 +2367,8 @@ Phones follow only after key rotation and a replaceable recovery code (PD8, §16
 > A13, the apps have only step 1 of the build order: the key check of §16.2 without the keyring, `next_epoch`
 > (§16.9), and the fixed epoch of `PUT /devices/roster` (§16.6). The shared crypto of step 4 and
 > the relay of step 5 are built too, but no app uses them. Of step 6, the reading of §16.3 is built
-> in the sync engine; no app gives it an earlier key yet. No key changes yet.
+> in the sync engine, and following a change (§16.5, §16.9) in the shared client; no app calls it
+> or has an earlier key yet. No key changes yet.
 > `wrap_hash` (§16.6), and in §16.7 "What the app may say" and what counts as a change, were
 > owner-ratified 2026-12-29.
 > A13 (rotation) amends §4.2 to §4.4, §7.4 and §7.5. A14 (recovery code) amends §6.3 and §15.10.

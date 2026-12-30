@@ -16,6 +16,7 @@ use zeroize::Zeroizing;
 use crate::cache::{cred_cache, load_session};
 use crate::device_list::{check_roster_names_account, verify_roster_signed};
 use crate::identity::DeviceIdentity;
+use crate::probe::can_change_keys;
 use crate::relay::{base_url, refusal_code, relay_client};
 use crate::secrets::SessionStore;
 use crate::session_file::session_store_lock;
@@ -26,13 +27,22 @@ use crate::B64;
 pub struct SavedLists {
     /// The highest counter.
     pub counter: i64,
-    /// Every device this app saw removed from the account (§7.4), forgotten anchors included.
-    pub removed: Vec<DeviceFingerprint>,
+    pub removed: RemovedDevices,
 }
 
-/// The app saves the list after either `Current` or `Changed`, and says which devices were added.
-/// After a stop between the two saves, the next call says `Current` and the app's saved list is
-/// still the one from before the change. Has no `Debug`: it holds the sign-in.
+/// Every device this app saw removed from the account (§7.4), forgotten anchors included.
+pub enum RemovedDevices {
+    /// The app looked, and there is none.
+    Nobody,
+    /// An empty list is an error, because it looks the same as one that wasn't loaded.
+    These(Vec<DeviceFingerprint>),
+}
+
+/// After either `Current` or `Changed` the app compares the list with the one it saved, as it
+/// does with every list from the relay, saves it, and says which devices were added. `Current`
+/// comes with a list whose counter wasn't compared. After a stop between the two saves, the next
+/// call says `Current` and the app's saved list is still the one from before the change. Has no
+/// `Debug`: it holds the sign-in.
 pub enum Followed {
     /// This relay can't change keys, so there was nothing to ask it.
     Unsupported(Session),
@@ -42,7 +52,8 @@ pub enum Followed {
     Changed(Session, SignedRoster),
 }
 
-/// Why a device can't go on. It keeps every key it has, and nothing was saved.
+/// Why a device can't go on. It keeps every key it has. Nothing was saved, except that after
+/// `Storage` the account's new key may be: then the next call goes on from there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FollowError {
     /// No answer that says anything. Ask again later.
@@ -171,7 +182,7 @@ fn as_saved<S: SessionStore>(store: &S) -> Result<Session, FollowError> {
         .ok_or(FollowError::NotSignedIn)
 }
 
-/// `GET /account/keys`. `None` if the relay has no such route.
+/// `GET /account/keys`. `None` if the relay is too old to have the route.
 async fn fetch(s: &Session) -> Result<Option<AccountKeysResponse>, FollowError> {
     let url = format!("{}/account/keys", base_url(&s.server_url));
     let later = |e: reqwest::Error| FollowError::TryLater(e.to_string());
@@ -189,7 +200,13 @@ async fn fetch(s: &Session) -> Result<Option<AccountKeysResponse>, FollowError> 
         status => {
             let body = answer.text().await.map_err(later)?;
             // The route's own 404 has a code.
-            if status == StatusCode::NOT_FOUND && refusal_code(&body).is_none() {
+            // A proxy in front of a relay that is down answers without one too.
+            if status == StatusCode::NOT_FOUND
+                && refusal_code(&body).is_none()
+                && !can_change_keys(&relay_client(), &s.server_url)
+                    .await
+                    .map_err(FollowError::TryLater)?
+            {
                 return Ok(None);
             }
             Err(FollowError::TryLater(format!(
@@ -279,6 +296,15 @@ fn adopt(
     keyring: &Keyring,
     wrapped_keyring: &[u8],
 ) -> Result<(Zeroizing<[u8; 32]>, Keyring), FollowError> {
+    let removed_devices: &[DeviceFingerprint] = match &lists.removed {
+        RemovedDevices::Nobody => &[],
+        RemovedDevices::These(devices) if devices.is_empty() => {
+            return Err(FollowError::Storage(
+                "the removed devices weren't loaded".into(),
+            ))
+        }
+        RemovedDevices::These(devices) => devices,
+    };
     // The key this sign-in's device is listed with.
     let device = DeviceIdentity {
         client_id: s.client_id,
@@ -310,7 +336,7 @@ fn adopt(
         vault_key,
         keyring,
         list_counter: s.roster_counter.max(lists.counter).max(0).unsigned_abs(),
-        removed_devices: &lists.removed,
+        removed_devices,
     }
     .adopt(&AccountKeys {
         vault_key_epoch: served.vault_key_epoch,
@@ -358,13 +384,24 @@ fn save<S: SessionStore>(
         s.roster_fingerprint = Some(checked.list_fingerprint.clone());
     }
     if changed || s.keyring_b64 != before.keyring_b64 {
-        store
-            .store_session_to_store_locked(&s)
-            .map_err(FollowError::Storage)?;
-        let mut cache = cred_cache().write().unwrap_or_else(|e| e.into_inner());
-        cache.session = Some(s.clone());
+        if let Err(e) = store.store_session_to_store_locked(&s) {
+            // The file may have the new key already. Memory must not keep the old one, because
+            // the end of a sign-in saves what is in memory.
+            if let Ok(saved) = as_saved(store) {
+                remember(&saved);
+            }
+            return Err(FollowError::Storage(e));
+        }
     }
+    // Also when nothing had to be written: memory can be behind the file.
+    remember(&s);
     Ok(Saved::Done(s))
+}
+
+/// The caller holds [`session_store_lock`].
+fn remember(s: &Session) {
+    let mut cache = cred_cache().write().unwrap_or_else(|e| e.into_inner());
+    cache.session = Some(s.clone());
 }
 
 /// What an answer was checked against.

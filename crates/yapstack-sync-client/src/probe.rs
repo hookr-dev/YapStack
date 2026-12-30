@@ -24,6 +24,9 @@ struct RelayProbeBody {
     engine_version: String,
     #[serde(default)]
     min_client_version: Option<String>,
+    /// Absent on relays that can't change an account's key.
+    #[serde(default)]
+    key_rotation: u32,
 }
 
 /// `sync_probe` success payload (mirrors `RelayProbeOk` in `lib/sync.ts`).
@@ -208,7 +211,19 @@ pub async fn fetch_min_client_version(
     client: reqwest::Client,
     server_url: String,
 ) -> Result<Option<String>, String> {
-    let endpoint = format!("{}/sync/info", normalize_relay_url(&server_url));
+    Ok(fetch_info(&client, &server_url).await?.min_client_version)
+}
+
+/// Whether the relay can change an account's key. `Err` when no relay answers.
+pub(crate) async fn can_change_keys(
+    client: &reqwest::Client,
+    server_url: &str,
+) -> Result<bool, String> {
+    Ok(fetch_info(client, server_url).await?.key_rotation > 0)
+}
+
+async fn fetch_info(client: &reqwest::Client, server_url: &str) -> Result<RelayProbeBody, String> {
+    let endpoint = format!("{}/sync/info", normalize_relay_url(server_url));
     let resp = client
         .get(&endpoint)
         .timeout(Duration::from_secs(5))
@@ -217,8 +232,7 @@ pub async fn fetch_min_client_version(
         .map_err(|e| e.to_string())?
         .error_for_status()
         .map_err(|e| e.to_string())?;
-    let body: RelayProbeBody = resp.json().await.map_err(|e| e.to_string())?;
-    Ok(body.min_client_version)
+    resp.json().await.map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
