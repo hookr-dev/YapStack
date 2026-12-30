@@ -182,18 +182,19 @@ pub enum RosterPutOutcome {
 
 /// Upload the list `req`, which this device built on `base` and signed.
 ///
-/// When no reply comes, the relay may have stored the list all the same. The list is then read
-/// again: if it is the one in `req`, the upload worked. If it is still `base`, the same upload is
-/// sent once more, which is safe because the relay takes a counter only once. Any other list is
-/// another device's change, and the error of the upload stands.
+/// When no reply comes within `timeout`, the relay may have stored the list all the same. The
+/// list is then read again: if it is the one in `req`, the upload worked. If it is still `base`,
+/// the same upload is sent once more, which is safe because the relay takes a counter only once.
+/// Any other list is another device's change, and the error of the upload stands.
 pub async fn http_put_roster(
     session: &Session,
     base: &SignedRoster,
     req: &RosterUploadRequest,
+    timeout: Duration,
 ) -> Result<RosterPutOutcome, String> {
     let mut resent = false;
     loop {
-        let (answer, unclear) = match put_roster(session, req).await {
+        let (answer, unclear) = match put_roster(session, req, timeout).await {
             Ok(outcome) => {
                 // The first upload may have arrived after the list was read.
                 let unclear = resent && matches!(outcome, RosterPutOutcome::Conflict);
@@ -246,11 +247,13 @@ enum PutError {
 async fn put_roster(
     session: &Session,
     req: &RosterUploadRequest,
+    timeout: Duration,
 ) -> Result<RosterPutOutcome, PutError> {
     let url = format!("{}/devices/roster", base_url(&session.server_url));
     let resp = reqwest::Client::new()
         .put(&url)
         .bearer_auth(&session.bearer)
+        .timeout(timeout)
         .json(req)
         .send()
         .await
@@ -268,12 +271,11 @@ async fn put_roster(
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
         let error = format!("relay error {}: {}", status.as_u16(), body.trim());
-        // From a proxy in front of the relay, which got no reply itself.
-        return Err(match status {
-            reqwest::StatusCode::BAD_GATEWAY | reqwest::StatusCode::GATEWAY_TIMEOUT => {
-                PutError::NoReply(error)
-            }
-            _ => PutError::Refused(error),
+        // Any 5xx may come from a proxy in front of the relay, which got no reply itself.
+        return Err(if status.is_server_error() {
+            PutError::NoReply(error)
+        } else {
+            PutError::Refused(error)
         });
     }
     let parsed = resp

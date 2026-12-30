@@ -1810,6 +1810,7 @@ pub async fn sync_remove_device(
                 revoked_devices: vec![target.client_id],
                 current_auth_key: Some(current_auth_key_b64.clone()),
             },
+            RENEWAL.timeout,
         )
         .await
         .map_err(|e| {
@@ -3073,6 +3074,7 @@ pub async fn sync_recover(
                 revoked_devices: Vec::new(),
                 current_auth_key: None,
             },
+            RENEWAL.timeout,
         )
         .await;
         match put {
@@ -3251,6 +3253,7 @@ pub async fn sync_approve_device(fingerprint: String) -> Result<SyncStatusDto, S
                 revoked_devices: Vec::new(),
                 current_auth_key: None,
             },
+            RENEWAL.timeout,
         )
         .await?;
 

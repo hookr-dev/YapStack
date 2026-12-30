@@ -22,6 +22,8 @@ struct Relay {
     /// Answers to uploads, oldest first. Nothing left means every upload is accepted.
     uploads: Vec<Upload>,
     uploaded: Vec<u64>,
+    /// `GET /devices/roster` serves this signature, whatever the list is.
+    served_signature: Option<String>,
     /// Runs once, while a list, an upload or a sign-in is being answered.
     meanwhile: Option<Hook>,
     /// The salt and tenant the account has, if not `SALT` and 77.
@@ -119,8 +121,14 @@ fn request_of(id: u128) -> Uuid {
 enum Upload {
     /// Stored, but the reply never arrives.
     ReplyLost,
-    /// Stored, but a proxy in front of the relay lost the reply.
-    ReplyLostBehindProxy,
+    /// Stored, but a proxy in front of the relay lost the reply and answers with this status.
+    ReplyLostBehindProxy(&'static str),
+    /// Stored, but the relay goes silent without closing the connection.
+    Silent,
+    /// Stored, and no reply arrives. The list is then served with another signature.
+    ServedWithAnotherSignature,
+    /// No reply arrives, and a changed list is then served with the uploaded signature.
+    ServedChanged,
     /// Never arrives, so nothing is stored.
     NeverArrives,
     /// Overtaken by the same upload sent before it: stored by then, so its answer is a conflict.
@@ -256,7 +264,11 @@ impl Relay {
             None
         } else if request.starts_with("GET /devices/roster") {
             self.reads_answered = self.reads_answered.saturating_sub(1);
-            ok(signed(self.list.as_ref().unwrap()))
+            let mut list = signed(self.list.as_ref().unwrap());
+            if let Some(signature) = &self.served_signature {
+                list["signature"] = signature.clone().into();
+            }
+            ok(list)
         } else if request.starts_with("PUT /devices/roster") {
             let sent: serde_json::Value = serde_json::from_str(body).unwrap();
             let stored: SignedRoster = serde_json::from_value(sent["device_list"].clone()).unwrap();
@@ -274,9 +286,25 @@ impl Relay {
                     self.list = Some(stored);
                     None
                 }
-                Some(Upload::ReplyLostBehindProxy) => {
+                Some(Upload::ReplyLostBehindProxy(status)) => {
                     self.list = Some(stored);
-                    Some(("502 Bad Gateway", serde_json::json!({})))
+                    Some((status, serde_json::json!({})))
+                }
+                Some(Upload::Silent) => {
+                    self.list = Some(stored);
+                    Some((SILENT, serde_json::json!({})))
+                }
+                Some(Upload::ServedWithAnotherSignature) => {
+                    self.list = Some(stored);
+                    self.served_signature = Some(B64.encode([7u8; 64]));
+                    None
+                }
+                Some(Upload::ServedChanged) => {
+                    let mut changed = stored;
+                    changed.devices[0].label = "Changed".into();
+                    self.list = Some(changed);
+                    self.served_signature = Some(sent["signature"].as_str().unwrap().into());
+                    None
                 }
                 Some(Upload::NeverArrives) => None,
                 Some(Upload::Overtaken) => {
@@ -624,6 +652,13 @@ async fn a_slower_command_does_not_put_an_older_list_back() {
 /// adds the device itself.
 const UPLOADERS: [&str; 3] = ["approve", "remove", "recover"];
 
+/// Longer means that a silent relay is waited for without the limit of a renewal.
+async fn in_time<T>(command: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(45), command)
+        .await
+        .expect("waits too long")
+}
+
 /// Runs `command` on a device that knows list 7, against `relay`, which has that list.
 async fn upload_with(
     command: &str,
@@ -636,15 +671,24 @@ async fn upload_with(
         ..relay
     });
     signed_in(&url, &known);
-    let result = match command {
-        "approve" => sync_approve_device(device_fingerprint(3)).await,
-        "remove" => sync_remove_device(device_fingerprint(2), PASSWORD.into()).await,
-        _ => {
-            let (_, own) = load_or_create_device_identity().unwrap();
-            relay.lock().unwrap().waiting = Some(own);
-            recover(&url).await
+    let result = in_time(async {
+        match command {
+            "approve" => sync_approve_device(device_fingerprint(3)).await,
+            "remove" => sync_remove_device(device_fingerprint(2), PASSWORD.into()).await,
+            _ => {
+                // Not on the list, whatever a test before this one left behind.
+                let own = Uuid::from_u128(44);
+                store_identity(&DeviceIdentity {
+                    client_id: own,
+                    device_sk_b64: B64.encode([44u8; 32]),
+                })
+                .unwrap();
+                relay.lock().unwrap().waiting = Some(own);
+                recover(&url).await
+            }
         }
-    };
+    })
+    .await;
     (result, url, relay)
 }
 
@@ -656,7 +700,13 @@ async fn an_upload_without_a_reply_still_succeeds() {
     for command in UPLOADERS {
         for (uploads, sent) in [
             (vec![Upload::ReplyLost], 1),
-            (vec![Upload::ReplyLostBehindProxy], 1),
+            (
+                vec![Upload::ReplyLostBehindProxy("500 Internal Server Error")],
+                1,
+            ),
+            (vec![Upload::ReplyLostBehindProxy("502 Bad Gateway")], 1),
+            (vec![Upload::ReplyLostBehindProxy("524 Timeout")], 1),
+            (vec![Upload::Silent], 1),
             (vec![Upload::NeverArrives], 2),
             (vec![Upload::NeverArrives, Upload::ReplyLost], 2),
             (vec![Upload::NeverArrives, Upload::Overtaken], 2),
@@ -697,6 +747,17 @@ async fn an_upload_without_a_reply_overwrites_nothing() {
                 fingerprint_of(&other),
                 "{command}"
             );
+            assert_eq!(saved(&url), both(&known), "{command}");
+        }
+        // The same list with a signature this device didn't make, or its signature on another.
+        for served in [Upload::ServedWithAnotherSignature, Upload::ServedChanged] {
+            let relay = Relay {
+                uploads: vec![served],
+                ..Default::default()
+            };
+            let (result, url, relay) = upload_with(command, relay).await;
+            assert!(result.is_err(), "{command}");
+            assert_eq!(relay.lock().unwrap().uploaded, [8], "{command}");
             assert_eq!(saved(&url), both(&known), "{command}");
         }
         // No upload arrives: it is sent twice, not more.
@@ -2281,11 +2342,11 @@ fn before_a_change(relay: Relay) -> Arc<Mutex<Relay>> {
 }
 
 async fn change(current: Option<&str>) -> Result<(), String> {
-    let change = sync_change_password(current.map(str::to_string), NEW.into());
-    // Longer means that a silent relay is waited for without the limit of a renewal.
-    tokio::time::timeout(Duration::from_secs(45), change)
-        .await
-        .expect("waits too long")
+    in_time(sync_change_password(
+        current.map(str::to_string),
+        NEW.into(),
+    ))
+    .await
 }
 
 /// `password` counts, and opens the wrapped key stored with it.

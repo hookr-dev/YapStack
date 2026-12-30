@@ -1150,7 +1150,7 @@ async fn enrol(
             Err(Upload::Changed) => return Err(PairStop::new(MAKE_A_NEW_CODE)),
             Err(Upload::OtherAccount) => return Ok(Enrolled::OtherAccount),
             Err(Upload::Refused(why)) => return Err(why),
-            Err(Upload::ReplyLost) => {
+            Err(Upload::Unclear(why)) => {
                 // Read the list again: exactly this signature means the upload worked.
                 let served = http_get_roster(&session)
                     .await
@@ -1165,7 +1165,7 @@ async fn enrol(
                 if tries < 2 {
                     continue;
                 }
-                return Err(PairStop::new(UNREACHABLE));
+                return Err(why);
             }
         }
     }
@@ -1198,7 +1198,8 @@ enum Upload {
     /// The list changed since T read it.
     Changed,
     OtherAccount,
-    ReplyLost,
+    /// The relay may have stored it all the same. What to say if it didn't.
+    Unclear(PairStop),
     Refused(PairStop),
 }
 
@@ -1212,13 +1213,13 @@ async fn put_paired_roster(session: &Session, body: &serde_json::Value) -> Resul
     };
     let mut resp = match send().await {
         Ok(resp) => resp,
-        Err(_) => return Err(Upload::ReplyLost),
+        Err(_) => return Err(Upload::Unclear(PairStop::new(UNREACHABLE))),
     };
     // A token that ran out is renewed once, and the same upload sent again (§15.8).
     if resp.status() == reqwest::StatusCode::UNAUTHORIZED && refresh_access_token().await.is_ok() {
         resp = match send().await {
             Ok(resp) => resp,
-            Err(_) => return Err(Upload::ReplyLost),
+            Err(_) => return Err(Upload::Unclear(PairStop::new(UNREACHABLE))),
         };
     }
     let status = resp.status();
@@ -1239,9 +1240,13 @@ async fn put_paired_roster(session: &Session, body: &serde_json::Value) -> Resul
         (401, _) => Upload::Refused(PairStop::new(SIGN_IN_EXPIRED)),
         _ => {
             tracing::warn!(code = %code, "pairing: the relay refused the new device list");
-            Upload::Refused(PairStop::new(
-                "Your Relay refused to add the device. Try again later.",
-            ))
+            let why = PairStop::new("Your Relay refused to add the device. Try again later.");
+            // Any 5xx may come from a proxy in front of the relay, which got no reply itself.
+            if status.is_server_error() {
+                Upload::Unclear(why)
+            } else {
+                Upload::Refused(why)
+            }
         }
     })
 }
