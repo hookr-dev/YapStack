@@ -8,9 +8,10 @@
 //! change is re-sent under a NEW `client_seq`, never its old one, so an old identity turns up
 //! at its old place in a different history in two cases only. Either its sender's library went
 //! back along with the relay and gave the number to another change, which the anchor's hash
-//! shows, or it is a push whose answer was lost, which `note_ack` recognises. The device also
-//! remembers its own acknowledged changes until the pull returns them, which catches a loss
-//! past the cursor.
+//! shows, or it is a push whose answer was lost. `note_ack` recognises that one, but only on the
+//! sender and only if the second answer arrives. Another device that pulled the push before the
+//! restore doesn't notice. The device also remembers its own acknowledged changes until the pull
+//! returns them, which catches a loss past the cursor.
 //!
 //! Recovery goes back to the newest CHECKPOINT the relay still has, pulls from there noting
 //! every row it delivers, then re-sends the rows changed here since that checkpoint which it
@@ -274,8 +275,9 @@ pub(crate) async fn relay_matches<T: SyncTransport + ?Sized>(
 
 /// The check for a connection with nothing new to pull. The relay's newest change is the one
 /// at the cursor, and it can be big; its identity shows in the per-device totals, so it is
-/// downloaded only if those don't settle it. Its content was compared when the connection opened
-/// or the relay came back, and a restore needs the relay to stop.
+/// downloaded only if those don't settle it. The totals hold numbers, not content: if this
+/// device slept through a restore and as many new changes arrived as were lost, it can notice only
+/// at the next change, restart or network error.
 pub(crate) async fn idle_relay_matches<T: SyncTransport + ?Sized>(
     conn: &Connection,
     transport: &T,

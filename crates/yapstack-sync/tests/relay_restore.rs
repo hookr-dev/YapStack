@@ -163,6 +163,25 @@ impl Device {
             .unwrap();
     }
 
+    /// Leave the library as alpha.15 would, with its places but without their hashes.
+    fn forget_hashes(&self) {
+        self.db
+            .conn()
+            .execute_batch(
+                "ALTER TABLE _yapstack_relay_checkpoints DROP COLUMN hash; \
+                 DELETE FROM _yapstack_sync_meta WHERE key='pull_anchor_hash';",
+            )
+            .unwrap();
+    }
+
+    /// The next checkpoint doesn't replace the last one.
+    fn an_hour_passes(&self) {
+        self.db
+            .conn()
+            .execute("UPDATE _yapstack_relay_checkpoints SET hour = hour - 1", [])
+            .unwrap();
+    }
+
     fn notes(&self) -> Vec<(String, String)> {
         self.db
             .conn()
@@ -1097,18 +1116,9 @@ async fn a_place_saved_without_its_hash_gets_one_at_the_next_sync() {
     let hash = state::get_meta(laptop.db.conn(), "pull_anchor_hash").unwrap();
 
     for left_behind in [None, hash_of_1] {
-        let conn = laptop.db.conn();
-        conn.execute_batch("ALTER TABLE _yapstack_relay_checkpoints DROP COLUMN hash")
-            .unwrap();
-        match left_behind {
-            Some(hash) => state::set_meta(conn, "pull_anchor_hash", &hash).unwrap(),
-            None => {
-                conn.execute(
-                    "DELETE FROM _yapstack_sync_meta WHERE key='pull_anchor_hash'",
-                    [],
-                )
-                .unwrap();
-            }
+        laptop.forget_hashes();
+        if let Some(hash) = left_behind {
+            state::set_meta(laptop.db.conn(), "pull_anchor_hash", &hash).unwrap();
         }
         laptop.restart();
         relay.lowest_since.store(i64::MAX, Ordering::SeqCst);
@@ -1125,4 +1135,49 @@ async fn a_place_saved_without_its_hash_gets_one_at_the_next_sync() {
     laptop.restart();
     let notes = settle(&relay, &[&backup, &laptop]).await;
     assert_eq!(ids(&notes), ["0", "1", "lost", "new"]);
+}
+
+/// The numbers at an old checkpoint were used again, which only a hash can show.
+#[tokio::test]
+async fn a_recovery_does_not_start_from_a_checkpoint_without_a_hash() {
+    let relay = Relay::new();
+    let (main, mut laptop) = (Device::new(1), Device::new(2));
+    main.publish(&relay, "kept").await;
+    let backup = main.copy(1);
+    main.publish(&relay, "lost").await;
+    laptop.sync(&relay).await;
+    laptop.forget_hashes();
+    laptop.an_hour_passes();
+    laptop.restart();
+    laptop.sync(&relay).await;
+
+    relay.inner.restore_to(1);
+    backup.publish(&relay, "new").await;
+    laptop.restart();
+    let notes = settle(&relay, &[&backup, &laptop]).await;
+    assert_eq!(ids(&notes), ["kept", "lost", "new"]);
+}
+
+/// Otherwise a quiet library would be pulled from the start after a restore.
+#[tokio::test]
+async fn a_checkpoint_with_a_hash_is_saved_beside_an_old_one_at_the_same_place() {
+    let relay = Relay::new();
+    let (main, mut laptop) = (Device::new(1), Device::new(2));
+    main.publish(&relay, "0").await;
+    main.publish(&relay, "1").await;
+    laptop.sync(&relay).await;
+    laptop.forget_hashes();
+    laptop.an_hour_passes();
+    laptop.restart();
+    laptop.sync(&relay).await;
+    laptop.an_hour_passes();
+    main.publish(&relay, "lost").await;
+    laptop.sync(&relay).await;
+
+    relay.restore_to(2, &[&laptop]).await;
+    relay.lowest_since.store(i64::MAX, Ordering::SeqCst);
+    laptop.sync(&relay).await;
+    assert_eq!(relay.lowest_since.load(Ordering::SeqCst), 1);
+    let notes = settle(&relay, &[&main, &laptop]).await;
+    assert_eq!(ids(&notes), ["0", "1", "lost"]);
 }

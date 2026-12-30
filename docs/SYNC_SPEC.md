@@ -825,9 +825,11 @@ itself (`relay_history.rs`); the relay takes no part.
 - **Detection.** With the cursor it stores the **anchor**: the `(client_id, client_seq)` of the
   change it found there and the SHA-256 of its ciphertext (`pull_anchor_hash`). It asks the relay
   for that change again before applying each page, on the first cycle of a connection and after
-  the relay was out of reach. Every 5 minutes while idle it compares the tip and the author's tail from `GET /sync/completeness` first, and
-  downloads the change only if those don't settle it. Its own acknowledged changes must also be
-  back once the pull has drained.
+  the relay was out of reach. Every 5 minutes while idle it compares the tip and the author's
+  tail from `GET /sync/completeness` first, and downloads the change only if those don't settle
+  it. That compares numbers, not the hash: a device that slept through a restore, with as many new
+  changes since as were lost, notices only at the next change, restart or network error. Its own
+  acknowledged changes must also be back once the pull has drained.
 - **Libraries from an older build** have no anchor, and may have synced across a restore.
   Nothing local can rule that out: the acknowledged numbers in the outbox say nothing about
   changes the device only pulled. So the first sync after the update runs one recovery from the
@@ -848,7 +850,9 @@ itself (`relay_history.rs`); the relay takes no part.
     changes. The hash differs.
   - A push whose answer was lost is sent again after the restore, with the same bytes. The relay
     acknowledges it as new at or behind the cursor, which can't happen otherwise, so the device
-    drops its anchor and recovers. If that answer is lost too, this stays unnoticed.
+    drops its anchor and recovers. Two cases stay unnoticed, with no error: that answer is lost
+    too, or another device had pulled the push before the restore. That device finds it at its old
+    place and misses the change that now comes before it.
 
   Checkpoints keep the hash too. An anchor saved by a build without hashes is compared by identity
   alone, and gets its hash at that check. A checkpoint without one is not used. The first
