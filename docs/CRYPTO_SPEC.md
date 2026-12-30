@@ -2551,7 +2551,8 @@ It fetches `GET /account/keys` (§16.6) and changes nothing unless all of this h
 2. Each envelope opens with the key the one before it gave.
 3. The current list verifies under the last key, names that epoch and this account, lists this
    device with its own key, has a higher counter than the last list it saved, and brings back no
-   device it saw removed (§7.4, with its rule for a device that is still signed in). Devices it hasn't seen before get the "was added" notice (§15.9).
+   device it saw removed (§7.4, with its rule for a device that is still signed in). Devices it
+   hasn't seen before get the "was added" notice (§15.9).
 4. `wrapped_keyring` opens under the last key and contains every key of the chain before it, with
    the same bytes.
 
