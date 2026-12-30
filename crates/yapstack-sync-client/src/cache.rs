@@ -329,10 +329,13 @@ pub(crate) mod tests {
         kept: MemoryStore,
         pub(crate) session_fails: AtomicBool,
         pub(crate) secrets_fail: AtomicBool,
+        /// Only the secret of this name can't be read.
+        pub(crate) fails_for: std::sync::Mutex<Option<String>>,
     }
     impl SecretStore for Flaky {
         fn get(&self, account: &str) -> Result<Option<String>, String> {
-            if self.secrets_fail.load(Ordering::Relaxed) {
+            let this_one = self.fails_for.lock().unwrap().as_deref() == Some(account);
+            if this_one || self.secrets_fail.load(Ordering::Relaxed) {
                 return Err("no answer".into());
             }
             self.kept.get(account)

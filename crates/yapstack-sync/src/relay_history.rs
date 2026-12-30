@@ -5,15 +5,21 @@
 //! numbers after it again. The cursor alone can't show that: once the relay grows past it,
 //! the tip looks normal. So this device remembers which change it found at its cursor (the
 //! ANCHOR) and checks that it is still there before it applies anything after it. A lost
-//! change is re-sent under a NEW `client_seq`, never its old one, so an old identity can't
-//! turn up at its old place in a different history. It also remembers its own acknowledged
-//! changes until the pull returns them, which catches a loss past the cursor.
+//! change is re-sent under a NEW `client_seq`, never its old one, so an old identity turns up
+//! at its old place in a different history in two cases only. Either its sender's library went
+//! back along with the relay and gave the number to another change, which the anchor's hash
+//! shows, or it is a push whose answer was lost. `note_ack` recognises that one, but only on the
+//! sender and only if the second answer arrives. Another device that pulled the push before the
+//! restore doesn't notice. The device also remembers its own acknowledged changes until the pull
+//! returns them, which catches a loss past the cursor.
 //!
 //! Recovery goes back to the newest CHECKPOINT the relay still has, pulls from there noting
 //! every row it delivers, then re-sends the rows changed here since that checkpoint which it
 //! didn't deliver, whoever wrote them: the device that did may be gone. Progress is on disk,
 //! so an interrupted recovery carries on.
 
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -26,6 +32,9 @@ use yapstack_common::sync::PulledChange;
 use yapstack_common::write_turnstile::WriteTurnstile;
 
 const K_ANCHOR: &str = "pull_anchor";
+/// The anchor and the hash of its content. Its own key, because older apps read [`K_ANCHOR`] and
+/// don't know this one; a hash they left behind names another anchor and doesn't count.
+const K_ANCHOR_HASH: &str = "pull_anchor_hash";
 /// Present while a recovery is under way: rows with a higher local `db_version` may be
 /// missing on the relay.
 const K_RECOVERY_FLOOR: &str = "relay_recovery_floor";
@@ -39,19 +48,58 @@ const CHECK_INTERVAL_MS: i64 = 5 * 60_000;
 /// The sender's identity for one change: `(client_id, client_seq)`.
 type Identity = (Uuid, i64);
 
+/// A change at a place in the relay's history. A sender whose library was restored along with the
+/// relay uses its old numbers for new changes, so the identity alone can match by accident.
+#[derive(Clone, Debug)]
+struct Place {
+    identity: Identity,
+    /// `None` if saved by a build that kept no hash.
+    hash: Option<String>,
+}
+
+impl Place {
+    fn of(c: &PulledChange) -> Self {
+        // The sealed bytes: the relay stores and returns them unchanged.
+        let sealed = B64
+            .decode(&c.ciphertext)
+            .unwrap_or_else(|_| c.ciphertext.clone().into_bytes());
+        Self {
+            identity: (c.client_id, c.client_seq),
+            hash: Some(B64.encode(Sha256::digest(sealed))),
+        }
+    }
+
+    fn is(&self, other: &Self) -> bool {
+        let same_content = match (&self.hash, &other.hash) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        };
+        self.identity == other.identity && same_content
+    }
+}
+
 pub(crate) fn ensure_tables(conn: &Connection) -> Result<(), SyncError> {
     // One checkpoint per hour, the hour's latest.
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS _yapstack_relay_checkpoints (\
             hour INTEGER PRIMARY KEY, changeset_seq INTEGER NOT NULL, \
             client_id TEXT NOT NULL, client_seq INTEGER NOT NULL, \
-            db_version INTEGER NOT NULL);\
+            db_version INTEGER NOT NULL, hash TEXT);\
          CREATE TABLE IF NOT EXISTS _yapstack_unreturned_acks (\
             client_seq INTEGER PRIMARY KEY, changeset_seq INTEGER NOT NULL);\
          CREATE TABLE IF NOT EXISTS _yapstack_relay_seen (\
             row_hash BLOB PRIMARY KEY) WITHOUT ROWID;\
          CREATE TEMP TABLE IF NOT EXISTS _yapstack_relay_checked (at_ms INTEGER NOT NULL);",
     )?;
+    let has_hash: bool = conn.query_row(
+        "SELECT count(*) > 0 FROM pragma_table_info('_yapstack_relay_checkpoints') \
+         WHERE name = 'hash'",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_hash {
+        conn.execute_batch("ALTER TABLE _yapstack_relay_checkpoints ADD COLUMN hash TEXT")?;
+    }
     Ok(())
 }
 
@@ -62,20 +110,37 @@ fn immediate(conn: &Connection) -> Result<Transaction<'_>, SyncError> {
     )?)
 }
 
-fn anchor(conn: &Connection) -> Result<Option<Identity>, SyncError> {
-    Ok(state::get_meta(conn, K_ANCHOR)?.and_then(|v| {
-        let (id, seq) = v.split_once(',')?;
-        Some((id.parse().ok()?, seq.parse().ok()?))
-    }))
+fn anchor(conn: &Connection) -> Result<Option<Place>, SyncError> {
+    let Some(saved) = state::get_meta(conn, K_ANCHOR)? else {
+        return Ok(None);
+    };
+    let identity = saved
+        .split_once(',')
+        .and_then(|(id, seq)| Some((id.parse().ok()?, seq.parse().ok()?)));
+    let hash = state::get_meta(conn, K_ANCHOR_HASH)?.and_then(|v| {
+        let (of, hash) = v.rsplit_once(',')?;
+        (of == saved).then(|| hash.to_string())
+    });
+    Ok(identity.map(|identity| Place { identity, hash }))
+}
+
+fn set_anchor(conn: &Connection, at: Option<&Place>) -> Result<(), SyncError> {
+    let Some(at) = at else {
+        state::delete_meta(conn, K_ANCHOR_HASH)?;
+        return state::delete_meta(conn, K_ANCHOR);
+    };
+    let anchor = format!("{},{}", at.identity.0, at.identity.1);
+    state::set_meta(conn, K_ANCHOR, &anchor)?;
+    match &at.hash {
+        Some(hash) => state::set_meta(conn, K_ANCHOR_HASH, &format!("{anchor},{hash}")),
+        None => state::delete_meta(conn, K_ANCHOR_HASH),
+    }
 }
 
 /// Move the pull cursor to `seq` and remember the change found there.
-fn set_cursor(conn: &Connection, seq: i64, at: Option<Identity>) -> Result<(), SyncError> {
+fn set_cursor(conn: &Connection, seq: i64, at: Option<&Place>) -> Result<(), SyncError> {
     state::set_pull_watermark(conn, seq)?;
-    match at {
-        Some((id, client_seq)) => state::set_meta(conn, K_ANCHOR, &format!("{id},{client_seq}")),
-        None => state::delete_meta(conn, K_ANCHOR),
-    }
+    set_anchor(conn, at)
 }
 
 /// Finish a pulled page: the cursor, its anchor, and this device's own changes it returned.
@@ -96,15 +161,15 @@ pub(crate) fn page_consumed(
             [c.client_seq, c.changeset_seq],
         )?;
     }
-    let at = (last.client_id, last.client_seq);
-    set_cursor(&tx, last.changeset_seq, Some(at))?;
+    set_cursor(&tx, last.changeset_seq, Some(&Place::of(last)))?;
     tx.commit()?;
     Ok(())
 }
 
 /// Remember that the relay stored one of our changes at `changeset_seq`, until a pull returns
 /// it from there. At or behind the cursor there is nothing to wait for; a NEW change stored
-/// there means the numbers were handed out twice, so the history is checked again.
+/// there means the numbers were handed out twice. It can be the very change the anchor names, sent
+/// again because the first answer was lost, so the anchor goes and the next pull recovers.
 pub(crate) fn note_ack(
     conn: &Connection,
     client_seq: i64,
@@ -119,6 +184,7 @@ pub(crate) fn note_ack(
             [client_seq, changeset_seq],
         )?;
     } else if !deduplicated {
+        set_anchor(conn, None)?;
         forget_check(conn)?;
     }
     Ok(())
@@ -170,14 +236,14 @@ pub(crate) fn check_due(conn: &Connection, now_ms: i64) -> Result<Check, SyncErr
 async fn change_at<T: SyncTransport + ?Sized>(
     transport: &T,
     seq: i64,
-) -> Result<Option<Identity>, SyncError> {
+) -> Result<Option<Place>, SyncError> {
     let page = transport.pull(seq - 1, 1).await?;
     crate::relay_reply::check_page(seq - 1, &page)?;
     Ok(page
         .changes
         .first()
         .filter(|c| c.changeset_seq == seq)
-        .map(|c| (c.client_id, c.client_seq)))
+        .map(Place::of))
 }
 
 /// Whether the relay still holds the history this device has pulled. Without an anchor there
@@ -194,8 +260,13 @@ pub(crate) async fn relay_matches<T: SyncTransport + ?Sized>(
         let Some(expected) = anchor(conn)? else {
             return Ok(false);
         };
-        if change_at(transport, cursor).await? != Some(expected) {
+        let found = change_at(transport, cursor).await?;
+        let Some(found) = found.filter(|f| f.is(&expected)) else {
             return Ok(false);
+        };
+        if expected.hash.is_none() {
+            let _turn = WriteTurnstile::process().acquire();
+            set_anchor(conn, Some(&found))?;
         }
     }
     note_checked(conn, now_ms)?;
@@ -204,13 +275,19 @@ pub(crate) async fn relay_matches<T: SyncTransport + ?Sized>(
 
 /// The check for a connection with nothing new to pull. The relay's newest change is the one
 /// at the cursor, and it can be big; its identity shows in the per-device totals, so it is
-/// downloaded only if those don't settle it.
+/// downloaded only if those don't settle it. The totals hold numbers, not content: if this
+/// device slept through a restore and as many new changes arrived as were lost, it can notice only
+/// at the next change, restart or network error.
 pub(crate) async fn idle_relay_matches<T: SyncTransport + ?Sized>(
     conn: &Connection,
     transport: &T,
     now_ms: i64,
 ) -> Result<bool, SyncError> {
-    if let Some((client_id, client_seq)) = anchor(conn)? {
+    if let Some(Place {
+        identity: (client_id, client_seq),
+        ..
+    }) = anchor(conn)?
+    {
         let relay = transport.completeness().await?;
         let newest_is_ours = relay.max_changeset_seq == state::pull_watermark(conn)?
             && relay
@@ -240,11 +317,16 @@ pub(crate) fn save_checkpoint(conn: &Connection, now_ms: i64) -> Result<(), Sync
     ensure_tables(conn)?;
     crate::held::ensure_table(conn)?;
     let cursor = state::pull_watermark(conn)?;
-    let Some((client_id, client_seq)) = anchor(conn)? else {
+    let Some(Place {
+        identity: (client_id, client_seq),
+        hash,
+    }) = anchor(conn)?
+    else {
         return Ok(());
     };
     let unsettled: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM _yapstack_relay_checkpoints WHERE changeset_seq >= ?1) \
+        "SELECT EXISTS(SELECT 1 FROM _yapstack_relay_checkpoints \
+             WHERE changeset_seq >= ?1 AND hash IS NOT NULL) \
              OR EXISTS(SELECT 1 FROM _yapstack_unreturned_acks) \
              OR EXISTS(SELECT 1 FROM _yapstack_held_rows) \
              OR EXISTS(SELECT 1 FROM _yapstack_outbox WHERE acked=0)",
@@ -267,13 +349,15 @@ pub(crate) fn save_checkpoint(conn: &Connection, now_ms: i64) -> Result<(), Sync
     )?;
     tx.execute(
         "INSERT OR REPLACE INTO _yapstack_relay_checkpoints \
-         (hour, changeset_seq, client_id, client_seq, db_version) VALUES (?1,?2,?3,?4,?5)",
+         (hour, changeset_seq, client_id, client_seq, db_version, hash) \
+         VALUES (?1,?2,?3,?4,?5,?6)",
         rusqlite::params![
             now_ms / 3_600_000,
             cursor,
             client_id.to_string(),
             client_seq,
-            db_version
+            db_version,
+            hash
         ],
     )?;
     tx.commit()?;
@@ -291,31 +375,35 @@ pub(crate) async fn begin_recovery<T: SyncTransport + ?Sized>(
     transport: &T,
 ) -> Result<(), SyncError> {
     ensure_tables(conn)?;
-    let checkpoints: Vec<(i64, String, i64, i64)> = conn
+    // A checkpoint without a hash can be a reused number, and starting from it would skip changes.
+    let checkpoints: Vec<(i64, Option<Place>, i64)> = conn
         .prepare(
-            "SELECT changeset_seq, client_id, client_seq, db_version \
-             FROM _yapstack_relay_checkpoints ORDER BY changeset_seq",
+            "SELECT changeset_seq, client_id, client_seq, hash, db_version \
+             FROM _yapstack_relay_checkpoints WHERE hash IS NOT NULL ORDER BY changeset_seq",
         )?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .query_map([], |r| {
+            let (client_seq, hash) = (r.get(2)?, r.get(3)?);
+            let at = r.get::<_, String>(1)?.parse().ok().map(|id| Place {
+                identity: (id, client_seq),
+                hash,
+            });
+            Ok((r.get(0)?, at, r.get(4)?))
+        })?
         .collect::<Result<_, _>>()?;
     // The relay keeps a prefix, so the checkpoints it still has come first.
     let (mut kept, mut lost) = (0, checkpoints.len());
     while kept < lost {
         let mid = (kept + lost) / 2;
-        let (seq, id, client_seq, _) = &checkpoints[mid];
-        let held = change_at(transport, *seq).await?;
-        if held.is_some_and(|(h, s)| h.to_string() == *id && s == *client_seq) {
+        let (seq, at, _) = &checkpoints[mid];
+        let found = change_at(transport, *seq).await?;
+        if found.zip(at.as_ref()).is_some_and(|(f, at)| f.is(at)) {
             kept = mid + 1;
         } else {
             lost = mid;
         }
     }
     let (from, at, floor) = match kept.checked_sub(1).map(|i| &checkpoints[i]) {
-        Some((seq, id, client_seq, db_version)) => (
-            *seq,
-            id.parse().ok().map(|id| (id, *client_seq)),
-            *db_version,
-        ),
+        Some((seq, at, db_version)) => (*seq, at.as_ref(), *db_version),
         None => (0, None, 0),
     };
     if anchor(conn)?.is_some() {
@@ -330,8 +418,9 @@ pub(crate) async fn begin_recovery<T: SyncTransport + ?Sized>(
         tracing::info!(
             target: "yapstack::sync",
             pulled_through = state::pull_watermark(conn)?,
-            "an earlier version kept no record of the relay's history: pulling it all once, \
-             then sending back anything the relay is missing"
+            resuming_from = from,
+            "no record of this device's place in the relay's history: pulling it again, then \
+             sending back anything the relay is missing"
         );
     }
     let _turn = WriteTurnstile::process().acquire();
@@ -476,7 +565,7 @@ pub fn reset(conn: &Connection) -> Result<(), SyncError> {
     ] {
         conn.execute(&format!("DELETE FROM {table}"), [])?;
     }
-    state::delete_meta(conn, K_ANCHOR)?;
+    set_anchor(conn, None)?;
     state::delete_meta(conn, K_RECOVERY_FLOOR)?;
     state::delete_meta(conn, K_RESENT_THROUGH)?;
     forget_check(conn)

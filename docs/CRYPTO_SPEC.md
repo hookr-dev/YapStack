@@ -2787,11 +2787,12 @@ The old `client_seq` can't be reused: the first push may have arrived with its a
 other bytes under that number are a `conflict`. If both copies arrive, the merge gives the same
 result.
 
-**Quarantined changes** are retried when a key is added.
+**Quarantined changes** are retried when a key is added. (Built: the engine does it in every cycle
+whose keys are others than at the last try, before it pulls, so no caller has to.)
 
 **A relay restored from before a rotation** has the old wraps, the old code and the removed device
 again. The device stops and asks for the password **in place**. The app MUST NOT ask the user to
-sign out there, as it does today (`sync_saved_list.rs`), because signing out deletes the only copy
+sign out there, as it does today (`saved_list.rs`), because signing out deletes the only copy
 of the newer keys. After the prompt of §16.2 it holds the restored key and all its earlier ones, and
 the key change, which the app offers at once with the removal, puts them all in the next keyring. It
 then uploads the recordings it has on disk again (`audio::upload_everything_again`), because the
@@ -2822,7 +2823,8 @@ that still holds the key signs in in place and changes the key.
 
 **Level 2** means: this app does everything in §16.2, §16.3 (reading), §16.5 and §16.9. A build MUST
 NOT claim it before. One exception: until step 7 it may stop where a signed-in device would accept
-a restore, as §16.12 says under step 6. Two things raise the floor to 2: a rotation, and admitting a
+a restore, as §16.12 says under step 6. A restore accepted on a signed-out device has no `hold` yet
+either. Two things raise the floor to 2: a rotation, and admitting a
 phone, each in its own transaction (§16.6). `PUT /sync/capability` can do it too, once every device
 seen in the last 30 days reports 2, so an app MUST NOT ask it for 2. So **alpha.14 and alpha.15 work as today until the account changes
 its key or adds a phone.** A key change that fails leaves them working.
@@ -2919,9 +2921,26 @@ place of the trust-model test of §15.13.
    device's key (§16.2). Otherwise, and when the relay's epoch is lower than the device's (§16.9),
    sync stops, keeps every key, sends nothing and says that this computer needs a newer YapStack.
    This covers only a device that is still signed in. On a signed-out one the restore prompt of
-   §7.4 stays as it is: signing out has already deleted that device's keys.
-7. Desktop: Remove rotates, and Change the key. **First, someone checks §16.4 against Thormarker's
-   paper**: that it covers this construction, and that its result carries over to `Npsk0`.
+   §7.4 stays as it is: signing out has already deleted that device's keys. It also stays on a
+   signed-in device at epoch 0 that holds no earlier key, and only there: it has no newer key to
+   lose.
+   **Level 2 may be claimed only when these end-to-end scenarios pass** (`key_change.rs` of
+   `sync_e2e`; the build fails otherwise while one still waits): `key-change-online`, `-offline`,
+   `-lost-answer`, `-recording`, `-list-fetch`, `-waiting-device`, `-turning-on`,
+   `-removed-device`, `-killed` and `-relay-restored`.
+7. Desktop: Remove rotates, and Change the key. Before any app can change a key, `hold` (§16.2,
+   §16.8) MUST also cover accepting a restore on a signed-out device: after step 6 alone it goes on
+   under the earlier key, which a removed device may know.
+   The restore prompt of §16.2 MUST also appear when the relay's key has the same number as the
+   device's or a higher one, and the new keyring lacks the device's key. Step 6 tells such a device
+   to update, and the prompt is its only way out. Tested with a device that step 6 stopped after a
+   restore and another key change: after the update it accepts, changes the key and syncs again,
+   and loses nothing.
+   **Open, to decide in this step:** whether the prompt also appears when the new keyring is missing
+   or doesn't open. §16.2 reads that way, because the proof is missing there too. Step 6 says that
+   the earlier keys can't be opened and to ask whoever runs the relay.
+   **First, someone checks §16.4 against Thormarker's paper**: that it covers this construction,
+   and that its result carries over to `Npsk0`.
 
 The iPhone app joins after step 7, at level 2 from its first version.
 

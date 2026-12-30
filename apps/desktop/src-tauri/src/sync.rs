@@ -84,9 +84,9 @@ use yapstack_sync_client::library::{ad_hoc_conn, fetch_cache_dir};
 use yapstack_sync_client::probe::*;
 pub use yapstack_sync_client::recover_interrupted_cutover;
 use yapstack_sync_client::relay::*;
-use yapstack_sync_client::remembered::{
-    anchor_names, AccountAnchor, AnchorMember, KEYCHAIN_ACCOUNT_ANCHOR_PREFIX,
-};
+#[cfg(test)]
+use yapstack_sync_client::remembered::{anchor_names, AccountAnchor};
+use yapstack_sync_client::remembered::{AnchorMember, KEYCHAIN_ACCOUNT_ANCHOR_PREFIX};
 use yapstack_sync_client::removed::*;
 use yapstack_sync_client::renewal::*;
 use yapstack_sync_client::secrets::*;
@@ -2377,7 +2377,7 @@ pub fn audio_retry_failed_uploads(app: tauri::AppHandle) -> Result<u32, String> 
 /// corrupt/tampered ones stay flagged as a durable tamper signal, never dropped. Opens the LIVE
 /// CRR DB (same DB the drain quarantines into) with the CRR engine registered so the recovered
 /// merges apply. Returns the number recovered. No-op when sync is disabled.
-#[tauri::command]
+#[tauri::command(async)]
 #[specta::specta]
 pub fn sync_retry_crypto_quarantine(app: tauri::AppHandle) -> Result<u32, String> {
     let Some(session) = enabled_session()? else {
@@ -2395,8 +2395,9 @@ pub fn sync_retry_crypto_quarantine(app: tauri::AppHandle) -> Result<u32, String
         SYNC_SCHEMA_VERSION,
         CRSQLITE_ENGINE_VERSION,
     );
-    let report = outbox::retry_crypto_quarantine(db.conn(), &cipher).map_err(|e| e.to_string())?;
-    if report.recovered > 0 {
+    let report = outbox::retry_crypto_quarantine(db.conn(), &cipher).map_err(|e| e.to_string());
+    // After an error too: the others may have been recovered.
+    if report.as_ref().map_or(true, |r| r.recovered > 0) {
         // Recovered changesets changed visible rows: nudge the UI to refresh and wake the drain
         // so the status DTO re-publishes the now-lower quarantine count promptly.
         if let Err(e) = app.emit(SYNC_APPLIED_EVENT, ()) {
@@ -2404,7 +2405,7 @@ pub fn sync_retry_crypto_quarantine(app: tauri::AppHandle) -> Result<u32, String
         }
         drain_wake().notify_one();
     }
-    Ok(report.recovered as u32)
+    Ok(report?.recovered as u32)
 }
 
 /// S3 dictation fold-in — FIRE-AND-FORGET enqueue of a saved dictation's WAV onto the upload
@@ -7695,27 +7696,6 @@ mod tests {
         if let Some(i) = orig_identity {
             let _ = store_identity(&i);
         }
-    }
-
-    #[test]
-    fn a_saved_list_only_moves_forward() {
-        use saved_list::{ListRefused, SavedList};
-        let mut saved = SavedList::none();
-        assert_eq!(
-            saved.check(0, "a"),
-            Ok(()),
-            "nothing saved: the first list is taken"
-        );
-        saved.include(5, Some("a"));
-        saved.include(3, Some("b"));
-        assert_eq!(saved.check(4, "c"), Err(ListRefused::Older));
-        assert_eq!(saved.check(5, "a"), Ok(()));
-        assert_eq!(saved.check(5, "b"), Err(ListRefused::Different));
-        assert_eq!(saved.check(6, "b"), Ok(()));
-        // Two saved lists with one counter can't both be right: neither is taken again.
-        saved.include(5, Some("b"));
-        assert_eq!(saved.check(5, "a"), Err(ListRefused::Different));
-        assert_eq!(saved.check(6, "a"), Ok(()));
     }
 
     // ----- Key-wrapped session store (T029) -----
