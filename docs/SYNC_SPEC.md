@@ -123,7 +123,7 @@ apps/desktop/src/…              React front end
   components/SyncStatusGlyph.tsx  sidebar glyph + app-wide poll + approval toast
   stores/appStore.ts              syncConfig (persisted, no secrets), syncStatus, relayConn, sync://applied refresh
 apps/desktop/src-tauri/src/sync.rs   desktop integration: credential store, ceremonies, cutover, drain lanes, commands
-crates/yapstack-sync-client       shared by the apps: session type and its sealed file, device identity, turning sync on (cutover, recovery, account binding), relay requests, renewing the sign-in, probe, version check, key wrapping, device-list checks
+crates/yapstack-sync-client       shared by the apps: session type and its sealed file, device identity, turning sync on (cutover, recovery, account binding), relay requests, renewing the sign-in, sync status and wake-ups, probe, version check, key wrapping, device-list checks
 crates/yapstack-sync              engine: library conversion, CRR schema migration, outbox, quarantine, cascade/uniqueness, audio queue + fetch, transport
 crates/yapstack-crypto            RustCrypto implementation of CRYPTO_SPEC (+ KATs)
 crates/yapstack-common            wire DTOs shared by client and relay (auth.rs, sync.rs)
@@ -1473,7 +1473,7 @@ onboarding completes.
 | I18 | Audio round-trips byte-equal; wrong identity or truncation fails verification; cache is never written on failure | `audio_queue::*`, `audio_fetch::*` |
 | I19 | A pending device cannot enable sync; sign-out keeps the anchor; an account switch resets watermarks and the outbox, and sends the whole library | `sync.rs` unit tests (`reconcile_account_binding_*`, `switching_account_*`), `SyncSetupWizard.test.tsx` |
 | I20 | One status derivation with the stated precedence; "Up to date" only when nothing is pending, behind, quarantined, failing or unreachable | `syncDisplay.test.ts`, `SyncStatusGlyph.test.tsx` |
-| I21 | Failing drain cycles surface after two in a row and clear on success; a rejected refresh expires the session without a hot loop | `sync.rs` unit tests (`fail_surface_step`), `yapstack-sync-client` unit test `refresh_status_401_is_terminal_others_transient` |
+| I21 | Failing drain cycles surface after two in a row and clear on success; a rejected refresh expires the session without a hot loop | `yapstack-sync-client` unit tests (`fail_surface_step`), and its `refresh_status_401_is_terminal_others_transient` |
 | I22 | The boot sweep never finalises or deletes a foreign recording | `db.rs` sweep matrix tests, `NoteDetailView.test.tsx` |
 | I23 | A device that is pending, revoked or not named by its sign-in cannot write, read content or learn how much there is; a removal ends its open stream, and so does its access token running out (§9.1, CRYPTO_SPEC §7.5 step 3) | `auth_flow::pending_caller_cannot_push_or_presign_active_can`, `read_access_flow.rs`, `stream_flow.rs`, `sync_e2e` `stream-expiry` |
 | I24 | A recovery sign-in enrols the device and lets it re-bootstrap the roster exactly once; the grant never lands on another account's device (§15.A) | `auth_flow::recovery_enrols_device_and_lets_it_rebootstrap_roster_once`, `recovery_cannot_arm_a_grant_on_another_accounts_device` |
@@ -1653,11 +1653,11 @@ bump. The AAD binding is not relaxed.
 
 | Constant | Value | Where |
 |---|---|---|
-| Drain interval / write-kick debounce | 5 s / 400 ms | `sync.rs` |
-| SSE reconnect backoff | 1 s → 30 s | `sync.rs` |
-| Device-list recheck while removed | 60 s | `sync.rs` |
+| Drain interval / write-kick debounce | 5 s / 400 ms | `yapstack-sync-client` `wake.rs` |
+| SSE reconnect backoff | 1 s → 30 s | `yapstack-sync-client` `wake.rs` |
+| Device-list recheck while removed | 60 s | `yapstack-sync-client` `removed.rs` |
 | Audio uploader idle interval / backfill stagger | 8 s / 30 s | `sync.rs` |
-| Failure surfacing threshold | 2 consecutive cycles | `sync.rs` |
+| Failure surfacing threshold | 2 consecutive cycles | `yapstack-sync-client` `status.rs` |
 | Status poll (glyph) / approval poll | 5 s (2 s active) / 3 s | `SyncStatusGlyph.tsx`, `SyncSetupWizard.tsx` |
 | Outbox chunk | 5 000 rows or 512 KiB plaintext, row-atomic | `outbox.rs` |
 | Changes one capture reads at a time | 16 MiB (no query covers more than about 200 000 rows) | `outbox.rs`, `change.rs` |
