@@ -9,7 +9,10 @@ use yapstack_crypto::audio_stream::{seal_blob, AudioIdentity, AudioKeys};
 use yapstack_crypto::rotation::Keyring;
 use yapstack_sync::audio::{self, FetchProgress, FetchResult};
 use yapstack_sync::crypto::ChangesetCipher;
-use yapstack_sync::outbox::{crypto_quarantine_pending, drain_once, retry_crypto_quarantine};
+use yapstack_sync::outbox::{
+    crypto_quarantine_pending, drain_once, drain_once_with_progress, retry_crypto_quarantine,
+    DrainReport, Progress,
+};
 use yapstack_sync::transport::{MockRelay, SyncTransport};
 use yapstack_sync::{state, CrsqlDb, SyncError, CRSQLITE_ENGINE_VERSION, SYNC_SCHEMA_VERSION};
 
@@ -43,7 +46,10 @@ fn keyring(keys: &[(u32, [u8; 32])]) -> Keyring {
 }
 
 fn library() -> CrsqlDb {
-    let db = CrsqlDb::open_in_memory().unwrap();
+    set_up(CrsqlDb::open_in_memory().unwrap())
+}
+
+fn set_up(db: CrsqlDb) -> CrsqlDb {
     db.conn()
         .execute_batch(
             "CREATE TABLE kv (id TEXT PRIMARY KEY NOT NULL, v TEXT NOT NULL DEFAULT '');\
@@ -67,13 +73,15 @@ fn has(db: &CrsqlDb, id: &str) -> bool {
         .unwrap()
 }
 
-async fn sync(
-    db: &CrsqlDb,
-    cipher: &ChangesetCipher,
-    relay: &MockRelay,
-) -> yapstack_sync::outbox::DrainReport {
+async fn sync(db: &CrsqlDb, cipher: &ChangesetCipher, relay: &MockRelay) -> DrainReport {
+    let report = drain(db, cipher, relay).await;
+    assert!(report.push_error.is_none() && report.pull_error.is_none());
+    report
+}
+
+async fn drain(db: &CrsqlDb, cipher: &ChangesetCipher, relay: &MockRelay) -> DrainReport {
     let me = state::client_id(db.conn()).unwrap();
-    let report = drain_once(
+    drain_once(
         db.conn(),
         cipher,
         relay,
@@ -82,9 +90,7 @@ async fn sync(
         CRSQLITE_ENGINE_VERSION as i32,
     )
     .await
-    .unwrap();
-    assert!(report.push_error.is_none() && report.pull_error.is_none());
-    report
+    .unwrap()
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -233,4 +239,247 @@ async fn a_recording_under_an_earlier_key_plays() {
             assert_eq!(std::fs::read(&cache).unwrap(), b"sound");
         }
     }
+}
+
+/// Another device sends a change, sealed under `key`.
+async fn sent(relay: &MockRelay, key: (u32, [u8; 32]), name: &str) {
+    let writer = library();
+    write(&writer, name);
+    sync(&writer, &only(key), relay).await;
+}
+
+/// The change arrives before the device has its key.
+#[tokio::test(flavor = "current_thread")]
+async fn an_unreadable_change_comes_back_once_its_key_is_there_and_before_the_next_page() {
+    let relay = MockRelay::new();
+    let db = library();
+    sent(&relay, CURRENT, "early").await;
+    assert_eq!(sync(&db, &only(FIRST), &relay).await.crypto_quarantined, 1);
+    sent(&relay, CURRENT, "next").await;
+
+    let followed = only(CURRENT).with_older_keys(keyring(&[FIRST]));
+    let mut order = Vec::new();
+    let report = drain_once_with_progress(
+        db.conn(),
+        &followed,
+        &relay,
+        state::client_id(db.conn()).unwrap(),
+        SYNC_SCHEMA_VERSION as i32,
+        CRSQLITE_ENGINE_VERSION as i32,
+        &mut |p| {
+            if matches!(p, Progress::Applied(_)) {
+                order.push(has(&db, "early"));
+            }
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        order,
+        [true],
+        "it is back when the page's one change is applied"
+    );
+    assert_eq!(report.applied, 2, "so the app shows both");
+    assert_eq!(crypto_quarantine_pending(db.conn()).unwrap(), 0);
+
+    // The same keys help again if the device was without one in between, also in an older app,
+    // which only sets changes aside.
+    sent(&relay, FIRST, "late").await;
+    let report = sync(&db, &only(CURRENT), &relay).await;
+    assert_eq!(report.crypto_quarantined, 1);
+    sync(&db, &followed, &relay).await;
+    assert!(has(&db, "late"));
+}
+
+/// The relay lost the change, and this device is the only one that still has it.
+#[tokio::test(flavor = "current_thread")]
+async fn an_unreadable_change_that_comes_back_is_sent_to_a_restored_relay() {
+    let relay = MockRelay::new();
+    let db = library();
+    sent(&relay, FIRST, "kept").await;
+    sent(&relay, CURRENT, "lost").await;
+    assert_eq!(sync(&db, &only(FIRST), &relay).await.crypto_quarantined, 1);
+    relay.restore_to(1);
+    for name in ["new", "newer"] {
+        sent(&relay, CURRENT, name).await;
+    }
+
+    let followed = only(CURRENT).with_older_keys(keyring(&[FIRST]));
+    sync(&db, &followed, &relay).await; // finishes the recovery
+    sync(&db, &followed, &relay).await; // sends what it staged
+    let other = library();
+    sync(&other, &followed, &relay).await;
+    for name in ["kept", "lost", "new", "newer"] {
+        assert!(has(&other, name), "{name}");
+    }
+}
+
+/// Seals the relay's first change, set aside here, again under the current key. Only another try shows it.
+async fn make_readable(db: &CrsqlDb, relay: &MockRelay) {
+    let change = relay.pull(0, 1).await.unwrap().changes.remove(0);
+    let (author, seq) = (change.client_id, change.client_seq);
+    let sealed = B64.decode(&change.ciphertext).unwrap();
+    let rows = only(UNKNOWN).decrypt(author, seq, &sealed).unwrap();
+    let sealed = only(CURRENT).encrypt(author, seq, &rows).unwrap();
+    let changed = db.conn().execute(
+        "UPDATE _yapstack_crypto_quarantine SET ciphertext=?1 WHERE changeset_seq=1",
+        [B64.encode(sealed)],
+    );
+    assert_eq!(changed.unwrap(), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_change_no_key_opens_is_tried_once_and_holds_nothing_up() {
+    let relay = MockRelay::new();
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("library.db");
+    let db = set_up(CrsqlDb::open(&file).unwrap());
+    sent(&relay, UNKNOWN, "unreadable").await;
+    let keys = only(CURRENT).with_older_keys(keyring(&[FIRST]));
+    assert_eq!(sync(&db, &keys, &relay).await.crypto_quarantined, 1);
+    sent(&relay, CURRENT, "after").await;
+    sync(&db, &keys, &relay).await;
+    assert!(has(&db, "after"));
+    assert_eq!(crypto_quarantine_pending(db.conn()).unwrap(), 1);
+
+    make_readable(&db, &relay).await;
+    drop(db);
+    let db = CrsqlDb::open(&file).unwrap();
+    sync(&db, &keys, &relay).await;
+    assert!(!has(&db, "unreadable"), "tried again with the same keys");
+    let more = only(CURRENT).with_older_keys(keyring(&[FIRST, SECOND]));
+    sync(&db, &more, &relay).await;
+    assert!(has(&db, "unreadable"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_device_with_one_key_tries_nothing_again_by_itself() {
+    let relay = MockRelay::new();
+    let db = library();
+    sent(&relay, UNKNOWN, "unreadable").await;
+    sync(&db, &only(CURRENT), &relay).await;
+    make_readable(&db, &relay).await;
+    sync(&db, &only(CURRENT), &relay).await;
+    assert!(!has(&db, "unreadable"));
+    assert_eq!(crypto_quarantine_pending(db.conn()).unwrap(), 1);
+}
+
+/// A change that opens and that the library doesn't take, with others before and after it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_change_that_cant_be_merged_holds_up_no_other_and_is_reported_until_it_merges() {
+    let relay = MockRelay::new();
+    let db = library();
+    for name in ["before", "refused", "after", "also refused", "last"] {
+        sent(&relay, CURRENT, name).await;
+    }
+    sync(&db, &only(FIRST), &relay).await;
+    sent(&relay, CURRENT, "next").await;
+    db.conn()
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON kv WHEN NEW.id LIKE '%refused' \
+             BEGIN SELECT RAISE(ABORT,'not taken'); END;",
+        )
+        .unwrap();
+    let followed = only(CURRENT).with_older_keys(keyring(&[FIRST]));
+    for cycle in 0..3 {
+        let report = drain(&db, &followed, &relay).await;
+        assert!(report.pull_error.is_some(), "cycle {cycle}");
+        for name in ["before", "after", "last", "next"] {
+            assert!(has(&db, name), "{name}");
+        }
+        assert_eq!(crypto_quarantine_pending(db.conn()).unwrap(), 2);
+    }
+
+    db.conn().execute_batch("DROP TRIGGER refuse;").unwrap();
+    assert_eq!(sync(&db, &followed, &relay).await.applied, 2);
+    assert_eq!(crypto_quarantine_pending(db.conn()).unwrap(), 0);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_retry_by_hand_tries_the_others_too_and_then_reports_the_failure() {
+    let relay = MockRelay::new();
+    let db = library();
+    for name in ["refused", "after"] {
+        sent(&relay, CURRENT, name).await;
+    }
+    sync(&db, &only(FIRST), &relay).await;
+    let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON kv WHEN NEW.id='refused' \
+                  BEGIN SELECT RAISE(ABORT,'not taken'); END;";
+    db.conn().execute_batch(refuse).unwrap();
+    assert!(retry_crypto_quarantine(db.conn(), &only(CURRENT)).is_err());
+    assert!(has(&db, "after") && !has(&db, "refused"));
+    assert_eq!(crypto_quarantine_pending(db.conn()).unwrap(), 1);
+}
+
+/// While one change can't be merged, a cycle tries that one and not the others.
+#[tokio::test(flavor = "current_thread")]
+async fn a_lasting_failure_does_not_start_everything_over() {
+    let relay = MockRelay::new();
+    let db = library();
+    sent(&relay, UNKNOWN, "unreadable").await;
+    sent(&relay, CURRENT, "refused").await;
+    sync(&db, &only(FIRST), &relay).await;
+    let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON kv WHEN NEW.id='refused' \
+                  BEGIN SELECT RAISE(ABORT,'not taken'); END;";
+    db.conn().execute_batch(refuse).unwrap();
+    let followed = only(CURRENT).with_older_keys(keyring(&[FIRST]));
+    assert!(drain(&db, &followed, &relay).await.pull_error.is_some());
+    make_readable(&db, &relay).await;
+    assert!(drain(&db, &followed, &relay).await.pull_error.is_some());
+    assert!(!has(&db, "unreadable"), "tried again with the same keys");
+}
+
+/// Two keys can have one number, after a relay restore.
+#[tokio::test(flavor = "current_thread")]
+async fn another_key_with_the_same_number_is_another_key() {
+    let relay = MockRelay::new();
+    let db = library();
+    sent(&relay, SECOND_AGAIN, "early").await;
+    let with = |second| only(CURRENT).with_older_keys(keyring(&[second]));
+    sync(&db, &with(SECOND), &relay).await;
+    sync(&db, &with(SECOND), &relay).await;
+    assert!(!has(&db, "early"));
+    sync(&db, &with(SECOND_AGAIN), &relay).await;
+    assert!(has(&db, "early"));
+}
+
+/// As often as in a pull, so that the app's own writes get their turn. The clock only moves
+/// while the drain sleeps.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn the_retry_pauses_like_a_pull() {
+    let relay = MockRelay::new();
+    let db = library();
+    let writer = library();
+    for n in 0..70 {
+        write(&writer, &format!("{n}"));
+        sync(&writer, &only(CURRENT), &relay).await;
+    }
+    sync(&db, &only(FIRST), &relay).await;
+    let started = tokio::time::Instant::now();
+    let followed = only(CURRENT).with_older_keys(keyring(&[FIRST]));
+    assert_eq!(sync(&db, &followed, &relay).await.applied, 70);
+    assert_eq!(started.elapsed(), std::time::Duration::from_millis(40));
+}
+
+/// Each change would wait for the lock as long as the first one.
+#[tokio::test(flavor = "current_thread")]
+async fn a_locked_library_ends_the_retry_until_the_next_cycle() {
+    let relay = MockRelay::new();
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("library.db");
+    let db = set_up(CrsqlDb::open(&file).unwrap());
+    for n in 0..40 {
+        sent(&relay, CURRENT, &format!("{n}")).await;
+    }
+    sync(&db, &only(FIRST), &relay).await;
+    let wait = std::time::Duration::from_millis(100);
+    db.conn().busy_timeout(wait).unwrap();
+    let other = CrsqlDb::open(&file).unwrap();
+    other.conn().execute_batch("BEGIN IMMEDIATE").unwrap();
+    let started = std::time::Instant::now();
+    let followed = only(CURRENT).with_older_keys(keyring(&[FIRST]));
+    drain(&db, &followed, &relay).await;
+    assert!(started.elapsed() < wait * 20);
+    other.conn().execute_batch("ROLLBACK").unwrap();
+    assert_eq!(sync(&db, &followed, &relay).await.applied, 40);
 }
