@@ -383,6 +383,34 @@ Add `-- recording` to run only the scenarios with that word in their name; they 
 - **After a failure** the devices' folders and logs are kept; the test prints where.
 - **A wait that runs out on a busy machine proves nothing.** Run that scenario again by itself.
 
+**Changing the account's key.** The `key-change-*` scenarios (`key_change.rs`) wait for the app to follow a key change (CRYPTO_SPEC §16.12, step 6), so they run only when a word that starts with `key-change` is given. What the shared client and the sync engine do can be tested already.
+
+These tests sign in and change keys more often than a relay allows by default, and the compose relay can't raise its limits. Start one from source, with the Postgres of [the server integration tests](#running-the-server-integration-tests-locally):
+
+```bash
+cat > /tmp/yapstack-test-relay.toml <<'TOML'
+bind_addr = "127.0.0.1:8090"
+database_url = "postgres://yapstack_app:dev@127.0.0.1:5432/yapstack_test"
+jwt_secret = "only-for-tests-jwt-secret-0123456789abcdef"
+server_pepper = "only-for-tests-pepper-0123456789abcdef"
+[ratelimit]
+login_per_minute = 1000
+signup_per_minute = 1000
+push_per_minute = 1000
+TOML
+cargo build -p yapstack-server
+# Once, as the database's owner
+sed 's/yapstack_app:dev/postgres:postgres/' /tmp/yapstack-test-relay.toml > /tmp/yapstack-test-migrate.toml
+YAPSTACK_RELAY_CONFIG=/tmp/yapstack-test-migrate.toml YAPSTACK_MIGRATE_ONLY=true target/debug/yapstack-server
+YAPSTACK_RELAY_CONFIG=/tmp/yapstack-test-relay.toml target/debug/yapstack-server
+```
+
+Then, in another terminal:
+
+```bash
+YAPSTACK_E2E_RELAY=http://127.0.0.1:8090 cargo test -p yapstack-sync-client --features test-support --test key_change_relay -- --ignored
+```
+
 To add a scenario, write a function in `scenarios.rs` and list it in `ALL`. To use another command, add it to `call` in `src/sync/e2e.rs`.
 
 ## Models Directory

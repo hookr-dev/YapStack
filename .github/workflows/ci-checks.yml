@@ -209,6 +209,11 @@ jobs:
       - name: Run tests (desktop, schema and sync client, sync)
         run: cargo test -p yapstack-desktop -p yapstack-schema -p yapstack-sync-client --features yapstack-desktop/sync
 
+      - name: End-to-end sync scenarios (compile only)
+        # They need a relay, and without one this stops after compiling. That alone fails if the
+        # app claims to follow a key change while a scenario of one still waits (key_change.rs).
+        run: cargo test -p yapstack-desktop --features sync-e2e --test sync_e2e
+
       - name: Run tests (iPhone library, sync)
         # The same tests as the Rust (macos-latest) job, on a library turned into a synced one.
         run: cargo test -p yapstack-mobile-ffi --features sync
