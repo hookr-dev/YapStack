@@ -538,6 +538,23 @@ pub fn update_session_wrapped<F: FnOnce(&mut Session)>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_sealed_file_holds_nothing_readable_and_opens_only_with_its_key_and_aad() {
+        use super::*;
+        use crate::test_support::temp_enc_path;
+
+        let path = temp_enc_path();
+        let secret = b"a refresh token";
+        write_sealed(&path, &[1; 32], secret, b"aad").unwrap();
+        let blob = read_session_blob(&path).unwrap().unwrap();
+        assert!(!blob.windows(secret.len()).any(|w| w == secret));
+        let open = yapstack_crypto::aead::open_standard;
+        assert_eq!(open(&[1; 32], &blob, b"aad").unwrap(), secret);
+        assert!(open(&[2; 32], &blob, b"aad").is_err());
+        assert!(open(&[1; 32], &blob, b"other").is_err());
+        std::fs::remove_file(&path).unwrap();
+    }
+
     /// `fixtures/saved-sign-in` was written by the code of those versions, run from their own
     /// commits, for the sign-in in `test_support`.
     #[test]
