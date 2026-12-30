@@ -7,6 +7,7 @@ use super::*;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+use yapstack_common::auth::RosterFetchResponse;
 use yapstack_crypto::pairing as pc;
 use zeroize::Zeroizing;
 
@@ -49,6 +50,12 @@ enum Answer {
     Accept,
     /// Another device's list was stored first.
     Changed,
+    /// No reply, and stored only once the relay served its list `late_reads` more times.
+    Late,
+    /// The late upload arrived first, so this one is refused.
+    AfterLate,
+    /// Stored with another name in it, under the signature that was sent. No reply.
+    Altered,
     /// Stored, and the reply never arrives.
     ReplyLost,
     /// Stored, and a proxy in front of the relay answers with this status.
@@ -67,6 +74,14 @@ struct Relay {
     open: bool,
     cancelled: bool,
     answers: Vec<Answer>,
+    late: Option<(SignedRoster, String)>,
+    late_reads: usize,
+    /// Another device adds one to the late list as soon as that is stored.
+    late_built_on: bool,
+    /// T's access token runs out when it uploads: from then on `/devices/roster` takes only
+    /// `t_bearer`.
+    runs_out_at_upload: bool,
+    ran_out: bool,
     uploads: Vec<serde_json::Value>,
     signed_out: Vec<String>,
     /// Changes what `pair/finish` answers.
@@ -125,6 +140,16 @@ fn json(status: u16, v: serde_json::Value) -> Option<Reply> {
 }
 
 impl Relay {
+    fn late_arrives(&mut self) {
+        self.list = self.late.take();
+        if self.late_built_on {
+            let mut other = self.list.as_ref().unwrap().0.clone();
+            other.counter += 1;
+            other.devices.push(entry(9, &[9; 32]));
+            self.list = Some(signed(&other));
+        }
+    }
+
     fn answer(&mut self, request: &str, body: &[u8]) -> Option<Reply> {
         self.answer_as(request, body, None)
     }
@@ -234,7 +259,21 @@ impl Relay {
                 })
                 .unwrap_or_default();
             json(200, serde_json::json!({ "devices": devices }))
+        } else if request.contains(" /devices/roster")
+            && {
+                self.ran_out |= self.runs_out_at_upload && request.starts_with("PUT");
+                self.ran_out
+            }
+            && bearer != self.t_bearer.as_deref()
+        {
+            json(401, serde_json::json!({ "code": "unauthorized" }))
         } else if request.starts_with("GET /devices/roster") {
+            if self.late.is_some() {
+                match self.late_reads.checked_sub(1) {
+                    Some(left) => self.late_reads = left,
+                    None => self.late_arrives(),
+                }
+            }
             json(200, list_json(self.list.as_ref().unwrap()))
         } else if request.starts_with("PUT /devices/roster") {
             let sent: serde_json::Value = serde_json::from_slice(body).unwrap();
@@ -253,6 +292,20 @@ impl Relay {
                         200,
                         serde_json::json!({ "counter": 0, "vault_key_epoch": 0 }),
                     )
+                }
+                Answer::Late => {
+                    self.late = Some((stored, signature));
+                    None
+                }
+                Answer::AfterLate => {
+                    self.late_arrives();
+                    json(409, serde_json::json!({ "code": "conflict" }))
+                }
+                Answer::Altered => {
+                    let mut altered = stored;
+                    altered.devices[0].label = "Another name".into();
+                    self.list = Some((altered, signature));
+                    None
                 }
                 Answer::ReplyLost => {
                     self.list = Some((stored, signature));
@@ -759,6 +812,225 @@ async fn a_lost_reply_is_checked_against_the_list() {
         _ => panic!("it wasn't added"),
     }
     assert_eq!(relay.lock().unwrap().uploads.len(), 2);
+    clear_session().unwrap();
+}
+
+/// Pairs up to the identity check, then adds the device with the relay changed by `change`.
+async fn added_with(
+    change: impl FnOnce(&mut Relay),
+) -> (
+    TrustedPairingDto,
+    Arc<Mutex<Relay>>,
+    tokio::task::JoinHandle<Result<Flow, PairStop>>,
+) {
+    let (url, relay) = serve(relay_with_list());
+    trusted_at(&url);
+    let (number, session_id, n) = until_number(&url).await;
+    compare_number(&number).await.unwrap();
+    change(&mut relay.lock().unwrap());
+    let at = add_device(checked(session_id)).await.unwrap();
+    (at, relay, n)
+}
+
+/// The first upload arrives after its answer was given up on, and the relay refuses the second.
+/// The pairing goes on with the first, whose signature the grant then carries.
+#[tokio::test]
+async fn an_upload_that_arrives_late_still_counts() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    for (second, late_reads, counters) in [
+        // Both were built on the same list.
+        (Answer::AfterLate, 9, [5, 5]),
+        // The second was built on the first, which used up the pairing's permission.
+        (Answer::Code("pair_session_ended"), 1, [5, 6]),
+    ] {
+        let (at, relay, n) = added_with(|relay| {
+            relay.answers = vec![Answer::Late, second];
+            relay.late_reads = late_reads;
+            // Long enough that the two lists give the device another time.
+            relay.hold = Some(("GET /devices/roster", Duration::from_millis(1100)));
+        })
+        .await;
+        if let TrustedPairingDto::Stopped { reason } = &at {
+            panic!("{counters:?}: {reason}");
+        }
+        assert!(matches!(at, TrustedPairingDto::Added { .. }), "{at:?}");
+        let (uploads, list) = {
+            let r = relay.lock().unwrap();
+            (r.uploads.clone(), r.list.clone().unwrap())
+        };
+        assert_eq!(uploads.len(), 2);
+        assert_eq!(
+            [0, 1].map(|i| uploads[i]["counter"].as_u64().unwrap()),
+            counters
+        );
+        assert_ne!(uploads[0]["signature"], uploads[1]["signature"]);
+        assert_eq!(uploads[0]["signature"], list.1.as_str());
+        let saved = load_session().unwrap().unwrap();
+        assert_eq!(
+            (saved.roster_counter, saved.roster_fingerprint),
+            (5, Some(sign_roster_for_upload(&list.0, &KEY).unwrap().2))
+        );
+        // The new device compares the grant's signature with the list the relay serves.
+        assert!(matches!(n.await.unwrap(), Ok(Flow::Staged(..))));
+    }
+    clear_session().unwrap();
+}
+
+/// A list that isn't one T sent, byte for byte, gets no grant, even if the new device is on it.
+#[tokio::test]
+async fn a_list_that_is_not_ours_gets_no_grant() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let no_grant = |at: TrustedPairingDto, relay: &Arc<Mutex<Relay>>, says: Option<&str>| {
+        let TrustedPairingDto::Stopped { reason } = &at else {
+            panic!("{at:?}")
+        };
+        if let Some(says) = says {
+            assert_eq!(reason, says);
+        }
+        assert!(!relay.lock().unwrap().slots.contains_key(&5), "no M5");
+    };
+    // Another device's list on top of the late one.
+    for (second, late_reads, says) in [
+        (
+            Answer::AfterLate,
+            9,
+            "Pairing stopped. Make a new code on your other computer.",
+        ),
+        (
+            Answer::Code("pair_session_ended"),
+            1,
+            "Pairing took too long. Make a new code on your other computer.",
+        ),
+    ] {
+        let (at, relay, _n) = added_with(|relay| {
+            relay.answers = vec![Answer::Late, second];
+            relay.late_reads = late_reads;
+            relay.late_built_on = true;
+        })
+        .await;
+        no_grant(at, &relay, Some(says));
+        assert_eq!(relay.lock().unwrap().uploads.len(), 2);
+    }
+    // Our signature on a list with something else in it.
+    let (at, relay, _n) = added_with(|relay| relay.answers = vec![Answer::Altered]).await;
+    no_grant(at, &relay, None);
+    assert_eq!(relay.lock().unwrap().uploads.len(), 1);
+    clear_session().unwrap();
+}
+
+/// What counts as one of T's own uploads when it reads the list again. Each case but the first
+/// differs in one thing, and all of them are among the lists T sent unless it says otherwise.
+#[test]
+fn only_an_exact_list_with_both_devices_counts_as_arrived() {
+    fn sent(roster: &SignedRoster, key: &[u8; 32]) -> SentList {
+        let canonical = yapstack_crypto::roster::canonical_bytes(roster).unwrap();
+        SentList {
+            roster: roster.clone(),
+            signature: yapstack_crypto::sign::sign_roster(key, &canonical),
+            digest: <sha2::Sha256 as sha2::Digest>::digest(&canonical).into(),
+            fingerprint: sha256_fingerprint(&canonical),
+        }
+    }
+    let serve = |list: &SentList| RosterFetchResponse {
+        device_list: serde_json::to_value(&list.roster).unwrap(),
+        signature: B64.encode(list.signature),
+        counter: list.roster.counter as i64,
+        vault_key_epoch: 0,
+    };
+    let device = pc::PairedDevice {
+        client_id: *Uuid::from_u128(N_ID).as_bytes(),
+        public_key: public_key(&N_SEED),
+        name: "KitchenPC".into(),
+        platform: "macos".into(),
+    };
+    let session = Session {
+        client_id: Uuid::from_u128(1),
+        device_sk_b64: B64.encode(T_SEED),
+        ..yapstack_sync_client::test_support::sample_session()
+    };
+    let took = |sent: &[SentList], served: &RosterFetchResponse| {
+        arrived(sent, served, &session, &KEY, &device)
+    };
+    let with = |devices: Vec<RosterDeviceEntry>| SignedRoster {
+        counter: 5,
+        devices,
+        ..first_list()
+    };
+    let (t, n) = (entry(1, &T_SEED), entry(N_ID, &N_SEED));
+
+    let ours = sent(&with(vec![t.clone(), n.clone()]), &KEY);
+    let later = sent(
+        &SignedRoster {
+            counter: 6,
+            ..ours.roster.clone()
+        },
+        &KEY,
+    );
+    let both = [ours.clone(), later];
+    for list in &both {
+        let found = took(&both, &serve(list)).expect("one of ours");
+        assert_eq!(
+            (found.signature, found.digest),
+            (list.signature, list.digest)
+        );
+        assert_eq!(found.roster.counter, list.roster.counter);
+        assert_eq!(found.fingerprint, list.fingerprint);
+    }
+
+    assert!(
+        took(&[], &serve(&ours)).is_none(),
+        "not sent in this pairing"
+    );
+    let mut served = serve(&ours);
+    served.counter = 6;
+    assert!(took(&both, &served).is_none(), "the relay's own counter");
+    let mut served = serve(&ours);
+    served.device_list["devices"][0]["label"] = "Another name".into();
+    assert!(took(&both, &served).is_none(), "our signature, other bytes");
+
+    let refused = |why: &str, roster: SignedRoster, key: &[u8; 32]| {
+        let list = sent(&roster, key);
+        let served = serve(&list);
+        assert!(took(&[list], &served).is_none(), "{why}");
+    };
+    refused("another vault key", ours.roster.clone(), &[7; 32]);
+    refused("without the device", with(vec![t.clone()]), &KEY);
+    refused(
+        "the device under another key",
+        with(vec![t.clone(), entry(N_ID, &[8; 32])]),
+        &KEY,
+    );
+    refused(
+        "its key under another id",
+        with(vec![t.clone(), entry(40, &N_SEED)]),
+        &KEY,
+    );
+    refused(
+        "the device twice",
+        with(vec![t, n.clone(), entry(40, &N_SEED)]),
+        &KEY,
+    );
+    refused("without T", with(vec![n.clone()]), &KEY);
+    refused(
+        "T under another key",
+        with(vec![entry(1, &[8; 32]), n]),
+        &KEY,
+    );
+}
+
+/// The upload renewed the access token and its reply was lost: the list is read with the new one.
+#[tokio::test]
+async fn a_lost_reply_after_a_renewal_is_checked_with_the_new_token() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (at, relay, n) = added_with(|relay| {
+        relay.t_bearer = Some("t-access-2".into());
+        relay.runs_out_at_upload = true;
+        relay.answers = vec![Answer::ReplyLost];
+    })
+    .await;
+    assert!(matches!(at, TrustedPairingDto::Added { .. }), "{at:?}");
+    assert_eq!(relay.lock().unwrap().uploads.len(), 1);
+    assert!(matches!(n.await.unwrap(), Ok(Flow::Staged(..))));
     clear_session().unwrap();
 }
 

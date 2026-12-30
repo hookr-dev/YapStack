@@ -15,6 +15,7 @@ use super::pairing_staged::{
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use yapstack_common::auth::RosterFetchResponse;
 use yapstack_crypto::pairing::{
     self as pc, AcceptedRoster, AccountToShare, GrantReply, NewShowing, PairError, PairingCode,
     Refusal, RelayAddress, TrustedComparing, TrustedGranted, TrustedMatched, TrustedWaiting,
@@ -1024,7 +1025,67 @@ enum Enrolled {
 const REMOVED_MEANWHILE: &str =
     "That device was removed from your account while pairing. Make a new code to add it again.";
 
+/// A list T signed and sent in this pairing. If its answer was lost, the relay may store it later
+/// all the same.
+#[derive(Clone)]
+pub(super) struct SentList {
+    pub roster: SignedRoster,
+    pub signature: [u8; 64],
+    pub digest: [u8; 32],
+    pub fingerprint: String,
+}
+
+/// The list the relay serves, if it is one of `sent`. It is verified like any other, and it has
+/// to be that very list: the same signature over the same signed bytes. It has the device whose
+/// number was compared, once and under its key, and still lists T itself. What it returns is the
+/// list as it was read, not as it was sent.
+pub(super) fn arrived(
+    sent: &[SentList],
+    served: &RosterFetchResponse,
+    session: &Session,
+    vault_key: &[u8; 32],
+    device: &pc::PairedDevice,
+) -> Option<SentList> {
+    let (roster, fingerprint) = verify_roster_signed(
+        Some(&served.device_list),
+        Some(&served.signature),
+        vault_key,
+    )
+    .ok()?;
+    check_relay_counter_matches_signed(served.counter, roster.counter).ok()?;
+    let digest: [u8; 32] =
+        <sha2::Sha256 as sha2::Digest>::digest(roster::canonical_bytes(&roster).ok()?).into();
+    let ours = sent
+        .iter()
+        .find(|list| served.signature == B64.encode(list.signature) && digest == list.digest)?;
+    let (id, key) = (
+        Uuid::from_bytes(device.client_id),
+        B64.encode(device.public_key),
+    );
+    let mut entries = roster
+        .devices
+        .iter()
+        .filter(|d| d.client_id == id || d.ed25519_pub == key);
+    let entry = entries.next()?;
+    if entries.next().is_some() || entry.client_id != id || entry.ed25519_pub != key {
+        return None;
+    }
+    if !lists_self(&roster, session).ok()? {
+        return None;
+    }
+    Some(SentList {
+        roster,
+        signature: ours.signature,
+        digest,
+        fingerprint,
+    })
+}
+
 /// Step 10: build on the verified list, add the device, sign, and upload with the enrolment.
+///
+/// It uploads at most twice. Once an answer was unclear, any answer but yes is checked against
+/// the relay's list: an earlier upload may have arrived meanwhile, which makes the relay refuse
+/// the later one. Then the pairing goes on with the upload that arrived.
 async fn enrol(
     matched: &mut TrustedMatched,
     session_id: &[u8; 16],
@@ -1045,6 +1106,8 @@ async fn enrol(
     let new_id = Uuid::from_bytes(device.client_id);
     let new_key = B64.encode(device.public_key);
     let mut first_list: Option<SignedRoster> = None;
+    let mut sent: Vec<SentList> = Vec::new();
+    let mut unclear = false;
     let mut tries = 0;
     loop {
         tries += 1;
@@ -1122,11 +1185,6 @@ async fn enrol(
             "pair_handshake": B64.encode(matched.handshake_hash()),
             "enrol_proof": B64.encode(proof),
         });
-        let accepted = AcceptedRoster {
-            client_id: device.client_id,
-            public_key: device.public_key,
-            roster_signature: signature,
-        };
         // The five minutes also bound the upload: the relay must not get an enrolment the
         // person stopped waiting for.
         if now() >= deadline {
@@ -1136,35 +1194,54 @@ async fn enrol(
         if closed.load(Ordering::SeqCst) {
             return Err(PairStop::new(MAKE_A_NEW_CODE));
         }
-        match put_paired_roster(&session, &body).await {
-            Ok(()) => {
-                save_uploaded_list(&mut session, &roster, &fingerprint).map_err(PairStop)?;
-                return Ok(Enrolled::Accepted(Box::new((
-                    accepted_from(&roster, accepted)?,
-                    session,
-                ))));
+        let answer = put_paired_roster(&session, &body).await;
+        // The upload may have renewed the access token.
+        if let Some(bearer) = current_bearer() {
+            session.bearer = bearer;
+        }
+        sent.push(SentList {
+            roster,
+            signature,
+            digest,
+            fingerprint,
+        });
+        unclear |= matches!(answer, Err(Upload::Unclear(_)));
+        let stored = if answer.is_ok() {
+            sent.last().cloned()
+        } else if unclear {
+            match http_get_roster(&session).await {
+                Ok(served) => arrived(&sent, &served, &session, &vault_key, &device),
+                Err(_) if matches!(answer, Err(Upload::Unclear(_))) => {
+                    return Err(PairStop::new(UNREACHABLE))
+                }
+                Err(_) => None,
             }
-            Err(Upload::Changed) if tries < 2 => continue,
-            Err(Upload::Changed) => return Err(PairStop::new(MAKE_A_NEW_CODE)),
+        } else {
+            None
+        };
+        if let Some(list) = stored {
+            if list.signature != signature {
+                // `grant` takes only the list the last proof was made for, and that is a later one.
+                // `arrived` has just found that the relay stored this list, so its proof is made
+                // again for `grant` to compare with. The relay has the first one: this one isn't
+                // sent, kept or logged.
+                let _ = matched.enrol_proof(
+                    &seed,
+                    session.client_id.as_bytes(),
+                    session.tenant_id.as_bytes(),
+                    &list.digest,
+                    &list.signature,
+                );
+            }
+            save_uploaded_list(&mut session, &list.roster, &list.fingerprint).map_err(PairStop)?;
+            let accepted = accepted_from(&list.roster, new_id, list.signature)?;
+            return Ok(Enrolled::Accepted(Box::new((accepted, session))));
+        }
+        match answer {
+            Err(Upload::Changed | Upload::Unclear(_)) if tries < 2 => continue,
             Err(Upload::OtherAccount) => return Ok(Enrolled::OtherAccount),
-            Err(Upload::Refused(why)) => return Err(why),
-            Err(Upload::Unclear(why)) => {
-                // Read the list again: exactly this signature means the upload worked.
-                let served = http_get_roster(&session)
-                    .await
-                    .map_err(|_| PairStop::new(UNREACHABLE))?;
-                if served.signature == B64.encode(signature) {
-                    save_uploaded_list(&mut session, &roster, &fingerprint).map_err(PairStop)?;
-                    return Ok(Enrolled::Accepted(Box::new((
-                        accepted_from(&roster, accepted)?,
-                        session,
-                    ))));
-                }
-                if tries < 2 {
-                    continue;
-                }
-                return Err(why);
-            }
+            Err(Upload::Refused(why) | Upload::Unclear(why)) => return Err(why),
+            Ok(()) | Err(Upload::Changed) => return Err(PairStop::new(MAKE_A_NEW_CODE)),
         }
     }
 }
@@ -1172,9 +1249,9 @@ async fn enrol(
 /// N's entry read from the accepted list itself, never copied from what N said.
 pub(super) fn accepted_from(
     roster: &SignedRoster,
-    accepted: AcceptedRoster,
+    id: Uuid,
+    roster_signature: [u8; 64],
 ) -> Result<AcceptedRoster, PairStop> {
-    let id = Uuid::from_bytes(accepted.client_id);
     let entry = roster
         .devices
         .iter()
@@ -1188,7 +1265,7 @@ pub(super) fn accepted_from(
     Ok(AcceptedRoster {
         client_id: *entry.client_id.as_bytes(),
         public_key,
-        roster_signature: accepted.roster_signature,
+        roster_signature,
     })
 }
 
