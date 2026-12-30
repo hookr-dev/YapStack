@@ -51,6 +51,10 @@ enum Answer {
     Changed,
     /// Stored, and the reply never arrives.
     ReplyLost,
+    /// Stored, and a proxy in front of the relay answers with this status.
+    StoredBehindProxy(u16),
+    /// Not stored, and answered with this status.
+    Broken(u16),
     Code(&'static str),
     /// Another device stored a list without this device first.
     ChangedWithout(u128),
@@ -254,6 +258,11 @@ impl Relay {
                     self.list = Some((stored, signature));
                     None
                 }
+                Answer::StoredBehindProxy(status) => {
+                    self.list = Some((stored, signature));
+                    json(status, serde_json::json!({}))
+                }
+                Answer::Broken(status) => json(status, serde_json::json!({})),
                 Answer::Changed => {
                     // Another device added device 9 first.
                     let mut other = self.list.as_ref().unwrap().0.clone();
@@ -718,21 +727,38 @@ async fn a_list_that_changed_is_read_again_once() {
 #[tokio::test]
 async fn a_lost_reply_is_checked_against_the_list() {
     let _slot = tests::SESSION_SLOT.lock().await;
+    for (answers, uploads) in [
+        (vec![Answer::ReplyLost], 1),
+        (vec![Answer::StoredBehindProxy(502)], 1),
+        (vec![Answer::StoredBehindProxy(524)], 1),
+        (vec![Answer::Broken(503)], 2),
+    ] {
+        let (url, relay) = serve(relay_with_list());
+        relay.lock().unwrap().answers = answers;
+        trusted_at(&url);
+        let (number, session_id, n) = until_number(&url).await;
+        compare_number(&number).await.unwrap();
+        assert!(matches!(
+            add_device(checked(session_id)).await.unwrap(),
+            TrustedPairingDto::Added { .. }
+        ));
+        assert_eq!(relay.lock().unwrap().uploads.len(), uploads);
+        assert!(matches!(n.await.unwrap(), Ok(Flow::Staged(..))));
+    }
+
+    // Not stored either time: the relay did refuse it.
     let (url, relay) = serve(relay_with_list());
-    relay.lock().unwrap().answers = vec![Answer::ReplyLost];
+    relay.lock().unwrap().answers = vec![Answer::Broken(502), Answer::Broken(502)];
     trusted_at(&url);
-    let (number, session_id, n) = until_number(&url).await;
+    let (number, session_id, _n) = until_number(&url).await;
     compare_number(&number).await.unwrap();
-    assert!(matches!(
-        add_device(checked(session_id)).await.unwrap(),
-        TrustedPairingDto::Added { .. }
-    ));
-    assert_eq!(
-        relay.lock().unwrap().uploads.len(),
-        1,
-        "it worked, so no second upload"
-    );
-    assert!(matches!(n.await.unwrap(), Ok(Flow::Staged(..))));
+    match add_device(checked(session_id)).await.unwrap() {
+        TrustedPairingDto::Stopped { reason, .. } => {
+            assert!(reason.starts_with("Your Relay refused to add"), "{reason}")
+        }
+        _ => panic!("it wasn't added"),
+    }
+    assert_eq!(relay.lock().unwrap().uploads.len(), 2);
     clear_session().unwrap();
 }
 

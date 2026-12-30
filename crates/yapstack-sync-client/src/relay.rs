@@ -7,6 +7,9 @@ use yapstack_common::auth::{
     DevicesResponse, RefreshRequest, RosterFetchResponse, RosterUploadRequest, RosterUploadResponse,
 };
 
+use yapstack_crypto::roster::{self, SignedRoster};
+
+use crate::device_list::sha256_fingerprint;
 use crate::types::Session;
 
 /// Why a token refresh failed — the distinction that decides whether the drain SIGNS OUT or
@@ -176,39 +179,108 @@ pub enum RosterPutOutcome {
     Conflict,
 }
 
+/// Upload the list `req`, which this device built on `base` and signed.
+///
+/// When no reply comes within `timeout`, the relay may have stored the list all the same. The
+/// list is then read again: if it is the one in `req`, the upload worked. If it is still `base`,
+/// the same upload is sent once more, which is safe because the relay takes a counter only once.
+/// Any other list is another device's change, and the error of the upload stands.
+pub async fn http_put_roster(
+    session: &Session,
+    base: &SignedRoster,
+    req: &RosterUploadRequest,
+    timeout: Duration,
+) -> Result<RosterPutOutcome, String> {
+    let mut resent = false;
+    loop {
+        let (answer, unclear) = match put_roster(session, req, timeout).await {
+            Ok(outcome) => {
+                // The first upload may have arrived after the list was read.
+                let unclear = resent && matches!(outcome, RosterPutOutcome::Conflict);
+                (Ok(outcome), unclear)
+            }
+            Err(PutError::NoReply(e)) => (Err(e), true),
+            Err(PutError::Refused(e)) => (Err(e), false),
+        };
+        if !unclear {
+            return answer;
+        }
+        let Ok(served) = http_get_roster(session).await else {
+            return answer;
+        };
+        let served_fp = listed_fingerprint(&served.device_list);
+        if served.signature == req.signature
+            && served_fp.is_some()
+            && served_fp == listed_fingerprint(&req.device_list)
+        {
+            tracing::info!("sync: the device list was stored, though its reply was lost");
+            return Ok(RosterPutOutcome::Ok(RosterUploadResponse {
+                counter: req.counter,
+                vault_key_epoch: req.vault_key_epoch,
+            }));
+        }
+        let base_fp = roster::canonical_bytes(base).ok();
+        let unchanged = served_fp.is_some() && served_fp == base_fp.map(|b| sha256_fingerprint(&b));
+        if resent || !unchanged {
+            return answer;
+        }
+        resent = true;
+    }
+}
+
+/// The fingerprint of the bytes a list's signature covers.
+fn listed_fingerprint(device_list: &serde_json::Value) -> Option<String> {
+    let list: SignedRoster = serde_json::from_value(device_list.clone()).ok()?;
+    Some(sha256_fingerprint(&roster::canonical_bytes(&list).ok()?))
+}
+
+enum PutError {
+    /// Nothing says whether the relay stored the list.
+    NoReply(String),
+    Refused(String),
+}
+
 /// `PUT /devices/roster`, distinguishing the anti-rollback 409 from other failures so the
 /// caller can re-anchor and retry ONCE. Non-2xx-non-409 bodies are surfaced verbatim
 /// (never auto-routed or masked, per privacy posture).
-pub async fn http_put_roster(
+async fn put_roster(
     session: &Session,
     req: &RosterUploadRequest,
-) -> Result<RosterPutOutcome, String> {
+    timeout: Duration,
+) -> Result<RosterPutOutcome, PutError> {
     let url = format!("{}/devices/roster", base_url(&session.server_url));
     let resp = reqwest::Client::new()
         .put(&url)
         .bearer_auth(&session.bearer)
+        .timeout(timeout)
         .json(req)
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| PutError::NoReply(e.to_string()))?;
     let status = resp.status();
     if status == reqwest::StatusCode::CONFLICT {
         // An approval that names a declined request is refused with its own code (§15.10).
         // Retrying can't change that.
         let body = resp.text().await.unwrap_or_default();
         if refused_as_declined(&body) {
-            return Err(DECLINED_ON_ANOTHER_DEVICE.to_string());
+            return Err(PutError::Refused(DECLINED_ON_ANOTHER_DEVICE.to_string()));
         }
         return Ok(RosterPutOutcome::Conflict);
     }
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
-        return Err(format!("relay error {}: {}", status.as_u16(), body.trim()));
+        let error = format!("relay error {}: {}", status.as_u16(), body.trim());
+        // Any 5xx may come from a proxy in front of the relay, which got no reply itself.
+        return Err(if status.is_server_error() {
+            PutError::NoReply(error)
+        } else {
+            PutError::Refused(error)
+        });
     }
     let parsed = resp
         .json::<RosterUploadResponse>()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| PutError::NoReply(e.to_string()))?;
     Ok(RosterPutOutcome::Ok(parsed))
 }
 
