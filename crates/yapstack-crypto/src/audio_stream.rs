@@ -59,6 +59,7 @@ use rand_core::{OsRng, RngCore};
 use zeroize::Zeroizing;
 
 use crate::aead::{lp, open_committing, seal_committing};
+use crate::rotation::Keyring;
 use crate::{CryptoError, DOMAIN_WRAP_AUDIO_STREAM, VERSION};
 
 /// Streaming-audio envelope version (§1.5). Distinct constant from the crate [`VERSION`]
@@ -110,6 +111,42 @@ impl AudioIdentity {
             &self.part_id,
             &self.epoch.to_be_bytes(),
         ])
+    }
+}
+
+/// The vault keys that may open a recording. `current` goes with [`AudioIdentity::epoch`]; each
+/// key in `older` has its own epoch (CRYPTO_SPEC §16.3).
+#[derive(Clone, Copy)]
+pub struct AudioKeys<'a> {
+    pub current: &'a [u8; 32],
+    pub older: Option<&'a Keyring>,
+}
+
+impl<'a> From<&'a [u8; 32]> for AudioKeys<'a> {
+    fn from(current: &'a [u8; 32]) -> Self {
+        Self {
+            current,
+            older: None,
+        }
+    }
+}
+
+impl AudioKeys<'_> {
+    /// Unwrap a data key with the current key, else with the older ones, newest first.
+    fn unwrap(
+        self,
+        wrapped: &[u8],
+        id: &AudioIdentity,
+    ) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+        unwrap_audio_key(self.current, wrapped, id).or_else(|e| {
+            self.older
+                .and_then(|older| {
+                    older.newest_first().find_map(|(epoch, key)| {
+                        unwrap_audio_key(key, wrapped, &AudioIdentity { epoch, ..*id }).ok()
+                    })
+                })
+                .ok_or(e)
+        })
     }
 }
 
@@ -345,14 +382,14 @@ pub fn seal_blob<R: Read, W: Write>(
 }
 
 /// Open a whole audio blob: read `LP(wrapped_data_key)`, unwrap the data key verifying the
-/// identity AAD (a foreign `part_id`/`epoch` fails here), then stream-decrypt the segments
-/// onto `dst`, O(chunk) memory.
+/// identity AAD (a foreign `part_id`/`epoch` fails here, before any content), then
+/// stream-decrypt the segments onto `dst`, O(chunk) memory.
 ///
 /// # Errors
 /// [`CryptoError::Version`] / [`CryptoError::Commitment`] / [`CryptoError::Open`] /
 /// [`CryptoError::Malformed`] / [`CryptoError::Io`].
-pub fn open_blob<R: Read, W: Write>(
-    vault_key: &[u8; 32],
+pub fn open_blob<'a, R: Read, W: Write>(
+    keys: impl Into<AudioKeys<'a>>,
     id: &AudioIdentity,
     mut src: R,
     dst: &mut W,
@@ -365,7 +402,7 @@ pub fn open_blob<R: Read, W: Write>(
     }
     let mut wrapped = vec![0u8; wlen];
     read_exact_or(&mut src, &mut wrapped)?;
-    let data_key = unwrap_audio_key(vault_key, &wrapped, id)?;
+    let data_key = keys.into().unwrap(&wrapped, id)?;
     open_segments(src, &data_key, dst)
 }
 
@@ -432,5 +469,52 @@ mod tests {
         let mut out = Vec::new();
         open_blob(&vault, &id(), &blob[..], &mut out).unwrap();
         assert_eq!(out, pt);
+    }
+
+    #[test]
+    fn a_blob_sealed_under_an_earlier_key_opens() {
+        let current = [0x55; 32];
+        let now = AudioIdentity { epoch: 5, ..id() };
+        // Two keys can have one epoch, also the current one.
+        let earlier = [
+            (1, [0x11; 32]),
+            (4, [0x22; 32]),
+            (4, [0x33; 32]),
+            (5, [0x44; 32]),
+        ];
+        let mut older = Keyring::new();
+        for (epoch, key) in &earlier {
+            older.add(*epoch, key);
+        }
+        let keys = AudioKeys {
+            current: &current,
+            older: Some(&older),
+        };
+        for (epoch, key) in earlier.iter().chain(&[(5, current)]) {
+            let sealed_as = AudioIdentity {
+                epoch: *epoch,
+                ..now
+            };
+            let mut blob = Vec::new();
+            seal_blob(key, &sealed_as, &b"hello"[..], &mut blob).unwrap();
+            let mut out = Vec::new();
+            open_blob(keys, &now, &blob[..], &mut out).unwrap();
+            assert_eq!(out, b"hello", "epoch {epoch}");
+
+            // Another recording's blob, or a changed one, opens under none of them.
+            let other = AudioIdentity {
+                part_id: [9; 16],
+                ..now
+            };
+            assert!(open_blob(keys, &other, &blob[..], &mut Vec::new()).is_err());
+            *blob.last_mut().unwrap() ^= 1;
+            assert!(open_blob(keys, &now, &blob[..], &mut Vec::new()).is_err());
+        }
+        let mut unknown = Vec::new();
+        seal_blob(&[0x66; 32], &now, &b"hello"[..], &mut unknown).unwrap();
+        let mut out = Vec::new();
+        let err = open_blob(keys, &now, &unknown[..], &mut out).unwrap_err();
+        assert!(matches!(err, CryptoError::Commitment), "got {err:?}");
+        assert!(out.is_empty());
     }
 }
