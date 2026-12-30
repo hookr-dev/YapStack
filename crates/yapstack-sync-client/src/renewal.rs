@@ -567,6 +567,19 @@ mod tests {
     }
 
     #[test]
+    fn a_device_entry_that_cannot_be_read_does_not_stop_a_renewal() {
+        let _turn = empty_cache();
+        let (app, sent) = signed_in(|_, _| tokens("new", "r2"));
+        let session = app.store.load_session_from_store().unwrap().unwrap();
+        app.store.secrets_fail.store(true, Ordering::Relaxed);
+        run(async {
+            assert!(devices_renewing(app, &session).await.is_ok());
+            assert!(devices_renewing(app, &session).await.is_ok());
+            assert_eq!(*sent.lock().unwrap(), ["r1"], "renewed once");
+        });
+    }
+
+    #[test]
     fn a_sign_in_that_changed_while_renewing_is_kept_and_its_token_not_mixed_up() {
         let _turn = empty_cache();
         let (app, _) = signed_in(|app, _| {

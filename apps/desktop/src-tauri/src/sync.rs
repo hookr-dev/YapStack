@@ -6036,6 +6036,7 @@ mod tests {
             assert_eq!(asked_in_three_seconds(&relay).await, NOTHING);
 
             // Its sign-in running out isn't a second problem.
+            assert!(!was_removed(&this.session).unwrap(), "not saved yet");
             relay.lock().unwrap().signed_out = true;
             cycle_until(&relay, "signed out", |_| {
                 load_session().unwrap().unwrap().refresh_token.is_none()
@@ -6044,6 +6045,8 @@ mod tests {
             assert_eq!(asked_in_three_seconds(&relay).await, NOTHING);
             let status = build_status_dto(&load_session().unwrap().unwrap()).await;
             assert!(status.removed);
+            // Saved, because after a restart nothing else says it.
+            assert!(was_removed(&this.session).unwrap());
             assert_eq!(
                 (status.phase.as_str(), status.last_error),
                 ("connected", None)
