@@ -608,7 +608,8 @@ pub fn accept_refused_list(bring_back_removed: bool) -> Result<(), String> {
 /// names no tenant (`first_list`), so then every anchor counts.
 ///
 /// `after` is what the app itself does once the sign-in is stored. It runs with
-/// `session_store_lock` held, so it must not take it.
+/// `session_store_lock` and the lock on the refused list held, so it must not take the first or
+/// call `accept_refused_list`, `refused_device_list` or `store_signed_in`.
 pub fn store_signed_in(
     store: &impl SessionStore,
     session: &Session,
@@ -944,6 +945,43 @@ mod tests {
         accept_refused_list(true).unwrap();
         store_signed_in(&store, &other_key, &other_list, false, || ()).unwrap();
         assert_eq!(saved(&store), (Some(7), Some(7)));
+    }
+
+    /// Skipping such an anchor would skip what it says about the account.
+    #[test]
+    fn a_saved_account_that_cannot_be_read_stops_the_sign_in() {
+        let _turn = empty_cache();
+        let store = Flaky::default();
+        let (s, list) = signed(5, &[1, 2]);
+        store_signed_in(&store, &s, &list, false, || ()).unwrap();
+        let names = anchor_names(&s.server_url, &s.email);
+        let current = anchor_account_name(&s.server_url, &s.email);
+        let other = names.iter().find(|name| **name != current).unwrap();
+
+        // The second time, the person has accepted the list.
+        for (counter, accept) in [(6, false), (4, true)] {
+            for damaged in [true, false] {
+                let (s, list) = signed(counter, &[1, 2]);
+                if accept {
+                    store_signed_in(&store, &s, &list, false, || ()).unwrap_err();
+                    accept_refused_list(false).unwrap();
+                }
+                if damaged {
+                    store.set(other, "{").unwrap();
+                } else {
+                    *store.fails_for.lock().unwrap() = Some(other.clone());
+                }
+                let told = store_signed_in(&store, &s, &list, false, || panic!("not stored"));
+                let told = told.unwrap_err();
+                assert!(damaged || told == STORAGE_UNREADABLE, "{told}");
+
+                store.delete(other, "test").unwrap();
+                *store.fails_for.lock().unwrap() = None;
+                assert_eq!(saved(&store), (Some(5), Some(5)));
+                let cached = load_session(&store).unwrap().unwrap();
+                assert_eq!(cached.roster_counter, 5);
+            }
+        }
     }
 
     #[test]
