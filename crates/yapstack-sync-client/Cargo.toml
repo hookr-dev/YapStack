@@ -33,6 +33,7 @@ specta = { version = "=2.0.0-rc.22", features = ["derive"] }
 tokio = { workspace = true, features = ["sync"] }
 tracing = { workspace = true }
 uuid = { workspace = true }
+zeroize = "1"
 
 [target."cfg(unix)".dependencies]
 # A clock that runs on while the device sleeps.

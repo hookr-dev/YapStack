@@ -384,6 +384,7 @@ fn paired_session() -> (Session, SignedRoster) {
         salt_enc_b64: Some(B64.encode(SALT)),
         roster_counter: 5,
         roster_fingerprint: Some(fingerprint),
+        keyring_b64: None,
     };
     (s, list)
 }

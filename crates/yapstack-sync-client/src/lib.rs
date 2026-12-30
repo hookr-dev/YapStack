@@ -11,6 +11,7 @@ mod cutover;
 pub mod device_list;
 pub mod durable;
 pub mod identity;
+pub mod key_follow;
 pub mod keys;
 pub mod library;
 pub mod probe;

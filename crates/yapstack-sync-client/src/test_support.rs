@@ -57,6 +57,7 @@ pub fn sample_session() -> Session {
         salt_enc_b64: Some(B64.encode([2u8; 16])),
         roster_counter: 5,
         roster_fingerprint: Some("EEEEFFFFGGGGHHHH".into()),
+        keyring_b64: None,
     }
 }
 

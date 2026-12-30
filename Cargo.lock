@@ -8963,6 +8963,7 @@ dependencies = [
  "yapstack-crypto",
  "yapstack-schema",
  "yapstack-sync",
+ "zeroize",
 ]
 
 [[package]]

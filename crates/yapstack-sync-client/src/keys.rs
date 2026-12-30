@@ -1,8 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Wrapping the vault key under a password or a recovery code (CRYPTO_SPEC §4.2, §6.2).
 
+use base64::Engine as _;
 use rand::rngs::OsRng;
 use rand::RngCore;
+use uuid::Uuid;
+use yapstack_crypto::roster::SignedRoster;
+use yapstack_crypto::rotation::{open_vault_key, VaultWrap};
+use zeroize::Zeroizing;
+
+use crate::device_list::{check_roster_names_account, verify_roster_signed};
+use crate::B64;
 
 /// AAD domain for the password-wrapped vault key (CRYPTO_SPEC §4.2).
 pub const WRAP_VAULT_PW_DOMAIN: &[u8] = b"yapstack.wrap.vault.pw.v1";
@@ -45,9 +53,74 @@ pub fn unwrap_vault_key(k_root: &[u8; 32], blob: &[u8], domain: &[u8]) -> Result
         .map_err(|_| "unwrapped vault key has wrong length".to_string())
 }
 
+/// A sign-in or recovery on an account of any epoch (§16.2): open the wrap for the epoch the
+/// served list names, and check that the list is this account's and signed with the key inside.
+/// Returns the key, the list and its fingerprint.
+///
+/// # Errors
+/// If the wrap doesn't open for that epoch, or the list fails a check.
+pub fn open_served_vault_key(
+    kind: VaultWrap,
+    wrapping_key: &[u8; 32],
+    wrap_b64: &str,
+    tenant_id: Uuid,
+    device_list: &serde_json::Value,
+    signature_b64: &str,
+) -> Result<(Zeroizing<[u8; 32]>, SignedRoster, String), String> {
+    // Not checked yet: only its epoch is used before its signature is.
+    let named: SignedRoster = serde_json::from_value(device_list.clone())
+        .map_err(|e| format!("malformed roster JSON: {e}"))?;
+    let wrap = B64.decode(wrap_b64).map_err(|e| e.to_string())?;
+    let epoch = named.vault_key_epoch;
+    let key = open_vault_key(kind, wrapping_key, &wrap, tenant_id.as_bytes(), epoch)
+        .map_err(|e| e.to_string())?;
+    let (list, fingerprint) = verify_roster_signed(Some(device_list), Some(signature_b64), &key)?;
+    check_roster_names_account(&list, tenant_id)?;
+    Ok((key, list, fingerprint))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_served_wrap_opens_only_for_the_epoch_its_list_names() {
+        use crate::device_list::sign_roster_for_upload;
+        use yapstack_crypto::rotation::seal_vault_key;
+
+        let (root, key, tenant) = ([1u8; 32], [2u8; 32], Uuid::from_u128(7));
+        let served = |epoch: u32, tenant_id: Uuid, signer: [u8; 32]| {
+            let list = SignedRoster {
+                version: 1,
+                tenant_id,
+                vault_key_epoch: epoch,
+                counter: 4,
+                devices: Vec::new(),
+            };
+            sign_roster_for_upload(&list, &signer).unwrap()
+        };
+        for (kind, v1) in [
+            (VaultWrap::Password, WRAP_VAULT_PW_DOMAIN),
+            (VaultWrap::Recovery, WRAP_VAULT_REC_DOMAIN),
+        ] {
+            let open = |wrap: &[u8], (list, signature, _): (serde_json::Value, String, String)| {
+                open_served_vault_key(kind, &root, &B64.encode(wrap), tenant, &list, &signature)
+                    .map(|(key, list, _)| (*key, list.vault_key_epoch))
+            };
+            let old = wrap_vault_key(&root, &key, v1).unwrap();
+            let new = seal_vault_key(kind, &root, &key, tenant.as_bytes(), 1).unwrap();
+            assert_eq!(open(&old, served(0, tenant, key)), Ok((key, 0)));
+            assert_eq!(open(&new, served(1, tenant, key)), Ok((key, 1)));
+            assert!(open(&old, served(1, tenant, key)).is_err());
+            assert!(open(&new, served(0, tenant, key)).is_err());
+            assert!(open(&new, served(2, tenant, key)).is_err());
+            assert!(open(&new, served(1, tenant, [3; 32])).is_err());
+            assert!(open(&new, served(1, Uuid::from_u128(8), key)).is_err());
+            // What alpha.15 opens at epoch 0 is what this version writes there.
+            let zero = seal_vault_key(kind, &root, &key, tenant.as_bytes(), 0).unwrap();
+            assert_eq!(unwrap_vault_key(&root, &zero, v1), Ok(key));
+        }
+    }
 
     #[test]
     fn recovery_wrap_block_matches_kdf_recovery_key() {
