@@ -15,14 +15,17 @@ pub mod keys;
 pub mod library;
 pub mod probe;
 pub mod relay;
+pub mod removed;
 pub mod renewal;
 pub mod secrets;
 pub mod session_file;
 pub mod sign_in;
+pub mod status;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod types;
 pub mod version;
+pub mod wake;
 
 pub use cutover::{discard_legacy_sync_copy, perform_cutover, recover_interrupted_cutover};
 

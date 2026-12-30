@@ -17,6 +17,10 @@ use crate::B64;
 
 pub use crate::cutover::*;
 
+/// What the lanes report is process-wide. A test that sets it holds this.
+#[cfg(test)]
+pub static SESSION_SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[derive(Default)]
 pub struct MemoryStore(Mutex<BTreeMap<String, String>>);
 

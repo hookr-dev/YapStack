@@ -57,7 +57,7 @@ use rusqlite::{Connection, ToSql};
 use serde_json::Value as JsonValue;
 use tauri::State;
 use yapstack_common::write_turnstile::WriteTurnstile;
-use yapstack_schema::sql_preview;
+use yapstack_schema::{created_sync_table, sql_preview, SyncTableSetupFailures};
 
 /// Number of reader connections. A small ring is plenty for a single-window
 /// desktop app; the writer is separate so reads never block behind a write lock.
@@ -603,73 +603,6 @@ fn value_ref_to_json(v: ValueRef<'_>) -> JsonValue {
 /// Returns the list of versions applied by this call (empty when already up-to-date).
 pub fn run_migrations(conn: &Connection) -> rusqlite::Result<Vec<i64>> {
     run_migrations_list(conn, &yapstack_schema::migrations())
-}
-
-/// The tables whose [`yapstack_schema::MigrationKind::CreateSyncTable`] migration the last
-/// migration run couldn't finish, for sync lane status (ADR 0006 §1). The writer's run
-/// fills [`SyncTableSetupFailures::process`] at open, the drain's boot heal resolves a
-/// table it converts, and `sync_status` reads it.
-#[derive(Debug, Default)]
-pub struct SyncTableSetupFailures {
-    migrations: Mutex<Vec<yapstack_schema::Migration>>,
-}
-
-impl SyncTableSetupFailures {
-    pub const fn new() -> Self {
-        Self {
-            migrations: Mutex::new(Vec::new()),
-        }
-    }
-
-    /// The one the app's migration runs report to.
-    pub fn process() -> &'static SyncTableSetupFailures {
-        static PROCESS: SyncTableSetupFailures = SyncTableSetupFailures::new();
-        &PROCESS
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<yapstack_schema::Migration>> {
-        self.migrations.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    fn clear(&self) {
-        self.lock().clear();
-    }
-
-    /// `m` (a `CreateSyncTable`) didn't finish.
-    pub(crate) fn add(&self, m: yapstack_schema::Migration) {
-        let mut migrations = self.lock();
-        if !migrations.iter().any(|f| f.version == m.version) {
-            migrations.push(m);
-        }
-    }
-
-    /// Drop each migration whose table and indexes are in place in `conn` now, the table a
-    /// CRR with current triggers (the check a failed run is recorded by,
-    /// [`yapstack_schema::schema_is_in_place`]). An entry whose check errors is kept.
-    #[cfg(feature = "sync")]
-    pub fn resolve_landed(&self, conn: &Connection) {
-        self.lock()
-            .retain(|m| !yapstack_schema::schema_is_in_place(conn, m).unwrap_or(false));
-    }
-
-    /// The tables of the migrations that didn't finish. Read only by sync lane status,
-    /// which a build without sync doesn't have.
-    #[cfg(feature = "sync")]
-    pub fn tables(&self) -> Vec<String> {
-        self.lock()
-            .iter()
-            .filter_map(created_sync_table)
-            .map(str::to_string)
-            .collect()
-    }
-}
-
-/// The table a `CreateSyncTable` migration creates.
-fn created_sync_table(m: &yapstack_schema::Migration) -> Option<&'static str> {
-    match m.kind {
-        yapstack_schema::MigrationKind::CreateSyncTable { table } => Some(table),
-        _ => None,
-    }
 }
 
 /// Migration runner over an explicit list (so tests can drive the CRR-wrap path
