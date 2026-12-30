@@ -598,7 +598,15 @@ async fn without_an_answer_it_says_it_does_not_know() {
             can_retry: false
         }
     );
-    codes(&relay, |c| assert_eq!(c.recovers(&code), None));
+    // The one from before still counts, this one is gone, and another can be made.
+    assert!(!status().await.unwrap().waiting);
+    codes(&relay, |c| {
+        assert_eq!(c.recovers(&code), None);
+        assert_eq!(c.recovers(&old_code()), Some(KEY));
+    });
+    let another = new_code().await;
+    assert_eq!(activate().await, RecoveryCodeOutcome::Active);
+    codes(&relay, |c| assert_eq!(c.recovers(&another), Some(KEY)));
 }
 
 /// The app closed before the answer: afterwards it says what is proven about the shown code.
