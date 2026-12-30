@@ -4969,6 +4969,63 @@ mod tests {
         assert_eq!(held::held_rows(conn).unwrap().len(), 1);
     }
 
+    /// An unsent entry with such a row that no key opens is dropped before anyone can see what is
+    /// in it, so the recovery that follows is the first to find the row.
+    #[test]
+    fn a_recovery_holds_a_row_too_big_to_push_whole_too() {
+        let dev = CrsqlDb::open_in_memory().unwrap();
+        let conn = dev.conn();
+        conn.execute_batch(
+            "CREATE TABLE kv(id TEXT PRIMARY KEY NOT NULL, first TEXT, second TEXT); \
+             SELECT crsql_as_crr('kv');",
+        )
+        .unwrap();
+        let insert = "INSERT INTO kv(id, first, second) VALUES (?1, ?2, ?3)";
+        conn.execute(insert, ["fits", "a", "b"]).unwrap();
+        // Read in different pieces.
+        let piece = "x".repeat(CAPTURE_READ_BYTES);
+        let too_big = "x".repeat(held::MAX_ROW_BYTES);
+        conn.execute(insert, ["big", &piece, &too_big]).unwrap();
+        let captured = crate::change::max_local_db_version(conn).unwrap();
+        state::ensure_meta_table(conn).unwrap();
+        state::set_push_watermark(conn, captured).unwrap();
+        relay_history::send_whole_library(conn).unwrap();
+
+        let cid = state::client_id(conn).unwrap();
+        let cipher = f1_cipher();
+        let (sv, ev) = (SYNC_SCHEMA_VERSION as i32, CRSQLITE_ENGINE_VERSION as i32);
+        resend_missing(conn, &cipher, cid, sv, ev).unwrap();
+        let fits: Vec<u8> = conn
+            .query_row("SELECT crsql_pack_columns('fits')", [], |r| r.get(0))
+            .unwrap();
+        let staged = captured_rows(conn, &cipher, cid);
+        assert_eq!(staged.len(), 2);
+        assert!(staged.iter().all(|r| r.pk == fits));
+        assert_eq!(held::held_rows(conn).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_recovery_leaves_a_write_since_the_capture_to_the_next_capture() {
+        let dev = CrsqlDb::open_in_memory().unwrap();
+        make_kv(&dev);
+        let conn = dev.conn();
+        let cid = state::client_id(conn).unwrap();
+        let cipher = f1_cipher();
+        let (sv, ev) = (SYNC_SCHEMA_VERSION as i32, CRSQLITE_ENGINE_VERSION as i32);
+        let insert = "INSERT INTO kv(id, v) VALUES (?1, 'v')";
+        conn.execute(insert, ["captured"]).unwrap();
+        enqueue_local(conn, &cipher, cid, sv, ev).unwrap();
+        let before = captured_rows(conn, &cipher, cid).len();
+        conn.execute(insert, ["since"]).unwrap();
+        relay_history::send_whole_library(conn).unwrap();
+        resend_missing(conn, &cipher, cid, sv, ev).unwrap();
+        // The captured note again, and no more.
+        assert_eq!(captured_rows(conn, &cipher, cid).len(), 2 * before);
+        enqueue_local(conn, &cipher, cid, sv, ev).unwrap();
+        // The new one, once.
+        assert_eq!(captured_rows(conn, &cipher, cid).len(), 3 * before);
+    }
+
     #[test]
     fn capture_releases_the_write_lock_between_chunks() {
         // The owner-visible bug: while capture held ONE transaction across the whole backlog,
