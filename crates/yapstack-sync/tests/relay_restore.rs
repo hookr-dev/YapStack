@@ -25,6 +25,8 @@ struct Relay {
     pulls_left: AtomicUsize,
     lowest_since: AtomicI64,
     down: AtomicBool,
+    /// Pushes arrive, but the answer doesn't.
+    lose_answers: AtomicBool,
     /// Changes pulled.
     downloaded: AtomicUsize,
     /// Runs once, when the next pull arrives.
@@ -38,6 +40,7 @@ impl Relay {
             pulls_left: AtomicUsize::new(usize::MAX),
             lowest_since: AtomicI64::new(i64::MAX),
             down: AtomicBool::new(false),
+            lose_answers: AtomicBool::new(false),
             downloaded: AtomicUsize::new(0),
             before_pull: Mutex::new(None),
         }
@@ -69,7 +72,11 @@ impl Relay {
 #[async_trait]
 impl SyncTransport for Relay {
     async fn push(&self, req: PushRequest) -> Result<PushResponse, SyncError> {
-        self.inner.push(req).await
+        let answer = self.inner.push(req).await;
+        if self.lose_answers.load(Ordering::SeqCst) {
+            return Err(SyncError::Network("test: answer lost".into()));
+        }
+        answer
     }
     async fn push_batch(&self, req: PushRequest, level: i32) -> Result<PushResponse, SyncError> {
         self.inner.push_batch(req, level).await
@@ -996,4 +1003,126 @@ async fn a_counter_that_went_back_downloads_nothing_again() {
     assert!(relay.lowest_since.load(Ordering::SeqCst) >= 1);
     let notes = settle(&relay, &[&a, &b]).await;
     assert_eq!(ids(&notes), ["a0", "b0", "b1", "x1", "x2"]);
+}
+
+/// The computer that hosts the relay is restored from a backup, so its library goes back too and
+/// gives the numbers of the lost changes to new ones. The laptop was closed meanwhile.
+#[tokio::test]
+async fn a_library_restored_with_the_relay_hides_nothing_from_a_closed_laptop() {
+    for (lost, new, laptop_wrote) in [(3, 3, false), (3, 5, false), (20, 30, false), (3, 5, true)] {
+        let relay = Relay::new();
+        let (main, mut laptop) = (Device::new(1), Device::new(2));
+        main.publish(&relay, "kept").await;
+        main.publish(&relay, "deleted later").await;
+        laptop.sync(&relay).await;
+        let (backup, tip) = (main.copy(1), relay.tip() as i64);
+
+        for n in 0..lost - 1 {
+            main.publish(&relay, &format!("lost {n}")).await;
+        }
+        if laptop_wrote {
+            laptop.publish(&relay, "laptop").await;
+        }
+        main.delete("deleted later");
+        main.sync(&relay).await;
+        laptop.sync(&relay).await;
+        drop(main);
+
+        relay.inner.restore_to(tip);
+        let main = backup;
+        for n in 0..new {
+            main.publish(&relay, &format!("new {n}")).await;
+        }
+        laptop.restart();
+        let notes = settle(&relay, &[&main, &laptop]).await;
+        let mut expected: Vec<String> = (0..lost - 1).map(|n| format!("lost {n}")).collect();
+        expected.extend((0..new).map(|n| format!("new {n}")));
+        expected.push("kept".into());
+        if laptop_wrote {
+            expected.push("laptop".into());
+        }
+        expected.sort();
+        assert_eq!(ids(&notes), expected, "{lost} lost, {new} new");
+    }
+}
+
+/// A push whose answer was lost is sent again under its number. After a restore it can land at
+/// the place it had, with another device's change before it that this one never got.
+#[tokio::test]
+async fn a_change_sent_again_at_its_old_place_does_not_hide_the_one_before_it() {
+    let relay = Relay::new();
+    let (a, mut b) = (Device::new(1), Device::new(2));
+    b.publish(&relay, "b0").await;
+    b.write("b1", "b1");
+    relay.lose_answers.store(true, Ordering::SeqCst);
+    let report = b.sync(&relay).await;
+    assert!(report.push_error.is_some() && report.pull_error.is_none());
+    relay.lose_answers.store(false, Ordering::SeqCst);
+
+    relay.inner.restore_to(0);
+    a.publish(&relay, "a0").await;
+    b.restart();
+    assert_eq!(ids(&settle(&relay, &[&b, &a]).await), ["a0", "b0", "b1"]);
+}
+
+/// Without a restore, a lost answer is no reason to pull anything again.
+#[tokio::test]
+async fn a_lost_answer_alone_starts_no_recovery() {
+    let relay = Relay::new();
+    let (a, b) = (Device::new(1), Device::new(2));
+    a.publish(&relay, "a0").await;
+    b.sync(&relay).await;
+    for n in 0..5 {
+        relay.lowest_since.store(i64::MAX, Ordering::SeqCst);
+        relay.lose_answers.store(n % 2 == 0, Ordering::SeqCst);
+        b.write(&format!("b{n}"), "");
+        b.sync(&relay).await;
+        assert!(relay.lowest_since.load(Ordering::SeqCst) >= n);
+    }
+}
+
+/// alpha.15 keeps the anchor and checkpoints without a hash, and can open the library again later.
+#[tokio::test]
+async fn a_place_saved_without_its_hash_gets_one_at_the_next_sync() {
+    let relay = Relay::new();
+    let (main, mut laptop) = (Device::new(1), Device::new(2));
+    main.publish(&relay, "0").await;
+    main.publish(&relay, "1").await;
+    laptop.sync(&relay).await;
+    let backup = main.copy(1);
+    let hash_of_1 = state::get_meta(laptop.db.conn(), "pull_anchor_hash").unwrap();
+    assert!(hash_of_1.is_some());
+    main.publish(&relay, "lost").await;
+    laptop.sync(&relay).await;
+    let hash = state::get_meta(laptop.db.conn(), "pull_anchor_hash").unwrap();
+
+    for left_behind in [None, hash_of_1] {
+        let conn = laptop.db.conn();
+        conn.execute_batch("ALTER TABLE _yapstack_relay_checkpoints DROP COLUMN hash")
+            .unwrap();
+        match left_behind {
+            Some(hash) => state::set_meta(conn, "pull_anchor_hash", &hash).unwrap(),
+            None => {
+                conn.execute(
+                    "DELETE FROM _yapstack_sync_meta WHERE key='pull_anchor_hash'",
+                    [],
+                )
+                .unwrap();
+            }
+        }
+        laptop.restart();
+        relay.lowest_since.store(i64::MAX, Ordering::SeqCst);
+        laptop.sync(&relay).await;
+        assert_eq!(relay.lowest_since.load(Ordering::SeqCst), 2, "no recovery");
+        assert_eq!(
+            state::get_meta(laptop.db.conn(), "pull_anchor_hash").unwrap(),
+            hash
+        );
+    }
+
+    relay.inner.restore_to(2);
+    backup.publish(&relay, "new").await;
+    laptop.restart();
+    let notes = settle(&relay, &[&backup, &laptop]).await;
+    assert_eq!(ids(&notes), ["0", "1", "lost", "new"]);
 }

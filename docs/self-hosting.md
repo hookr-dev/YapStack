@@ -322,6 +322,9 @@ With any version:
 
 - Password changes, and devices added or removed since the backup, have to be done again.
 - Some devices may be asked to sign in again.
+- If you restore the relay **together with a computer that uses YapStack**, first open YapStack on
+  your other devices and let them sync, before you write anything new on that computer. Apps up to
+  1.0.0-alpha.15 can otherwise miss notes without an error.
 - Use the newest backup you have. With PITR, recover to the last moment before the failure.
 - Run drills on a separate stack, as above, not over a relay in use.
 
