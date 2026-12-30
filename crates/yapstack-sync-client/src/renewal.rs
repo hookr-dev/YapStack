@@ -320,6 +320,7 @@ mod tests {
             salt_enc_b64: None,
             roster_counter: 2,
             roster_fingerprint: None,
+            keyring_b64: None,
         };
         let stripped = invalidate_session_credentials(s);
         assert!(stripped.bearer.is_empty(), "spent access token dropped");

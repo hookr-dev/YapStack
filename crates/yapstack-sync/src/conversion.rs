@@ -220,13 +220,17 @@ pub fn row_hashes(conn: &Connection, db: &str) -> rusqlite::Result<RowHashes> {
     Ok(tables)
 }
 
-/// Remove a DB file plus its `-wal`/`-shm` sidecars (best-effort).
+/// Remove a DB file plus its `-wal`, `-shm` and `-journal` (best-effort).
 pub fn remove_db_files(db: &Path) {
     let _ = std::fs::remove_file(db);
     remove_sidecars(db);
+    let mut journal = db.as_os_str().to_owned();
+    journal.push("-journal");
+    let _ = std::fs::remove_file(PathBuf::from(journal));
 }
 
-/// Remove only the `-wal`/`-shm` sidecars for `db` (best-effort).
+/// Remove only the `-wal`/`-shm` sidecars for `db` (best-effort). Not the `-journal`: `db`
+/// stays, and may need one to be readable.
 pub fn remove_sidecars(db: &Path) {
     for ext in ["-wal", "-shm"] {
         let mut s = db.as_os_str().to_owned();

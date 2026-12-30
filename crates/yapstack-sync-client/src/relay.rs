@@ -31,7 +31,7 @@ pub enum RefreshFailure {
 
 /// The client for requests the sync loop, Turn off sync and the status poll wait on: the
 /// transport's connect and read limits, so a relay that stops answering can't hold them.
-fn relay_client() -> reqwest::Client {
+pub(crate) fn relay_client() -> reqwest::Client {
     yapstack_sync::transport::client_with_limits(relay_limits())
 }
 
@@ -284,6 +284,7 @@ mod tests {
                 salt_enc_b64: None,
                 roster_counter: 0,
                 roster_fingerprint: None,
+                keyring_b64: None,
             };
             let devices = tokio::time::timeout(limit, http_get_devices(&session))
                 .await

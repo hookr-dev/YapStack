@@ -14,11 +14,11 @@
 //! didn't deliver, whoever wrote them: the device that did may be gone. Progress is on disk,
 //! so an interrupted recovery carries on.
 
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::change::{ChangeRow, Changeset};
+use crate::change::{ChangeRow, Changeset, LocalChanges};
 use crate::state;
 use crate::transport::SyncTransport;
 use crate::SyncError;
@@ -285,7 +285,7 @@ pub(crate) fn recovering(conn: &Connection) -> Result<bool, SyncError> {
 }
 
 /// Go back to the newest checkpoint the relay still has, or to the start when there is none.
-/// The pull then runs from there with [`note_delivered`] on, and [`rows_to_resend`] finishes.
+/// The pull then runs from there with [`note_delivered`] on, and [`MissingRows`] finishes.
 pub(crate) async fn begin_recovery<T: SyncTransport + ?Sized>(
     conn: &Connection,
     transport: &T,
@@ -377,28 +377,54 @@ pub(crate) fn note_delivered(conn: &Connection, cs: &Changeset) -> Result<(), Sy
     Ok(())
 }
 
-/// The rows this library has that the relay didn't deliver, from any author. Local writes not
-/// captured yet are left to the ordinary capture.
-pub(crate) fn rows_to_resend(conn: &Connection) -> Result<Vec<ChangeRow>, SyncError> {
-    let floor = state::get_meta(conn, K_RECOVERY_FLOOR)?
-        .and_then(|v| v.parse::<i64>().ok())
-        .unwrap_or(0);
-    let mut rows =
-        crate::change::read_settled_changes_since(conn, floor, state::push_watermark(conn)?)?;
-    // Rows waiting for an app update aren't in the tables yet.
-    rows.extend(crate::quarantine::stashed_rows(conn)?);
-    let mut delivered = conn.prepare("SELECT 1 FROM _yapstack_relay_seen WHERE row_hash=?1")?;
-    let mut missing = Vec::new();
-    for r in rows {
-        if delivered
-            .query_row([row_hash(&r)], |_| Ok(()))
-            .optional()?
-            .is_none()
-        {
-            missing.push(r);
-        }
+/// Reads the rows this library has that the relay didn't deliver, from any author, in pieces.
+/// Local writes not captured yet are left to the ordinary capture.
+pub(crate) struct MissingRows {
+    changes: LocalChanges,
+    /// The last row read of those waiting for an app update, which aren't in the tables yet.
+    stashed: Option<i64>,
+}
+
+impl MissingRows {
+    pub(crate) fn new(conn: &Connection) -> Result<Self, SyncError> {
+        let floor = state::get_meta(conn, K_RECOVERY_FLOOR)?
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(0);
+        Ok(Self {
+            changes: LocalChanges::settled(conn, floor, state::push_watermark(conn)?)?,
+            stashed: Some(0),
+        })
     }
-    Ok(missing)
+
+    /// Whether every piece from the tables was read.
+    pub(crate) fn finished(&self) -> bool {
+        self.changes.finished()
+    }
+
+    /// The next piece, read from about `max_bytes` of changes. It can be empty; `None` is the end.
+    pub(crate) fn next(
+        &mut self,
+        conn: &Connection,
+        max_bytes: usize,
+    ) -> Result<Option<Vec<ChangeRow>>, SyncError> {
+        let rows = if !self.changes.finished() {
+            self.changes.next(conn, max_bytes)?
+        } else if let Some(after) = self.stashed {
+            let (rows, last) = crate::quarantine::stashed_rows(conn, after, max_bytes)?;
+            self.stashed = last;
+            rows
+        } else {
+            return Ok(None);
+        };
+        let mut delivered = conn.prepare("SELECT 1 FROM _yapstack_relay_seen WHERE row_hash=?1")?;
+        let mut missing = Vec::new();
+        for r in rows {
+            if !delivered.exists([row_hash(&r)])? {
+                missing.push(r);
+            }
+        }
+        Ok(Some(missing))
+    }
 }
 
 /// Remember that a recovery staged the entry `client_seq`.
@@ -417,6 +443,15 @@ pub(crate) fn before_dropping_unsent(conn: &Connection) -> Result<(), SyncError>
     )?;
     if staged {
         send_whole_library(conn)?;
+    }
+    Ok(())
+}
+
+/// Keep track of a staged entry that got another number.
+pub(crate) fn note_renumbered(conn: &Connection, from: i64, to: i64) -> Result<(), SyncError> {
+    let through = state::get_meta(conn, K_RESENT_THROUGH)?.and_then(|v| v.parse::<i64>().ok());
+    if through.is_some_and(|through| from <= through) {
+        note_resent(conn, to)?;
     }
     Ok(())
 }

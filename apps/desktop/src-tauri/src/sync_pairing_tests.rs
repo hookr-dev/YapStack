@@ -440,6 +440,7 @@ fn trusted_at(url: &str) {
         salt_enc_b64: Some(B64.encode(SALT)),
         roster_counter: list.counter as i64,
         roster_fingerprint: Some(sign_roster_for_upload(&list, &KEY).unwrap().2),
+        keyring_b64: None,
     };
     store_session(&s).unwrap();
     let _ = pairing_staged::delete_staged();

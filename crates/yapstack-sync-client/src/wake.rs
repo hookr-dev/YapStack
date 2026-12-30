@@ -398,6 +398,7 @@ pub fn next_sse_backoff(prev: Duration) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::removed::{note_if_removed, REMOVED};
     use crate::test_support::SESSION_SLOT;
 
     #[test]
@@ -413,6 +414,74 @@ mod tests {
             on_sse_wake(seq);
         }
         assert!(!CAPABILITY_RESETS.pending());
+    }
+
+    /// Whether something woke the drain, without a drain to use the wake up.
+    async fn woken(within: Duration) -> bool {
+        tokio::time::timeout(within, drain_wake().notified())
+            .await
+            .is_ok()
+    }
+
+    const AT_ONCE: Duration = Duration::from_millis(20);
+
+    #[tokio::test]
+    async fn a_change_on_the_relay_wakes_the_drain() {
+        let _slot = SESSION_SLOT.lock().await;
+        let watermark = pull_watermark_pub().swap(10, Ordering::SeqCst);
+        woken(AT_ONCE).await;
+        on_sse_wake(10);
+        let already_here = woken(AT_ONCE).await;
+        on_sse_wake(11);
+        let new = woken(AT_ONCE).await;
+        pull_watermark_pub().store(watermark, Ordering::SeqCst);
+        assert!(!already_here);
+        assert!(new);
+    }
+
+    #[tokio::test]
+    async fn a_local_write_wakes_the_drain() {
+        let _slot = SESSION_SLOT.lock().await;
+        let (stop, debouncer) = spawn_debouncer_and_await_claim();
+        woken(AT_ONCE).await;
+        note_local_write();
+        let written = woken(Duration::from_secs(30)).await;
+        let once = !woken(KICK_DEBOUNCE * 2).await;
+        stop.store(true, Ordering::SeqCst);
+        kick_channel().cv.notify_all();
+        debouncer.join().unwrap();
+        assert!(written);
+        assert!(once);
+    }
+
+    /// Both ways: a removed device holds still at once, and one that is back goes on at once.
+    #[tokio::test]
+    async fn a_changed_removal_wakes_the_drain() {
+        let _slot = SESSION_SLOT.lock().await;
+        let me = uuid::Uuid::from_u128(7);
+        let list = |status: &str| {
+            [yapstack_common::auth::DeviceInfo {
+                client_id: me,
+                ed25519_pub: String::new(),
+                label: "This Mac".into(),
+                platform: String::new(),
+                status: status.into(),
+                added_at: String::new(),
+                sync_capability: 0,
+                capability_seen_at: None,
+                declined: false,
+                request_id: None,
+            }]
+        };
+        REMOVED.set(false);
+        woken(AT_ONCE).await;
+        let mut woke = Vec::new();
+        for status in ["active", "revoked", "revoked", "active"] {
+            note_if_removed(&list(status), me);
+            woke.push(woken(AT_ONCE).await);
+        }
+        REMOVED.reset();
+        assert_eq!(woke, [false, true, false, true]);
     }
 
     #[test]
