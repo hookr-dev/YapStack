@@ -552,6 +552,7 @@ async fn a_number_used_again_does_not_count_as_tried() {
 async fn two_changes_in_one_place_both_come_back() {
     let relay = MockRelay::new();
     let db = library();
+    state::ensure_meta_table(db.conn()).unwrap();
     for name in ["before the restore", "after it"] {
         relay.restore_to(0);
         state::set_pull_watermark(db.conn(), 0).unwrap();
