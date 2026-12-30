@@ -21,8 +21,9 @@ pub trait SecretStore {
 /// for a caller that holds it already, to read, change and save with no other save in between: it
 /// must not take the lock, or that caller waits for itself for ever.
 pub trait SessionStore: SecretStore {
-    /// `Ok(None)` means nobody is signed in. A store that couldn't be read is an `Err`, so that
-    /// the cache reads it again later.
+    /// `Ok(None)` means nobody is signed in. A store that couldn't be read is an `Err`: the cache
+    /// passes it on, so that nobody acts on it as if signed out, and reads again at the next
+    /// call.
     fn load_session_from_store(&self) -> Result<Option<Session>, String>;
     fn store_session_to_store(&self, s: &Session) -> Result<(), String>;
     fn store_session_to_store_locked(&self, s: &Session) -> Result<(), String>;

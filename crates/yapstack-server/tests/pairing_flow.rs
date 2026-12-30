@@ -702,6 +702,7 @@ async fn sync_info_offers_pairing_as_the_app_reads_it() {
             "decline": 1,
             "pairing": 1,
             "recovery_code": 1,
+            "key_rotation": 1,
         })
     );
     let offered = info

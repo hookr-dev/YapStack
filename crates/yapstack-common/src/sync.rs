@@ -93,6 +93,10 @@ pub struct PullResponse {
     /// update ("Another device needs you to update YapStack").
     #[serde(default)]
     pub requested_sync_capability: i32,
+    /// The account's current vault key epoch (CRYPTO_SPEC §16.9), read with the changes. `0`
+    /// from a relay that has no rotation.
+    #[serde(default)]
+    pub vault_key_epoch: u32,
 }
 
 // ------------------------------------------------------- sync capability (ADR 0006 §5)
@@ -107,6 +111,12 @@ pub const BATCH_CAPABILITY_HEADER: &str = "x-yapstack-batch-capability";
 /// tables the snapshot holds rows for. An absent header is level 0. The relay refuses to
 /// record a snapshot above its floor, so only readers at or above the floor can fetch it.
 pub const SNAPSHOT_CAPABILITY_HEADER: &str = "x-yapstack-snapshot-capability";
+/// Request header on `POST /sync/push`, `/audio/presign` and `/snapshot/presign`: the epoch of
+/// the vault key the content is sealed under (CRYPTO_SPEC §16.6). An absent header is epoch 0.
+pub const KEY_EPOCH_HEADER: &str = "x-yapstack-key-epoch";
+/// The sync capability level of an app that can follow a change of the vault key (CRYPTO_SPEC
+/// §16.11). A rotation, or admitting a phone, raises the floor to it.
+pub const KEY_ROTATION_CAPABILITY: i32 = 2;
 /// A device whose last pull is older than this doesn't block a floor raise.
 pub const CAPABILITY_WINDOW_DAYS: i32 = 30;
 
@@ -135,7 +145,8 @@ pub struct CapabilityBlocker {
     pub capability_seen_at: String,
 }
 
-/// Body of the 409 `sync_capability_blocked` refusal of `PUT /sync/capability`.
+/// Body of the 409 `sync_capability_blocked` refusal of `PUT /sync/capability`, a rotation, and
+/// a device list that would admit a phone.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncCapabilityBlocked {
     pub code: String,
@@ -145,7 +156,7 @@ pub struct SyncCapabilityBlocked {
     pub blockers: Vec<CapabilityBlocker>,
 }
 
-/// Body of a capability refusal: 426 `update_required` (pull/snapshot below the floor)
+/// Body of a capability refusal: 426 `update_required` (a route below the floor)
 /// or 409 `sync_capability_floor` (a push batch above the floor).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncCapabilityRefusal {

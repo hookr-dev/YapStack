@@ -53,6 +53,9 @@ pub struct SyncInfoResponse {
     /// This relay replaces recovery codes: `/auth/recovery-code` and `POST
     /// /auth/password/check` (CRYPTO_SPEC §16.7). Absent on older relays.
     pub recovery_code: u32,
+    /// This relay can change the account's vault key: `POST /account/rotate` and
+    /// `GET /account/keys` (CRYPTO_SPEC §16.6). Absent on older relays.
+    pub key_rotation: u32,
     /// Present only if deployment config set it (hosted advertises the control plane;
     /// self-host omits it and the client shows no upgrade UI).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -70,6 +73,7 @@ pub async fn sync_info(State(st): State<AppState>) -> Json<SyncInfoResponse> {
         sign_out: 1,
         pairing: 1,
         recovery_code: 1,
+        key_rotation: 1,
         billing_url: s.billing_url.clone(),
     })
 }

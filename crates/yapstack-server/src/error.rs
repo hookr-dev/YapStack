@@ -48,9 +48,14 @@ pub enum AppError {
     #[error("recovery code changed")]
     RecoveryCodeChanged,
     /// The request was made for another vault key than the account's current one: HTTP 409
-    /// `key_epoch_stale`. Not `conflict`, which makes a client drop its unsent changes.
+    /// `key_epoch_stale`, carrying the current epoch. Not `conflict`, which makes a client drop
+    /// its unsent changes.
     #[error("vault key epoch stale")]
-    KeyEpochStale,
+    KeyEpochStale(u32),
+    /// Another device changed the vault key or the device list first: HTTP 409
+    /// `rotation_conflict`.
+    #[error("rotation conflict")]
+    RotationConflict,
     /// An approval names a device whose request was declined: HTTP 409 `device_declined`.
     #[error("device declined")]
     DeviceDeclined,
@@ -137,6 +142,17 @@ impl IntoResponse for AppError {
             AppError::CapabilityBlocked(b) => {
                 return (StatusCode::CONFLICT, Json(b.as_ref())).into_response();
             }
+            AppError::KeyEpochStale(epoch) => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "code": "key_epoch_stale",
+                        "message": "the account has another vault key",
+                        "vault_key_epoch": epoch,
+                    })),
+                )
+                    .into_response();
+            }
             _ => {}
         }
         let (status, code, message) = match &self {
@@ -185,10 +201,10 @@ impl IntoResponse for AppError {
                 "recovery_code_changed",
                 "the recovery code was changed meanwhile".into(),
             ),
-            AppError::KeyEpochStale => (
+            AppError::RotationConflict => (
                 StatusCode::CONFLICT,
-                "key_epoch_stale",
-                "the account has another vault key".into(),
+                "rotation_conflict",
+                "another device changed the account first".into(),
             ),
             AppError::DeviceDeclined => (
                 StatusCode::CONFLICT,
@@ -230,7 +246,8 @@ impl IntoResponse for AppError {
             AppError::Quota(_)
             | AppError::UpdateRequired(_)
             | AppError::CapabilityFloor(_)
-            | AppError::CapabilityBlocked(_) => unreachable!("handled above"),
+            | AppError::CapabilityBlocked(_)
+            | AppError::KeyEpochStale(_) => unreachable!("handled above"),
             AppError::Db(e) => {
                 tracing::error!(error = %e, "database error");
                 (

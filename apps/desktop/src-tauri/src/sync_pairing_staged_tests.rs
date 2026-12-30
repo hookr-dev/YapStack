@@ -761,6 +761,132 @@ async fn at_start_an_unreadable_record_is_deleted() {
     finish();
 }
 
+// ----- Storage that can't be read -----
+
+/// Makes an entry of the credential store fail to read. Returns what it was, for [`mend`].
+fn break_entry(name: &str) -> Option<String> {
+    let was = store_get(name).unwrap();
+    store_set(name, "{bad").unwrap();
+    was
+}
+
+fn mend(name: &str, was: Option<String>) {
+    match was {
+        Some(json) => store_set(name, &json).unwrap(),
+        None => store_delete(name, DELETE_REASON_SIGN_OUT).unwrap(),
+    }
+    reset_cache_for_test();
+}
+
+/// Neither the start nor Yes takes a sign-in that can't be read for no sign-in, or for another
+/// one: the question stays, and Yes works once it can be read.
+#[tokio::test]
+async fn a_question_outlasts_storage_that_cannot_be_read() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    let (number, _) = staged_at(&url).await;
+    let session = break_entry(KEYCHAIN_ACCOUNT);
+    apply_start_rules();
+    assert_eq!(answer_yes().await, Err(YesStopped::StorageUnreadable));
+    assert_eq!(
+        YesStopped::StorageUnreadable.sentence(),
+        "Couldn't read this device's password storage. Try again."
+    );
+    settle().await;
+    assert_eq!(staged_question().unwrap().number, number);
+    assert!(relay.lock().unwrap().renewals.is_empty());
+    mend(KEYCHAIN_ACCOUNT, session);
+    answer_yes().await.unwrap();
+    assert!(load_session().unwrap().is_some());
+    assert!(relay.lock().unwrap().signed_out.is_empty());
+    finish();
+}
+
+/// The same with the whole store unreadable, so the record is too. It isn't a damaged record,
+/// which the start deletes.
+#[tokio::test]
+async fn a_record_outlasts_a_store_that_cannot_be_read() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    let (number, _) = staged_at(&url).await;
+    let good = std::fs::read_to_string(dev_store_path()).unwrap();
+    std::fs::write(dev_store_path(), "{bad").unwrap();
+    apply_start_rules();
+    assert_eq!(answer_yes().await, Err(YesStopped::StorageUnreadable));
+    settle().await;
+    std::fs::write(dev_store_path(), good).unwrap();
+    reset_cache_for_test();
+    assert_eq!(staged_question().unwrap().number, number);
+    assert!(relay.lock().unwrap().signed_out.is_empty());
+    finish();
+}
+
+/// The storage stops answering while Yes renews: only the sign-in, then all of it. The question
+/// stays, and the next Yes goes on.
+#[tokio::test]
+async fn a_question_outlasts_storage_that_fails_while_yes_renews() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    let (number, _) = staged_at(&url).await;
+    for everything in [false, true] {
+        {
+            let mut relay = relay.lock().unwrap();
+            relay.hold = Some(("POST /auth/refresh", Duration::from_millis(1500)));
+            relay.held = false;
+        }
+        let yes = tokio::spawn(answer_yes());
+        for _ in 0..100 {
+            if relay.lock().unwrap().held {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        if everything {
+            let good = std::fs::read_to_string(dev_store_path()).unwrap();
+            std::fs::write(dev_store_path(), "{bad").unwrap();
+            assert_eq!(yes.await.unwrap(), Err(YesStopped::StorageUnreadable));
+            std::fs::write(dev_store_path(), good).unwrap();
+            reset_cache_for_test();
+        } else {
+            let was = break_entry(KEYCHAIN_ACCOUNT);
+            assert_eq!(yes.await.unwrap(), Err(YesStopped::StorageUnreadable));
+            mend(KEYCHAIN_ACCOUNT, was);
+        }
+        assert_eq!(staged_question().unwrap().number, number);
+        assert!(load_session().unwrap().is_none());
+    }
+    relay.lock().unwrap().hold = None;
+    answer_yes().await.unwrap();
+    assert!(load_session().unwrap().is_some());
+    settle().await;
+    assert!(relay.lock().unwrap().signed_out.is_empty());
+    finish();
+}
+
+/// Stopped after publishing, before the record was deleted. The start may not end the sign-in
+/// in it unless it can read that this device isn't signed in with it.
+#[tokio::test]
+async fn at_start_a_live_sign_in_that_cannot_be_read_is_not_ended() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    staged_at(&url).await;
+    fail_at(Some("before-delete"));
+    answer_yes().await.unwrap();
+    fail_at(None);
+    let session = break_entry(KEYCHAIN_ACCOUNT);
+    apply_start_rules();
+    settle().await;
+    assert!(relay.lock().unwrap().signed_out.is_empty());
+    mend(KEYCHAIN_ACCOUNT, session);
+    assert!(load_staged().unwrap().is_some());
+    apply_start_rules();
+    settle().await;
+    assert!(load_staged().unwrap().is_none());
+    assert!(load_session().unwrap().is_some());
+    assert!(relay.lock().unwrap().signed_out.is_empty());
+    finish();
+}
+
 /// One pairing attempt through the real identity path, until N stops or stages.
 async fn attempt(url: &str) -> NewPairingDto {
     let TrustedPairingDto::Showing { code, .. } =

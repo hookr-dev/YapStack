@@ -16,6 +16,7 @@
 use rand::RngCore;
 use uuid::Uuid;
 use yapstack_crypto::aead::{lp, open_committing, open_standard, seal_committing, seal_standard};
+use yapstack_crypto::rotation::Keyring;
 use yapstack_crypto::{CryptoError, DOMAIN_CHANGESET, VERSION};
 
 use crate::SyncError;
@@ -46,8 +47,14 @@ const WRAPPED_KEY_LEN: usize = 1 + 32 + 24 + 32 + 16;
 /// ever passed positionally — the two AADs cannot be transposed at a call site, which
 /// would silently move a §5.2 payload binding onto the key wrap.
 trait TwoEnvelope {
-    fn vault_key(&self) -> &[u8; 32];
-    fn wrap_aad(&self) -> Vec<u8>;
+    /// The current vault key and its epoch.
+    fn current(&self) -> (u32, &[u8; 32]);
+    fn wrap_aad(&self, epoch: u32) -> Vec<u8>;
+
+    /// Earlier vault keys that may open a blob. Nothing is sealed under them.
+    fn older(&self) -> Option<&Keyring> {
+        None
+    }
 
     fn seal(&self, payload_aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, SyncError> {
         let mut data_key = [0u8; 32];
@@ -58,7 +65,8 @@ trait TwoEnvelope {
         rng.fill_bytes(&mut wrap_nonce);
         rng.fill_bytes(&mut ct_nonce);
 
-        let wrapped = seal_committing(self.vault_key(), &wrap_nonce, &data_key, &self.wrap_aad())?;
+        let (epoch, vault_key) = self.current();
+        let wrapped = seal_committing(vault_key, &wrap_nonce, &data_key, &self.wrap_aad(epoch))?;
         debug_assert_eq!(wrapped.len(), WRAPPED_KEY_LEN);
         let sealed = seal_standard(&data_key, &ct_nonce, plaintext, payload_aad)?;
 
@@ -73,7 +81,13 @@ trait TwoEnvelope {
             return Err(SyncError::Crypto(CryptoError::Malformed));
         }
         let (wrapped, sealed) = blob.split_at(WRAPPED_KEY_LEN);
-        let data_key_vec = open_committing(self.vault_key(), wrapped, &self.wrap_aad())?;
+        // The blob carries no epoch, and two keys can share one, so the keys are tried (§16.3).
+        let open = |(epoch, key)| open_committing(key, wrapped, &self.wrap_aad(epoch));
+        let data_key_vec = open(self.current()).or_else(|e| {
+            self.older()
+                .and_then(|older| older.newest_first().find_map(|k| open(k).ok()))
+                .ok_or(e)
+        })?;
         let data_key: [u8; 32] = data_key_vec
             .as_slice()
             .try_into()
@@ -88,6 +102,7 @@ trait TwoEnvelope {
 pub struct ChangesetCipher {
     vault_key: [u8; 32],
     epoch: u32,
+    older: Keyring,
     tenant_id: Uuid,
     schema_version: u32,
     engine_version: u32,
@@ -104,10 +119,18 @@ impl ChangesetCipher {
         Self {
             vault_key,
             epoch,
+            older: Keyring::new(),
             tenant_id,
             schema_version,
             engine_version,
         }
+    }
+
+    /// Also open what was sealed under the account's earlier vault keys (§16.3).
+    #[must_use]
+    pub fn with_older_keys(mut self, older: Keyring) -> Self {
+        self.older = older;
+        self
     }
 
     fn changeset_aad(&self, client_id: Uuid, client_seq: i64) -> Vec<u8> {
@@ -148,12 +171,16 @@ impl ChangesetCipher {
 }
 
 impl TwoEnvelope for ChangesetCipher {
-    fn vault_key(&self) -> &[u8; 32] {
-        &self.vault_key
+    fn current(&self) -> (u32, &[u8; 32]) {
+        (self.epoch, &self.vault_key)
     }
 
-    fn wrap_aad(&self) -> Vec<u8> {
-        lp(&[&[VERSION], WRAP_DATA_DOMAIN, &self.epoch.to_be_bytes()])
+    fn wrap_aad(&self, epoch: u32) -> Vec<u8> {
+        lp(&[&[VERSION], WRAP_DATA_DOMAIN, &epoch.to_be_bytes()])
+    }
+
+    fn older(&self) -> Option<&Keyring> {
+        Some(&self.older)
     }
 }
 
@@ -202,11 +229,11 @@ impl SnapshotCipher {
 }
 
 impl TwoEnvelope for SnapshotCipher {
-    fn vault_key(&self) -> &[u8; 32] {
-        &self.vault_key
+    fn current(&self) -> (u32, &[u8; 32]) {
+        (self.epoch, &self.vault_key)
     }
 
-    fn wrap_aad(&self) -> Vec<u8> {
-        lp(&[&[VERSION], WRAP_SNAPSHOT_DOMAIN, &self.epoch.to_be_bytes()])
+    fn wrap_aad(&self, epoch: u32) -> Vec<u8> {
+        lp(&[&[VERSION], WRAP_SNAPSHOT_DOMAIN, &epoch.to_be_bytes()])
     }
 }

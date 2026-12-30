@@ -27,6 +27,7 @@ pub mod mailbox;
 pub mod pair;
 pub mod ratelimit;
 pub mod recovery;
+pub mod rotation;
 pub mod routes;
 pub mod snapshot;
 pub mod sse;
@@ -74,6 +75,10 @@ pub fn build_router(state: AppState) -> Router {
             "/auth/recovery-code",
             get(recovery::info).put(recovery::replace),
         )
+        .route("/auth/recovery-code/saved", post(recovery::saved))
+        // --- vault-key rotation (§16.6) ---
+        .route("/account/keys", get(rotation::keys))
+        .route("/account/rotate", post(rotation::rotate))
         // --- device pairing (§15.8): the mailbox ---
         .route("/pair/session", post(pair::open).delete(pair::cancel))
         .route("/pair/password", post(pair::password))

@@ -27,12 +27,14 @@ use yapstack_common::auth::{
     LoginFinishResponse, RecoverRequest, RecoverResponse, RefreshRequest, SignupRequest,
     TokenResponse,
 };
+use yapstack_common::sync::KEY_ROTATION_CAPABILITY;
 
 use crate::db;
 use crate::error::AppError;
 use crate::extract::{AuthTenant, ClientIp};
 use crate::jwt::REFRESH_TTL_SECS;
 use crate::state::AppState;
+use crate::sync::capability;
 
 // --------------------------------------------------------------------- helpers
 
@@ -203,6 +205,18 @@ pub async fn signup(
     .execute(&mut *tx)
     .await?;
 
+    // No older app may join an account with a phone (CRYPTO_SPEC §16.6).
+    if crate::devices::is_phone(&req.device_list.platform) {
+        sqlx::query(
+            "INSERT INTO tenant_sync_capability (workspace_id, required_sync_capability) \
+             VALUES ($1, $2)",
+        )
+        .bind(workspace_id)
+        .bind(KEY_ROTATION_CAPABILITY)
+        .execute(&mut *tx)
+        .await?;
+    }
+
     let tokens = issue_pair(
         &st,
         &mut tx,
@@ -372,13 +386,13 @@ struct AuthRow {
     verifier: Vec<u8>,
     server_salt: Vec<u8>,
     salt_enc: Vec<u8>,
-    wrapped_vault_key_password: Vec<u8>,
 }
 
 /// `POST /auth/login/finish` — round 2 of §3.2.
 pub async fn login_finish(
     State(st): State<AppState>,
     ClientIp(ip): ClientIp,
+    headers: HeaderMap,
     Json(req): Json<LoginFinishRequest>,
 ) -> Result<Json<LoginFinishResponse>, AppError> {
     // Per-IP throttle keyed on the trustworthy client IP (nil workspace), applied BEFORE
@@ -401,8 +415,7 @@ pub async fn login_finish(
     // the non-RLS `users` columns. `yapstack_lookup_login` returns a row set (v1: one
     // workspace per user), so `fetch_optional` takes the single expected row.
     let row: Option<AuthRow> = sqlx::query_as(
-        "SELECT u.id, l.workspace_id, u.verifier, u.server_salt, u.salt_enc, \
-         u.wrapped_vault_key_password \
+        "SELECT u.id, l.workspace_id, u.verifier, u.server_salt, u.salt_enc \
          FROM yapstack_lookup_login($1) l JOIN users u ON u.id = l.user_id",
     )
     .bind(&req.email)
@@ -436,18 +449,22 @@ pub async fn login_finish(
     let mut tx = db::begin_tenant_tx(&st.pool, row.workspace_id).await?;
 
     // A password change may have committed since the verifier was read. The lock makes one
-    // still in progress finish first, or wait and then revoke the tokens issued below.
-    let (current_verifier,): (Vec<u8>,) =
-        sqlx::query_as("SELECT verifier FROM users WHERE id = $1 FOR SHARE")
-            .bind(row.id)
-            .fetch_one(&mut *tx)
-            .await?;
+    // still in progress finish first, or wait and then revoke the tokens issued below. A
+    // rotation takes the same lock, so the wrap, the list and the keyring belong to one key.
+    let (current_verifier, wrapped_vault_key_password): (Vec<u8>, Vec<u8>) = sqlx::query_as(
+        "SELECT verifier, wrapped_vault_key_password FROM users WHERE id = $1 FOR SHARE",
+    )
+    .bind(row.id)
+    .fetch_one(&mut *tx)
+    .await?;
     if current_verifier != row.verifier {
         return Err(AppError::Unauthorized);
     }
+    // Before a device or a sign-in is made.
+    capability::require_level(&mut tx, row.workspace_id, &headers).await?;
 
     // Fetch the signed roster + its signature for bootstrap (§7.5 step 2).
-    let roster: Option<(Value, Vec<u8>)> = fetch_roster(&mut tx, row.workspace_id).await?;
+    let list = ServedList::from(fetch_roster(&mut tx, row.workspace_id).await?);
 
     // Enroll-as-PENDING (§7.5 step 1): a NEW device that presents an Ed25519 pubkey and
     // is not already in the devices table is inserted PENDING — authenticated to the
@@ -494,18 +511,15 @@ pub async fn login_finish(
     let tokens = issue_pair(&st, &mut tx, row.id, row.workspace_id, bound_client).await?;
     tx.commit().await?;
 
-    let (device_list, signature) = match roster {
-        Some((v, sig)) => (Some(v), Some(B64.encode(sig))),
-        None => (None, None),
-    };
     Ok(Json(LoginFinishResponse {
         access_token: tokens.access_token,
         refresh_token: tokens.refresh_token,
         tenant_id: row.workspace_id,
         salt_enc: B64.encode(&row.salt_enc),
-        wrapped_vault_key_password: B64.encode(&row.wrapped_vault_key_password),
-        device_list,
-        signature,
+        wrapped_vault_key_password: B64.encode(&wrapped_vault_key_password),
+        device_list: list.device_list,
+        signature: list.signature,
+        wrapped_keyring: list.wrapped_keyring,
     }))
 }
 
@@ -535,18 +549,47 @@ async fn add_waiting_device(
     Ok(())
 }
 
+/// The stored device list, with what a rotation writes beside it.
+#[derive(sqlx::FromRow)]
+pub(crate) struct StoredList {
+    pub device_list: Value,
+    pub signature: Vec<u8>,
+    pub vault_key_epoch: i64,
+    pub wrapped_keyring: Option<Vec<u8>>,
+}
+
 /// The one definition of the roster read. Borrows the CALLER's tenant transaction — login
 /// and recover each already open one, so the roster costs no extra pool checkout.
 pub(crate) async fn fetch_roster(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     workspace_id: Uuid,
-) -> Result<Option<(Value, Vec<u8>)>, AppError> {
-    let roster: Option<(Value, Vec<u8>)> =
-        sqlx::query_as("SELECT device_list, signature FROM device_roster WHERE workspace_id = $1")
-            .bind(workspace_id)
-            .fetch_optional(&mut **tx)
-            .await?;
-    Ok(roster)
+) -> Result<Option<StoredList>, AppError> {
+    let list = sqlx::query_as(
+        "SELECT device_list, signature, vault_key_epoch, wrapped_keyring \
+         FROM device_roster WHERE workspace_id = $1",
+    )
+    .bind(workspace_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(list)
+}
+
+/// [`StoredList`] as a sign-in answers it.
+#[derive(Default)]
+struct ServedList {
+    device_list: Option<Value>,
+    signature: Option<String>,
+    wrapped_keyring: Option<String>,
+}
+
+impl From<Option<StoredList>> for ServedList {
+    fn from(list: Option<StoredList>) -> Self {
+        list.map_or_else(Self::default, |l| Self {
+            device_list: Some(l.device_list),
+            signature: Some(B64.encode(l.signature)),
+            wrapped_keyring: l.wrapped_keyring.map(|k| B64.encode(k)),
+        })
+    }
 }
 
 // --------------------------------------------------------------------- recover
@@ -567,6 +610,7 @@ struct RecoverRow {
 pub async fn recover(
     State(st): State<AppState>,
     ClientIp(ip): ClientIp,
+    headers: HeaderMap,
     Json(req): Json<RecoverRequest>,
 ) -> Result<Json<RecoverResponse>, AppError> {
     // Defense-in-depth throttle on recovery attempts (recovery codes are 160-bit and not
@@ -644,9 +688,12 @@ pub async fn recover(
         return Err(AppError::Unauthorized);
     }
 
+    // Before a device, a sign-in or a grant is made.
+    capability::require_level(&mut tx, row.workspace_id, &headers).await?;
+
     // Authenticated. Serve the recovery-wrapped vault key + roster for the client to
     // unwrap locally and re-establish. The relay never unwraps it (no vault key).
-    let roster: Option<(Value, Vec<u8>)> = fetch_roster(&mut tx, row.workspace_id).await?;
+    let list = ServedList::from(fetch_roster(&mut tx, row.workspace_id).await?);
 
     // A7 recovery re-bootstrap: a recovering device that presents its identity is enrolled
     // like a password login (PENDING, never demoting an existing row) AND receives a
@@ -700,18 +747,15 @@ pub async fn recover(
     let tokens = issue_pair(&st, &mut tx, row.id, row.workspace_id, bound_client).await?;
     tx.commit().await?;
 
-    let (device_list, signature) = match roster {
-        Some((v, sig)) => (Some(v), Some(B64.encode(sig))),
-        None => (None, None),
-    };
     Ok(Json(RecoverResponse {
         access_token: tokens.access_token,
         refresh_token: tokens.refresh_token,
         tenant_id: row.workspace_id,
         salt_enc: B64.encode(&row.salt_enc),
         wrapped_vault_key_recovery: B64.encode(&wrapped_vault_key_recovery),
-        device_list,
-        signature,
+        device_list: list.device_list,
+        signature: list.signature,
+        wrapped_keyring: list.wrapped_keyring,
     }))
 }
 
@@ -775,6 +819,12 @@ pub async fn change_password(
     if auth.sign_in.is_some() {
         require_live_sign_in(&mut tx, &auth).await?;
     }
+    // Under the user row lock, which a rotation takes too: a device that is behind must not put
+    // its old key back into the wrap (CRYPTO_SPEC §16.6).
+    let epoch = crate::rotation::stored_epoch(&mut tx, auth.tenant_id).await?;
+    if req.vault_key_epoch != epoch {
+        return Err(AppError::KeyEpochStale(epoch));
+    }
 
     match current {
         // Re-authentication: the presented current key must verify (constant time).
@@ -821,8 +871,8 @@ pub async fn change_password(
     .execute(&mut *tx)
     .await?;
     // A password change is the lever against a device enrolled with the OLD password
-    // (removal, SYNC_SPEC §15.D, evicts one known device; vault-key rotation, CRYPTO_SPEC
-    // §4.4, is deferred): revoke
+    // (removal, SYNC_SPEC §15.D, evicts one known device; a rotation, CRYPTO_SPEC §16.3, leaves
+    // the password as it is): revoke
     // every OTHER device's refresh families so they must sign in again — with the new
     // password. Devices that already unwrapped the vault key keep what they hold (E2E
     // cannot take that back); what they lose is continued relay access. Only the sign-in

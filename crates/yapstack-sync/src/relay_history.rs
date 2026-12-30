@@ -29,6 +29,9 @@ const K_ANCHOR: &str = "pull_anchor";
 /// Present while a recovery is under way: rows with a higher local `db_version` may be
 /// missing on the relay.
 const K_RECOVERY_FLOOR: &str = "relay_recovery_floor";
+/// The highest `client_seq` a recovery staged. Those entries can hold other devices' rows, which
+/// only a recovery reads.
+const K_RESENT_THROUGH: &str = "relay_resent_through";
 
 /// How long an idle connection trusts its last check.
 const CHECK_INTERVAL_MS: i64 = 5 * 60_000;
@@ -398,6 +401,26 @@ pub(crate) fn rows_to_resend(conn: &Connection) -> Result<Vec<ChangeRow>, SyncEr
     Ok(missing)
 }
 
+/// Remember that a recovery staged the entry `client_seq`.
+pub(crate) fn note_resent(conn: &Connection, client_seq: i64) -> Result<(), SyncError> {
+    state::set_meta(conn, K_RESENT_THROUGH, &client_seq.to_string())
+}
+
+/// Call before unsent entries are dropped for the capture to read again. If a recovery staged
+/// any of them, the capture won't find all their rows, so the recovery starts over.
+pub(crate) fn before_dropping_unsent(conn: &Connection) -> Result<(), SyncError> {
+    let through = state::get_meta(conn, K_RESENT_THROUGH)?.and_then(|v| v.parse::<i64>().ok());
+    let staged: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM _yapstack_outbox WHERE acked=0 AND client_seq <= ?1)",
+        [through],
+        |r| r.get(0),
+    )?;
+    if staged {
+        send_whole_library(conn)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn finish_recovery(conn: &Connection) -> Result<(), SyncError> {
     let _turn = WriteTurnstile::process().acquire();
     let tx = immediate(conn)?;
@@ -420,6 +443,7 @@ pub fn reset(conn: &Connection) -> Result<(), SyncError> {
     }
     state::delete_meta(conn, K_ANCHOR)?;
     state::delete_meta(conn, K_RECOVERY_FLOOR)?;
+    state::delete_meta(conn, K_RESENT_THROUGH)?;
     forget_check(conn)
 }
 

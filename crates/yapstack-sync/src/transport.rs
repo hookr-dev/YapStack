@@ -914,6 +914,14 @@ impl SyncTransport for MockRelay {
             return Err(SyncError::Transport("400: batch too large".into()));
         }
         let mut g = self.inner.lock().unwrap();
+        // As the relay does: other content under a stored number refuses the whole batch.
+        for c in &req.changes {
+            if let Some(&seq) = g.seen.get(&(c.client_id, c.client_seq)) {
+                if g.log[seq as usize - 1].ciphertext != c.ciphertext {
+                    return Err(SyncError::RelayConflict("client_seq regression".into()));
+                }
+            }
+        }
         let mut acks = Vec::with_capacity(req.changes.len());
         for c in req.changes {
             let key = (c.client_id, c.client_seq);
@@ -975,6 +983,7 @@ impl SyncTransport for MockRelay {
             has_more,
             required_sync_capability: g.floor,
             requested_sync_capability: g.requested,
+            vault_key_epoch: 0,
         })
     }
 

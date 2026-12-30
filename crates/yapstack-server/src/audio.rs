@@ -35,7 +35,7 @@
 //! a D8 re-presign never re-meters (the bytes were reserved when the blob row was created).
 
 use axum::extract::{Path, Query, State};
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
@@ -289,6 +289,7 @@ fn upload_response(key: String, url: String, content_length: u64) -> Json<Presig
 pub async fn presign(
     State(st): State<AppState>,
     auth: AuthTenant,
+    headers: HeaderMap,
     Query(q): Query<PresignQuery>,
 ) -> Result<Json<PresignResponse>, AppError> {
     let limits = st.limits.limits(auth.tenant_id).await;
@@ -299,6 +300,7 @@ pub async fn presign(
     // Checked before storage/limits so an unapproved device is refused for that reason,
     // not for a deployment's missing object store.
     crate::devices::require_active_caller(&mut tx, auth.tenant_id, auth.client_id).await?;
+    crate::rotation::require_epoch(&mut tx, auth.tenant_id, &headers).await?;
 
     let cfg = storage_cfg(&st)?;
     let (hash, hash_hex) = storage::parse_sha256(&q.sha256)?;

@@ -236,7 +236,12 @@ pub(super) fn fill_list_key() -> Result<(), String> {
 fn load_anchors(server_url: &str, email: &str) -> Result<Vec<AccountAnchor>, String> {
     let mut anchors = Vec::new();
     for name in anchor_names(server_url, email) {
-        if let Some(json) = store_get(&name)? {
+        // The first thing a sign-in reads, so the person is told in words.
+        let entry = store_get(&name).map_err(|e| {
+            tracing::warn!("sync: couldn't read a saved account: {e}");
+            STORAGE_UNREADABLE.to_string()
+        })?;
+        if let Some(json) = entry {
             anchors.push(serde_json::from_str(&json).map_err(|e| e.to_string())?);
         }
     }

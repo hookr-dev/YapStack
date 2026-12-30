@@ -80,11 +80,24 @@ fn session_aad(epoch: u32) -> Vec<u8> {
 /// `session_aad(epoch)` — same LP construction the changeset/setting surfaces use, now with
 /// the session's `vault_key_epoch` bound in (anti-rollback).
 fn seal_session(wrap_key: &[u8; 32], epoch: u32, plaintext: &[u8]) -> Result<Vec<u8>, String> {
+    seal(wrap_key, plaintext, &session_aad(epoch))
+}
+
+fn seal(key: &[u8; 32], plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>, String> {
     let mut nonce = [0u8; 24];
     OsRng.fill_bytes(&mut nonce);
-    let aad = session_aad(epoch);
-    yapstack_crypto::aead::seal_standard(wrap_key, &nonce, plaintext, &aad)
-        .map_err(|e| e.to_string())
+    yapstack_crypto::aead::seal_standard(key, &nonce, plaintext, aad).map_err(|e| e.to_string())
+}
+
+/// Seal `plaintext` (`seal_standard`, bound to `aad`) and replace the file with it, as a saved
+/// sign-in is written. The apps' only way to write such a file, so none can hold readable data.
+pub fn write_sealed(
+    path: &Path,
+    key: &[u8; 32],
+    plaintext: &[u8],
+    aad: &[u8],
+) -> Result<(), String> {
+    write_session_blob(path, &seal(key, plaintext, aad)?)
 }
 
 /// Open a sealed session file, binding `expected_epoch` into the AAD. Any failure (wrong key,
@@ -200,7 +213,7 @@ pub fn read_session_blob(path: &Path) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
-pub fn write_session_blob(path: &Path, blob: &[u8]) -> Result<(), String> {
+fn write_session_blob(path: &Path, blob: &[u8]) -> Result<(), String> {
     tracing::info!(
         sealed_path = %path.display(),
         bytes = blob.len(),
@@ -525,6 +538,23 @@ pub fn update_session_wrapped<F: FnOnce(&mut Session)>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_sealed_file_holds_nothing_readable_and_opens_only_with_its_key_and_aad() {
+        use super::*;
+        use crate::test_support::temp_enc_path;
+
+        let path = temp_enc_path();
+        let secret = b"a refresh token";
+        write_sealed(&path, &[1; 32], secret, b"aad").unwrap();
+        let blob = read_session_blob(&path).unwrap().unwrap();
+        assert!(!blob.windows(secret.len()).any(|w| w == secret));
+        let open = yapstack_crypto::aead::open_standard;
+        assert_eq!(open(&[1; 32], &blob, b"aad").unwrap(), secret);
+        assert!(open(&[2; 32], &blob, b"aad").is_err());
+        assert!(open(&[1; 32], &blob, b"other").is_err());
+        std::fs::remove_file(&path).unwrap();
+    }
+
     /// `fixtures/saved-sign-in` was written by the code of those versions, run from their own
     /// commits, for the sign-in in `test_support`.
     #[test]
