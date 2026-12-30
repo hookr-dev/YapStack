@@ -5,8 +5,6 @@
 use base64::Engine as _;
 use ed25519_dalek::SigningKey;
 use rand::RngCore;
-use serde::de::DeserializeOwned;
-use serde_json::json;
 use uuid::Uuid;
 use yapstack_common::auth::{
     LoginBeginRequest, LoginBeginResponse, LoginFinishRequest, LoginFinishResponse, RosterEnvelope,
@@ -258,17 +256,6 @@ impl TestDevice {
     fn auth_and_master(&self) -> Result<(String, [u8; 32])> {
         let salt = self.session.salt_enc_b64.as_deref().unwrap_or_default();
         password_keys(&self.password, &B64.decode(salt).map_err(text)?)
-    }
-
-    /// Tell the relay that `s`, a device of an app that can't say so yet, follows key changes.
-    /// Its next own request says otherwise again.
-    pub async fn report_level_2(s: &Session) -> Result<()> {
-        let url = format!("{}/sync/pull?since=0&limit=1", base_url(&s.server_url));
-        let get = reqwest::Client::new()
-            .get(url)
-            .header(SYNC_CAPABILITY_HEADER, "2")
-            .bearer_auth(&s.bearer);
-        send_json::<serde_json::Value>(get).await.map(|_| ())
     }
 
     /// Give the account a new key, for the devices of its current list. Returns the new recovery

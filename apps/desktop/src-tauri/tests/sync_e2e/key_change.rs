@@ -4,6 +4,8 @@
 //! **The app can't follow a change yet**, so [`WAITING`] isn't part of a normal run: name a
 //! scenario, or `key-change` for all of them. Once the app follows, move them to
 //! `scenarios::ALL`. No app can change the key before step 7, so a test client does it.
+//! The relay lets it only when every device reports level 2, so the app needs the level argument
+//! for tests until it claims the level itself.
 
 use std::time::Duration;
 

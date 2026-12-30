@@ -6,7 +6,7 @@
 //! can. How to run it is in docs/DEVELOPMENT.md; without a relay nothing here runs.
 
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use tempfile::TempDir;
@@ -205,13 +205,13 @@ fn same_key(a: &Session, b: &Session) -> bool {
 struct Account {
     client: TestDevice,
     email: String,
-    _alone: MutexGuard<'static, ()>,
+    _alone: tokio::sync::MutexGuard<'static, ()>,
 }
 
 impl Account {
     async fn new() -> Self {
-        static ALONE: Mutex<()> = Mutex::new(());
-        let alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        static ALONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let alone = ALONE.lock().await;
         let url = std::env::var("YAPSTACK_E2E_RELAY").expect("YAPSTACK_E2E_RELAY");
         let email = format!("key-change-{}@example.com", Uuid::new_v4());
         Self {
@@ -420,7 +420,9 @@ async fn a_computer_that_cant_follow_holds_the_change_up_and_loses_nothing() {
     assert_eq!(a.notes(), ["still in sync"]);
     assert_eq!(a.epochs(), [0]);
 
-    TestDevice::report_level_2(&old.session()).await.unwrap();
+    // Updated: its next pull says so.
+    old.proxy.set_header(SYNC_CAPABILITY_HEADER, "2");
+    old.exchange(false).await;
     account.client.change_key().await.unwrap();
     assert!(a.cycle().await);
 }
