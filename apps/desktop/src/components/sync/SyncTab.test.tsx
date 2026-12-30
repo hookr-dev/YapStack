@@ -6,6 +6,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { toast } from "sonner";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
@@ -948,6 +949,61 @@ describe("SyncTab — on", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Change password" }));
     expect(await within(dialog).findByText("Couldn't change your password")).toBeInTheDocument();
     expect(within(dialog).getByText("The current password is wrong.")).toBeInTheDocument();
+  });
+
+  // Closed or not, the result is heard once, and focus goes back to the button.
+  it.each([
+    { closes: true, fails: true },
+    { closes: true, fails: false },
+    { closes: false, fails: true },
+    { closes: false, fails: false },
+  ])("a password change under way: closes=$closes fails=$fails", async ({ closes, fails }) => {
+    setup({ email: "user@example.com", status: makeStatus() });
+    const { invoke } = await import("@tauri-apps/api/core");
+    const failure = vi.spyOn(toast, "error").mockReset();
+    const success = vi.spyOn(toast, "success").mockReset();
+    let finish = () => {};
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "sync_change_password") {
+        await new Promise<void>((resolve) => (finish = resolve));
+        if (fails) throw "Couldn't reach your Relay. Check your connection and try again.";
+      }
+      return null;
+    });
+    render(<SyncTab />);
+    const opener = screen.getByRole("button", { name: "Change password" });
+    await userEvent.click(opener);
+    const dialog = screen.getByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Current password"), "old-secret-1");
+    await userEvent.type(within(dialog).getByLabelText("New password"), "new-secret-1");
+    const confirm = within(dialog).getByLabelText("Confirm new password");
+    // The second Enter doesn't send it again.
+    await userEvent.type(confirm, "new-secret-1{Enter}{Enter}");
+    const sent = vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "sync_change_password");
+    expect(sent).toHaveLength(1);
+    // Nothing typed now would count.
+    for (const label of ["Current password", "New password", "Confirm new password"]) {
+      expect(within(dialog).getByLabelText(label)).toHaveAttribute("readonly");
+    }
+    expect(confirm).toHaveFocus();
+    if (closes) {
+      expect(within(dialog).queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
+      await userEvent.click(within(dialog).getAllByRole("button", { name: "Close" })[0]);
+      await waitFor(() => expect(opener).toHaveFocus());
+    }
+
+    await act(async () => finish());
+    expect(success).toHaveBeenCalledTimes(fails ? 0 : 1);
+    expect(failure).toHaveBeenCalledTimes(fails && closes ? 1 : 0);
+    if (fails && !closes) {
+      expect(within(dialog).getByRole("alert")).toHaveTextContent("Couldn't reach your Relay");
+      expect(confirm).not.toHaveAttribute("readonly");
+      return;
+    }
+    await waitFor(() => expect(opener).toHaveFocus());
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await userEvent.click(opener);
+    expect(screen.getByLabelText("New password")).toHaveValue("");
   });
 });
 

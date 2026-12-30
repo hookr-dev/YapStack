@@ -606,6 +606,39 @@ describe("SyncSetupWizard — sign in", () => {
     ).toBeInTheDocument();
   });
 
+  it("says so when a new password fails after setup was closed", async () => {
+    const { dialog } = atAccount();
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
+    let fail = (_: string) => {};
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "sync_login_begin") return { saltMismatch: false };
+      if (cmd === "sync_recover") return makeStatus({ roster: [SELF, PEER] });
+      if (cmd === "sync_change_password") await new Promise((_, reject) => (fail = reject));
+      return null;
+    });
+    await userEvent.type(within(dialog()).getByLabelText("Email"), "user@example.com");
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
+    await userEvent.click(
+      await within(dialog()).findByRole("button", { name: /Forgot your password/ }),
+    );
+    await userEvent.type(
+      within(dialog()).getByLabelText("Recovery code"),
+      "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567",
+    );
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Recover/ }));
+    await userEvent.type(await within(dialog()).findByLabelText("New password"), "fresh-secret-1");
+    await userEvent.type(within(dialog()).getByLabelText("Confirm new password"), "fresh-secret-1");
+    await userEvent.click(within(dialog()).getByRole("button", { name: "Change password" }));
+    cleanup();
+    fail("Couldn't reach your Relay. Check your connection and try again.");
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "Couldn't change your password",
+        expect.anything(),
+      ),
+    );
+  });
+
   it("hard-stops on a salt mismatch and never shows the password field", async () => {
     const { dialog } = atAccount();
     await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
