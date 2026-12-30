@@ -579,6 +579,10 @@ pub fn run() {
     #[cfg(debug_assertions)]
     export_types(&specta_builder);
 
+    let invoke_handler = specta_builder.invoke_handler();
+    #[cfg(feature = "sync")]
+    let invoke_handler = sync::noting_the_person(invoke_handler);
+
     let mut builder = tauri::Builder::default();
     // Must be the first plugin registered so a second launch short-circuits
     // before any other plugin (tray, DB writer, global-shortcut) initializes.
@@ -758,7 +762,7 @@ pub fn run() {
             let (tx, _) = watch::channel(false);
             Arc::new(tx) as ShutdownSignal
         })
-        .invoke_handler(specta_builder.invoke_handler())
+        .invoke_handler(invoke_handler)
         .setup(move |app| {
             specta_builder.mount_events(app);
 

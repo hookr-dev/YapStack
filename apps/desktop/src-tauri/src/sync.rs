@@ -314,41 +314,93 @@ fn dev_write_map(map: &std::collections::BTreeMap<String, String>) -> Result<(),
 
 #[path = "sync_storage_gate.rs"]
 mod storage_gate;
-use storage_gate::{ReadError, GATE};
+use storage_gate::{StorageError, GATE};
 
 /// Read one entry of this app's password storage. See [`storage_gate`] for when this asks the
 /// person and when it isn't read at all.
 fn store_get(account: &str) -> Result<Option<String>, String> {
-    GATE.read(|may_ask| read_entry(account, may_ask))
+    GATE.run(|may_ask| read_entry(account, may_ask))
+}
+
+fn store_set(account: &str, value: &str) -> Result<(), String> {
+    GATE.run(|may_ask| write_entry(account, value, may_ask))
+}
+
+fn store_delete(account: &str, reason: &str) -> Result<(), String> {
+    GATE.run(|may_ask| delete_entry(account, reason, may_ask))
+}
+
+/// Whether a command counts as the person asking is noted here, before it runs, so that no
+/// command has to do it itself.
+pub fn noting_the_person<R: tauri::Runtime>(
+    handler: impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static,
+) -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static {
+    move |invoke| {
+        storage_gate::before_command(invoke.message.command());
+        handler(invoke)
+    }
 }
 
 /// Set by a test to make a read fail as if the person had clicked Deny.
 #[cfg(test)]
 static REFUSE_READS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The same for writes and deletes.
+#[cfg(test)]
+static REFUSE_WRITES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// How often the storage was used in a way that could have asked the person.
+#[cfg(test)]
+static COULD_ASK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-#[cfg(debug_assertions)]
-fn read_entry(account: &str, _may_ask: bool) -> Result<Option<String>, ReadError> {
-    #[cfg(test)]
-    if REFUSE_READS.load(Ordering::SeqCst) {
-        return Err(ReadError {
+#[cfg(test)]
+fn test_answer(may_ask: bool, refuse: &std::sync::atomic::AtomicBool) -> Result<(), StorageError> {
+    COULD_ASK.fetch_add(u64::from(may_ask), Ordering::SeqCst);
+    if refuse.load(Ordering::SeqCst) {
+        return Err(StorageError {
             passes: false,
             text: "refused".into(),
         });
     }
-    let map = dev_read_map().map_err(|text| ReadError { passes: true, text })?;
+    Ok(())
+}
+
+#[cfg(debug_assertions)]
+fn read_entry(account: &str, _may_ask: bool) -> Result<Option<String>, StorageError> {
+    #[cfg(test)]
+    test_answer(_may_ask, &REFUSE_READS)?;
+    let map = dev_read_map().map_err(passing)?;
     Ok(map.get(account).cloned())
+}
+
+/// An error where nobody can be asked: it can pass by itself.
+#[cfg(any(debug_assertions, target_os = "windows"))]
+fn passing(text: String) -> StorageError {
+    StorageError { passes: true, text }
 }
 
 // RELEASE, non-Windows (macOS `apple-native`): the `keyring` crate over the OS keychain,
 // UNCHANGED. macOS Keychain persists correctly and has no credential-blob limit issue.
 #[cfg(all(not(debug_assertions), not(target_os = "windows")))]
-fn read_entry(account: &str, may_ask: bool) -> Result<Option<String>, ReadError> {
+fn read_entry(account: &str, may_ask: bool) -> Result<Option<String>, StorageError> {
+    match with_entry(account, may_ask, |e| e.get_password())? {
+        Ok(v) => Ok(Some(v)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(keyring_error(e)),
+    }
+}
+
+/// Runs `work` on an entry, with the system's prompts off unless it may ask.
+#[cfg(all(not(debug_assertions), not(target_os = "windows")))]
+fn with_entry<T>(
+    account: &str,
+    may_ask: bool,
+    work: impl FnOnce(&keyring::Entry) -> keyring::Result<T>,
+) -> Result<keyring::Result<T>, StorageError> {
     #[cfg(target_os = "macos")]
     let _no_prompts = if may_ask {
         None
     } else {
         use security_framework::os::macos::keychain::SecKeychain;
-        let off = SecKeychain::disable_user_interaction().map_err(|e| ReadError {
+        let off = SecKeychain::disable_user_interaction().map_err(|e| StorageError {
             passes: true,
             text: e.to_string(),
         })?;
@@ -356,14 +408,14 @@ fn read_entry(account: &str, may_ask: bool) -> Result<Option<String>, ReadError>
     };
     #[cfg(not(target_os = "macos"))]
     let _ = may_ask;
-    let read = keyring::Entry::new(KEYCHAIN_SERVICE, account).and_then(|e| e.get_password());
-    match read {
-        Ok(v) => Ok(Some(v)),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(ReadError {
-            passes: keyring_error_passes(&e),
-            text: e.to_string(),
-        }),
+    Ok(keyring::Entry::new(KEYCHAIN_SERVICE, account).and_then(|e| work(&e)))
+}
+
+#[cfg(all(not(debug_assertions), not(target_os = "windows")))]
+fn keyring_error(e: keyring::Error) -> StorageError {
+    StorageError {
+        passes: keyring_error_passes(&e),
+        text: e.to_string(),
     }
 }
 
@@ -392,57 +444,51 @@ fn keyring_error_passes(_: &keyring::Error) -> bool {
 //
 // Windows never asks the person for these, so any error can pass by itself.
 #[cfg(all(not(debug_assertions), target_os = "windows"))]
-fn read_entry(account: &str, _may_ask: bool) -> Result<Option<String>, ReadError> {
-    win_creds::get(account).map_err(|text| ReadError { passes: true, text })
+fn read_entry(account: &str, _may_ask: bool) -> Result<Option<String>, StorageError> {
+    win_creds::get(account).map_err(passing)
 }
 
 #[cfg(debug_assertions)]
-fn store_set(account: &str, value: &str) -> Result<(), String> {
-    let mut map = dev_read_map()?;
+fn write_entry(account: &str, value: &str, _may_ask: bool) -> Result<(), StorageError> {
+    #[cfg(test)]
+    test_answer(_may_ask, &REFUSE_WRITES)?;
+    let mut map = dev_read_map().map_err(passing)?;
     map.insert(account.to_string(), value.to_string());
-    dev_write_map(&map)
+    dev_write_map(&map).map_err(passing)
 }
 
 #[cfg(all(not(debug_assertions), not(target_os = "windows")))]
-fn store_set(account: &str, value: &str) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    let _turn = GATE.writing();
-    keyring::Entry::new(KEYCHAIN_SERVICE, account)
-        .map_err(|e| e.to_string())?
-        .set_password(value)
-        .map_err(|e| e.to_string())
+fn write_entry(account: &str, value: &str, may_ask: bool) -> Result<(), StorageError> {
+    with_entry(account, may_ask, |e| e.set_password(value))?.map_err(keyring_error)
 }
 
 #[cfg(all(not(debug_assertions), target_os = "windows"))]
-fn store_set(account: &str, value: &str) -> Result<(), String> {
-    win_creds::set(account, value)
+fn write_entry(account: &str, value: &str, _may_ask: bool) -> Result<(), StorageError> {
+    win_creds::set(account, value).map_err(passing)
 }
 
 #[cfg(debug_assertions)]
-fn store_delete(account: &str, reason: &str) -> Result<(), String> {
+fn delete_entry(account: &str, reason: &str, _may_ask: bool) -> Result<(), StorageError> {
+    #[cfg(test)]
+    test_answer(_may_ask, &REFUSE_WRITES)?;
     tracing::info!(entry = %account, reason, "sync: credential delete (dev-file)");
-    let mut map = dev_read_map()?;
+    let mut map = dev_read_map().map_err(passing)?;
     map.remove(account);
-    dev_write_map(&map)
+    dev_write_map(&map).map_err(passing)
 }
 
 #[cfg(all(not(debug_assertions), not(target_os = "windows")))]
-fn store_delete(account: &str, reason: &str) -> Result<(), String> {
+fn delete_entry(account: &str, reason: &str, may_ask: bool) -> Result<(), StorageError> {
     tracing::info!(entry = %account, reason, "sync: credential delete (keyring)");
-    #[cfg(target_os = "macos")]
-    let _turn = GATE.writing();
-    match keyring::Entry::new(KEYCHAIN_SERVICE, account)
-        .map_err(|e| e.to_string())?
-        .delete_credential()
-    {
+    match with_entry(account, may_ask, |e| e.delete_credential())? {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(keyring_error(e)),
     }
 }
 
 #[cfg(all(not(debug_assertions), target_os = "windows"))]
-fn store_delete(account: &str, reason: &str) -> Result<(), String> {
-    win_creds::delete(account, reason)
+fn delete_entry(account: &str, reason: &str, _may_ask: bool) -> Result<(), StorageError> {
+    win_creds::delete(account, reason).map_err(passing)
 }
 
 /// This app's store: the keychain, the Windows credential store, or the debug build's file.
@@ -987,11 +1033,12 @@ pub fn start_drain_if_enabled(
     });
 }
 
-/// Whether sync still waits for the sign-in that couldn't be read at launch.
-static LAUNCH_WAITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Which start of sync still waits for the sign-in that couldn't be read, or 0. Whoever sets it
+/// back starts sync, so that only one does.
+static START_WAITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Start sync with the saved sign-in. If that can't be read, a thread waits until it can, unless
-/// the person refused: then only [`sync_try_storage_again`] reads it again.
+/// Start sync with the saved sign-in. If that can't be read, a thread waits until it can. After
+/// a refusal it reads nothing until the person has asked for something.
 fn start_saved_sync(
     live_db: &Path,
     runtime: &SyncRuntimeState,
@@ -1002,7 +1049,6 @@ fn start_saved_sync(
     let (live_db, runtime, db_service) =
         (live_db.to_path_buf(), runtime.clone(), db_service.clone());
     let start = move |saved| {
-        LAUNCH_WAITS.store(false, Ordering::SeqCst);
         if let Some(session) = saved {
             start_with_session(&live_db, &runtime, stops_seen, &db_service, session, spawn);
         }
@@ -1012,16 +1058,33 @@ fn start_saved_sync(
         Err(e) => e,
     };
     tracing::warn!("sync: couldn't read the saved sign-in to start sync: {e}");
-    LAUNCH_WAITS.store(true, Ordering::SeqCst);
+    static STARTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let this = STARTS.fetch_add(1, Ordering::SeqCst) + 1;
+    START_WAITS.store(this, Ordering::SeqCst);
     let waiting = std::thread::Builder::new()
         .name("yapstack-sync-start".into())
         .spawn(move || {
             let mut pause = storage_gate::FIRST_PAUSE;
-            while let Some(wait) = GATE.next_read() {
-                std::thread::sleep(wait.max(pause));
+            loop {
+                let next = GATE.next_read();
+                if next.is_none() {
+                    pause = storage_gate::FIRST_PAUSE;
+                }
+                std::thread::sleep(next.unwrap_or_default().max(pause));
+                if START_WAITS.load(Ordering::SeqCst) != this {
+                    return;
+                }
+                if GATE.refused() {
+                    continue;
+                }
                 if let Ok(saved) = storage_gate::quietly(load_session) {
-                    tracing::info!("sync: the saved sign-in can be read again");
-                    return start(saved);
+                    let mine =
+                        START_WAITS.compare_exchange(this, 0, Ordering::SeqCst, Ordering::SeqCst);
+                    if mine.is_ok() {
+                        tracing::info!("sync: the saved sign-in can be read again");
+                        start(saved);
+                    }
+                    return;
                 }
                 pause = storage_gate::longer(pause);
             }
@@ -1579,6 +1642,7 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
     // Once the sign-in can't be renewed, the list can't be read, so a removal the relay gave
     // as the reason it refused the renewal counts too.
     let removed = REMOVED.get() || was_removed(session).unwrap_or(false);
+    let refused = storage_refused();
     let (phase, last_error) = match DRAIN_HEALTH.get() {
         // Being removed explains everything else that fails.
         _ if removed => (connected_phase, None),
@@ -1589,6 +1653,7 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
             "auth_expired".to_string(),
             Some("Your session expired. Sign in again to resume sync.".to_string()),
         ),
+        _ if refused.is_some() => (connected_phase, refused),
         // R3: a mid-session relay that became UNREACHABLE (typed transport `Network` error,
         // classified at the transport — no string parsing) surfaces as a distinct
         // `unreachable` phase. `deriveSyncDisplay` maps it to the amber "Can't reach relay"
@@ -1716,6 +1781,13 @@ pub async fn sync_status() -> Result<SyncStatusDto, String> {
     storage_gate::quietly_async(read_status()).await
 }
 
+/// After a refusal nothing is read until the person asks, so the status says so at once, and not
+/// only when the sign-in has to be renewed. Try again asks.
+fn storage_refused() -> Option<String> {
+    GATE.refused()
+        .then(|| cache::STORAGE_UNREADABLE.to_string())
+}
+
 /// The person clicked Try again. Reads the password storage if it couldn't be read, which may
 /// bring up the system's prompt again, and starts sync if it still waits for that.
 #[tauri::command]
@@ -1739,14 +1811,15 @@ pub async fn sync_try_storage_again(
 }
 
 fn try_storage_again(start: impl FnOnce()) {
-    if !GATE.person_asks() && !LAUNCH_WAITS.load(Ordering::SeqCst) {
+    let waits = START_WAITS.swap(0, Ordering::SeqCst) != 0;
+    if !GATE.person_asks() && !waits {
         return;
     }
     // The sign-in may be in memory, so read the storage itself. That is where the person answers.
     if let Err(e) = load_session_from_store() {
         tracing::warn!("sync: the password storage still can't be read: {e}");
     }
-    if LAUNCH_WAITS.load(Ordering::SeqCst) {
+    if waits {
         start();
     }
     drain_wake().notify_one();
@@ -1763,7 +1836,7 @@ async fn read_status() -> Result<SyncStatusDto, String> {
             vault_key_epoch: None,
             roster_fingerprint: None,
             sync_enabled: false,
-            last_error: None,
+            last_error: storage_refused(),
             pending_entries: 0,
             pending_bytes: 0,
             acked_this_session: 0,
@@ -2049,17 +2122,24 @@ pub async fn sync_remove_device(
 #[specta::specta]
 pub async fn sync_disable(runtime: State<'_, SyncRuntimeState>) -> Result<SyncStatusDto, String> {
     let runtime = runtime.inner().clone();
-    let session = tokio::task::spawn_blocking(move || {
-        stop_sync(&runtime, || {
-            // Clear the lanes' published state so the next status poll does not show a stale
-            // backlog or health from the drain that just stopped.
-            reset_published_lane_state(None);
-            update_session(|s| s.sync_enabled = false)
-        })
-    })
-    .await
-    .map_err(|e| e.to_string())??;
+    let session = tokio::task::spawn_blocking(move || turn_off(&runtime))
+        .await
+        .map_err(|e| e.to_string())??;
     Ok(build_status_dto(&session).await)
+}
+
+/// Saves that sync is off before stopping it: if that fails, sync goes on, as the page says.
+fn turn_off(runtime: &SyncRuntimeState) -> Result<Session, String> {
+    let mut rt = runtime.lock().unwrap_or_else(|e| e.into_inner());
+    let session = update_session(|s| s.sync_enabled = false)?;
+    rt.stops += 1;
+    if let Some(mut drain) = rt.drain.take() {
+        drain.stop();
+    }
+    // Clear the lanes' published state so the next status poll does not show a stale backlog or
+    // health from the drain that just stopped.
+    reset_published_lane_state(None);
+    Ok(session)
 }
 
 /// "Forget this account on this device", after the relay seems to have been set up again: the
@@ -2180,7 +2260,6 @@ pub async fn sync_pair_cancel() {
 #[tauri::command]
 #[specta::specta]
 pub async fn sync_pair_read_code(text: String) -> Result<pairing::NewPairingDto, String> {
-    GATE.person_asks();
     pairing::read_code(&text).await
 }
 
@@ -2225,7 +2304,6 @@ pub fn sync_paired_question() -> Result<Option<pairing_staged::StagedQuestionDto
 #[tauri::command]
 #[specta::specta]
 pub async fn sync_paired_yes() -> Result<(), pairing_staged::PairedYesRefusedDto> {
-    storage_gate::GATE.person_asks();
     pairing_staged::answer_yes()
         .await
         .map_err(|why| why.refused())
@@ -2236,7 +2314,6 @@ pub async fn sync_paired_yes() -> Result<(), pairing_staged::PairedYesRefusedDto
 #[tauri::command]
 #[specta::specta]
 pub async fn sync_paired_no() {
-    storage_gate::GATE.person_asks();
     pairing_staged::answer_no().await
 }
 
@@ -2844,7 +2921,6 @@ fn clear_downloads(db_path: &Path) -> Result<AudioCacheStatsDto, String> {
 #[tauri::command]
 #[specta::specta]
 pub async fn sync_signup(req: SignupArgs) -> Result<SignupResultDto, String> {
-    GATE.person_asks();
     let server_url = base_url(&req.server_url);
 
     // §2.3 client stretch → auth/master split.
@@ -3009,7 +3085,6 @@ pub async fn sync_login_begin(
 #[tauri::command]
 #[specta::specta]
 pub async fn sync_login_finish(password: String) -> Result<SyncStatusDto, String> {
-    GATE.person_asks();
     let pending = pending_login_cell()
         .lock()
         .map_err(|_| "login state lock".to_string())?
@@ -3133,7 +3208,6 @@ pub async fn sync_recover(
     email: String,
     recovery_code: String,
 ) -> Result<SyncStatusDto, String> {
-    GATE.person_asks();
     let server_url = base_url(&server_url);
     let normalized: String = recovery_code
         .chars()
@@ -5697,15 +5771,18 @@ mod tests {
         }
 
         /// Launches sync `times` times while the storage can't be read, does `meanwhile`, and
-        /// makes it readable. How often sync started, and the runtime.
+        /// makes it readable. With `refused`, the person clicks Deny at launch. How often sync
+        /// started, and the runtime.
         #[cfg(unix)]
         async fn launch_unreadable(
             url: String,
             times: usize,
+            refused: bool,
             meanwhile: impl FnOnce(&SyncRuntimeState),
         ) -> (u64, SyncRuntimeState, tempfile::TempDir) {
             let (dir, path, svc) = cutover_fixture();
             store_session(&session_with(url)).unwrap();
+            REFUSE_READS.store(refused, Ordering::SeqCst);
             storage_readable(false);
             let runtime = SyncRuntimeState::default();
             let started = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -5742,7 +5819,7 @@ mod tests {
             let _slot = SESSION_SLOT.lock().await;
             use_test_store();
             let (url, relay) = serve(relay());
-            let (started, runtime, _dir) = launch_unreadable(url, 2, |_| {}).await;
+            let (started, runtime, _dir) = launch_unreadable(url, 2, false, |_| {}).await;
             assert_eq!(started, 1);
             cycle_until(&relay, "pulled", |r| {
                 r.asked.iter().any(|p| p == "/sync/pull")
@@ -5820,7 +5897,7 @@ mod tests {
                 },
             )
             .unwrap();
-            let prompt = GATE.writing();
+            let prompt = GATE.prompt_open();
             let asked = Instant::now();
             let behind_a_prompt = enabled_session();
             let waited = asked.elapsed();
@@ -5857,7 +5934,7 @@ mod tests {
             use_test_store();
             let (url, relay) = serve(relay());
             let stop = |runtime: &SyncRuntimeState| stop_sync(runtime, || Ok(())).unwrap();
-            let (started, runtime, _dir) = launch_unreadable(url, 1, stop).await;
+            let (started, runtime, _dir) = launch_unreadable(url, 1, false, stop).await;
             assert_eq!(started, 0);
             assert!(runtime.lock().unwrap().drain.is_none());
             assert!(relay.lock().unwrap().asked.is_empty());
@@ -5871,17 +5948,17 @@ mod tests {
             use_test_store();
             reset_cache_for_test();
             let (url, relay) = serve(relay());
-            REFUSE_READS.store(true, Ordering::SeqCst);
             // The storage would answer from here on, but nobody asked for it.
-            let (started, runtime, _dir) =
-                launch_unreadable(url, 1, |_| REFUSE_READS.store(false, Ordering::SeqCst)).await;
+            let (started, runtime, _dir) = launch_unreadable(url, 1, true, |_| {
+                REFUSE_READS.store(false, Ordering::SeqCst)
+            })
+            .await;
             let asked = relay.lock().unwrap().asked.clone();
             let status = sync_status().await;
             let again = std::sync::atomic::AtomicU64::new(0);
             for _ in 0..2 {
                 try_storage_again(|| {
                     again.fetch_add(1, Ordering::SeqCst);
-                    LAUNCH_WAITS.store(false, Ordering::SeqCst);
                 });
             }
             let after = load_session();
@@ -5892,6 +5969,233 @@ mod tests {
             assert_eq!(again.load(Ordering::SeqCst), 1);
             assert!(after.unwrap().is_some());
             assert!(runtime.lock().unwrap().drain.is_none());
+        }
+
+        /// A device that is signed in, with the relay it uses. What is in memory is forgotten.
+        async fn signed_in_here() -> (Session, Arc<Mutex<Relay>>) {
+            use_test_store();
+            let (url, relay) = serve(relay());
+            let session = session_with(url);
+            store_session(&session).unwrap();
+            reset_cache_for_test();
+            (session, relay)
+        }
+
+        /// Makes reads or writes fail as after Deny, for as long as it lives.
+        struct Refusing(&'static AtomicBool);
+        impl Refusing {
+            fn now(what: &'static AtomicBool) -> Self {
+                what.store(true, Ordering::SeqCst);
+                Self(what)
+            }
+        }
+        impl Drop for Refusing {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+                GATE.person_asks();
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn the_status_poll_and_the_launch_fingerprint_never_ask() {
+            let _slot = SESSION_SLOT.lock().await;
+            let (_, relay) = signed_in_here().await;
+            let before = COULD_ASK.load(Ordering::SeqCst);
+            let fingerprint = current_device_fingerprint();
+            let after_launch = COULD_ASK.load(Ordering::SeqCst);
+            reset_cache_for_test();
+            let status = sync_status().await;
+            let after_poll = COULD_ASK.load(Ordering::SeqCst);
+            // The same read asks when it isn't one of those two.
+            reset_cache_for_test();
+            load_session().unwrap();
+            let after_other = COULD_ASK.load(Ordering::SeqCst);
+            clear_session().unwrap();
+            assert_eq!(fingerprint, None);
+            assert_eq!(after_launch, before);
+            assert_eq!(
+                status.unwrap().email.as_deref(),
+                Some("removed@example.com")
+            );
+            assert!(!relay.lock().unwrap().asked.is_empty());
+            assert_eq!(after_poll, before);
+            assert!(after_other > before);
+        }
+
+        /// The refusal is of something else than the sign-in, which stays in memory.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn the_status_says_so_right_after_a_refusal_until_the_person_asks() {
+            let _slot = SESSION_SLOT.lock().await;
+            let (_, relay) = signed_in_here().await;
+            load_session().unwrap();
+            {
+                let _deny = Refusing::now(&REFUSE_READS);
+                store_get("something").unwrap_err();
+                assert!(GATE.refused());
+                let status = sync_status().await.unwrap();
+                assert_eq!(
+                    status.last_error.as_deref(),
+                    Some(cache::STORAGE_UNREADABLE)
+                );
+                assert_eq!(status.phase, "connected");
+                assert_eq!(renewals(&relay), 0);
+            }
+            assert_eq!(sync_status().await.unwrap().last_error, None);
+            clear_session().unwrap();
+
+            // Signed out, too.
+            let _deny = Refusing::now(&REFUSE_WRITES);
+            store_delete("something", "test").unwrap_err();
+            let status = sync_status().await.unwrap();
+            assert_eq!(status.phase, "disconnected");
+            assert_eq!(
+                status.last_error.as_deref(),
+                Some(cache::STORAGE_UNREADABLE)
+            );
+        }
+
+        /// A write reads first, so it can bring up the prompt as well.
+        #[tokio::test]
+        async fn a_refused_write_is_final_too() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            reset_cache_for_test();
+            for write in [
+                || store_set("refused-write", "x"),
+                || store_delete("refused-write", "test"),
+            ] {
+                let _deny = Refusing::now(&REFUSE_WRITES);
+                assert_eq!(write().unwrap_err(), cache::STORAGE_UNREADABLE);
+                assert!(GATE.refused());
+                let before = COULD_ASK.load(Ordering::SeqCst);
+                store_get("refused-write").unwrap_err();
+                write().unwrap_err();
+                assert_eq!(COULD_ASK.load(Ordering::SeqCst), before);
+            }
+            assert_eq!(store_get("refused-write").unwrap(), None);
+        }
+
+        /// Every command that counts as the person asking gets through after a refusal, by way of
+        /// the handler that all commands come through.
+        #[tokio::test]
+        async fn a_command_of_the_person_asks_again_and_the_apps_own_do_not() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            reset_cache_for_test();
+            let app = tauri::test::mock_builder()
+                .invoke_handler(noting_the_person(
+                    |invoke: tauri::ipc::Invoke<tauri::test::MockRuntime>| {
+                        invoke.resolver.resolve(());
+                        true
+                    },
+                ))
+                .build(tauri::test::mock_context(tauri::test::noop_assets()))
+                .unwrap();
+            let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+                .build()
+                .unwrap();
+            for (command, asks) in [
+                ("sync_login_begin", true),
+                ("sync_enable", true),
+                ("sync_forget_account", true),
+                ("sync_status", false),
+                ("sync_paired_question", false),
+                ("get_personal_stats", false),
+            ] {
+                {
+                    let _deny = Refusing::now(&REFUSE_READS);
+                    store_get("something").unwrap_err();
+                    let request = tauri::webview::InvokeRequest {
+                        cmd: command.into(),
+                        callback: tauri::ipc::CallbackFn(0),
+                        error: tauri::ipc::CallbackFn(1),
+                        url: if cfg!(windows) {
+                            "http://tauri.localhost"
+                        } else {
+                            "tauri://localhost"
+                        }
+                        .parse()
+                        .unwrap(),
+                        body: tauri::ipc::InvokeBody::default(),
+                        headers: Default::default(),
+                        invoke_key: tauri::test::INVOKE_KEY.to_string(),
+                    };
+                    tauri::test::get_ipc_response(&window, request).unwrap();
+                    assert_eq!(GATE.refused(), !asks, "{command}");
+                }
+            }
+        }
+
+        /// Turning sync off fails while the storage can't be used, and then sync goes on.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn sync_that_could_not_be_turned_off_goes_on() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            reset_cache_for_test();
+            let (url, relay) = serve(relay());
+            let (_dir, path, svc) = cutover_fixture();
+            store_session(&session_with(url)).unwrap();
+            let runtime = SyncRuntimeState::default();
+            let db = path.clone();
+            start_saved_sync(&path, &runtime, &svc, move |s, vault_key| {
+                spawn_drain(
+                    |_| {},
+                    None,
+                    db,
+                    s.server_url,
+                    s.bearer,
+                    vault_key,
+                    s.epoch,
+                    s.tenant_id,
+                    s.client_id,
+                )
+            });
+            cycle_until(&relay, "listening", |r| r.open_streams == 1).await;
+            let off = || {
+                let runtime = runtime.clone();
+                tokio::task::spawn_blocking(move || turn_off(&runtime))
+            };
+            let (refused, running) = {
+                let _deny = Refusing::now(&REFUSE_READS);
+                let refused = off().await.unwrap();
+                (refused, runtime.lock().unwrap().drain.is_some())
+            };
+            relay.lock().unwrap().asked.clear();
+            cycle_until(&relay, "still pulling", |r| {
+                r.asked.iter().any(|p| p == "/sync/pull")
+            })
+            .await;
+            let on = load_session().unwrap().unwrap().sync_enabled;
+            let session = off().await.unwrap();
+            let stopped = runtime.lock().unwrap().drain.is_none();
+            clear_session().unwrap();
+            assert_eq!(refused.err().as_deref(), Some(cache::STORAGE_UNREADABLE));
+            assert!(running && on);
+            assert!(!session.unwrap().sync_enabled);
+            assert!(stopped);
+        }
+
+        /// The person refused at launch and then signed in or did something else in sync, which
+        /// got its answer. Sync starts without Try again.
+        #[cfg(unix)]
+        #[tokio::test(flavor = "multi_thread")]
+        async fn after_a_refusal_at_launch_anything_the_person_does_lets_sync_start() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            reset_cache_for_test();
+            let (url, relay) = serve(relay());
+            let (started, runtime, _dir) = launch_unreadable(url, 1, true, |_| {
+                REFUSE_READS.store(false, Ordering::SeqCst);
+                storage_readable(true);
+                storage_gate::before_command("sync_login_begin");
+            })
+            .await;
+            cycle_until(&relay, "pulled", |r| {
+                r.asked.iter().any(|p| p == "/sync/pull")
+            })
+            .await;
+            stop_sync(&runtime, clear_session).unwrap();
+            assert_eq!(started, 1);
         }
 
         /// The renewed tokens couldn't be saved, so the old ones aren't spent.
