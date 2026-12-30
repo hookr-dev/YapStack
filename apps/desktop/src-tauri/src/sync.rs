@@ -293,7 +293,8 @@ pub fn noting_the_person<R: tauri::Runtime>(
     }
 }
 
-/// Set by a test to make a read fail as if the person had clicked Deny.
+/// Set by a test to make a read fail as if the person had clicked Deny. Like the two below, only
+/// for a test that runs `tests::alone`.
 #[cfg(test)]
 static REFUSE_READS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The same for writes and deletes.
@@ -3093,6 +3094,32 @@ mod tests {
     /// that fill the slot or run the lanes hold this.
     pub(super) static SESSION_SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+    /// Whether this process runs only `test`. If not, runs it in one that does, and fails if it
+    /// fails there.
+    ///
+    /// For a test that makes the password storage unreadable or counts its uses. Both hold for the
+    /// whole process, so the test would disturb others, and what an earlier test left running
+    /// would be counted too. Alone, every use counts, on whatever thread it is.
+    pub(super) fn alone(test: &str) -> bool {
+        const ALONE: &str = "YAPSTACK_TEST_ALONE";
+        if std::env::var(ALONE).is_ok_and(|only| only == test) {
+            return true;
+        }
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([test, "--nocapture"])
+            .env(ALONE, test)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            run.status.success() && said.contains("test result: ok. 1 passed"),
+            "{test} in its own process: {}\n{said}{}",
+            run.status,
+            String::from_utf8_lossy(&run.stderr)
+        );
+        false
+    }
+
     #[test]
     fn applied_event_emitted_only_when_peer_rows_merged() {
         // Item 2 (R6): the drain fires `sync://applied` iff `applied > 0`. A clean/idle cycle
@@ -5236,7 +5263,8 @@ mod tests {
             clear_session().unwrap();
         }
 
-        /// Also forgets what is in memory when it can't be read.
+        /// Also forgets what is in memory when it can't be read. Only for a test that runs
+        /// [`alone`].
         #[cfg(unix)]
         fn storage_readable(yes: bool) {
             use std::os::unix::fs::PermissionsExt;
@@ -5293,6 +5321,9 @@ mod tests {
         #[cfg(unix)]
         #[tokio::test(flavor = "multi_thread")]
         async fn sync_starts_once_by_itself_when_storage_can_be_read_again() {
+            if !alone("sync_starts_once_by_itself_when_storage_can_be_read_again") {
+                return;
+            }
             let _slot = SESSION_SLOT.lock().await;
             use_test_store();
             let (url, relay) = serve(relay());
@@ -5311,6 +5342,9 @@ mod tests {
         async fn recordings_saved_while_storage_cannot_be_read_are_uploaded_later() {
             const SESSION: &str = "22222222222222222222222222222222";
             const DICTATION: &str = "33333333333333333333333333333333";
+            if !alone("recordings_saved_while_storage_cannot_be_read_are_uploaded_later") {
+                return;
+            }
             let _slot = SESSION_SLOT.lock().await;
             use_test_store();
             let (url, relay) = serve(relay());
@@ -5407,6 +5441,9 @@ mod tests {
         #[cfg(unix)]
         #[tokio::test(flavor = "multi_thread")]
         async fn sync_stopped_while_storage_cannot_be_read_stays_off() {
+            if !alone("sync_stopped_while_storage_cannot_be_read_stays_off") {
+                return;
+            }
             let _slot = SESSION_SLOT.lock().await;
             use_test_store();
             let (url, relay) = serve(relay());
@@ -5421,6 +5458,9 @@ mod tests {
         #[cfg(unix)]
         #[tokio::test(flavor = "multi_thread")]
         async fn after_a_refusal_at_launch_only_try_again_starts_sync() {
+            if !alone("after_a_refusal_at_launch_only_try_again_starts_sync") {
+                return;
+            }
             let _slot = SESSION_SLOT.lock().await;
             use_test_store();
             reset_cache_for_test();
@@ -5475,6 +5515,9 @@ mod tests {
 
         #[tokio::test(flavor = "multi_thread")]
         async fn the_status_poll_and_the_launch_fingerprint_never_ask() {
+            if !alone("the_status_poll_and_the_launch_fingerprint_never_ask") {
+                return;
+            }
             let _slot = SESSION_SLOT.lock().await;
             let (_, relay) = signed_in_here().await;
             let before = COULD_ASK.load(Ordering::SeqCst);
@@ -5483,9 +5526,12 @@ mod tests {
             reset_cache_for_test();
             let status = sync_status().await;
             let after_poll = COULD_ASK.load(Ordering::SeqCst);
-            // The same read asks when it isn't one of those two.
+            // The same read asks when it isn't one of those two, and counts on any thread.
             reset_cache_for_test();
-            load_session().unwrap();
+            tokio::task::spawn_blocking(load_session)
+                .await
+                .unwrap()
+                .unwrap();
             let after_other = COULD_ASK.load(Ordering::SeqCst);
             clear_session().unwrap();
             assert_eq!(fingerprint, None);
@@ -5502,6 +5548,9 @@ mod tests {
         /// The refusal is of something else than the sign-in, which stays in memory.
         #[tokio::test(flavor = "multi_thread")]
         async fn the_status_says_so_right_after_a_refusal_until_the_person_asks() {
+            if !alone("the_status_says_so_right_after_a_refusal_until_the_person_asks") {
+                return;
+            }
             let _slot = SESSION_SLOT.lock().await;
             let (_, relay) = signed_in_here().await;
             load_session().unwrap();
@@ -5534,6 +5583,9 @@ mod tests {
         /// A write reads first, so it can bring up the prompt as well.
         #[tokio::test]
         async fn a_refused_write_is_final_too() {
+            if !alone("a_refused_write_is_final_too") {
+                return;
+            }
             let _slot = SESSION_SLOT.lock().await;
             use_test_store();
             reset_cache_for_test();
@@ -5556,6 +5608,9 @@ mod tests {
         /// the handler that all commands come through.
         #[tokio::test]
         async fn a_command_of_the_person_asks_again_and_the_apps_own_do_not() {
+            if !alone("a_command_of_the_person_asks_again_and_the_apps_own_do_not") {
+                return;
+            }
             let _slot = SESSION_SLOT.lock().await;
             use_test_store();
             reset_cache_for_test();
@@ -5606,6 +5661,9 @@ mod tests {
         /// Turning sync off fails while the storage can't be used, and then sync goes on.
         #[tokio::test(flavor = "multi_thread")]
         async fn sync_that_could_not_be_turned_off_goes_on() {
+            if !alone("sync_that_could_not_be_turned_off_goes_on") {
+                return;
+            }
             let _slot = SESSION_SLOT.lock().await;
             use_test_store();
             reset_cache_for_test();
@@ -5678,6 +5736,9 @@ mod tests {
         #[cfg(unix)]
         #[tokio::test(flavor = "multi_thread")]
         async fn after_a_refusal_at_launch_anything_the_person_does_lets_sync_start() {
+            if !alone("after_a_refusal_at_launch_anything_the_person_does_lets_sync_start") {
+                return;
+            }
             let _slot = SESSION_SLOT.lock().await;
             use_test_store();
             reset_cache_for_test();
@@ -5700,6 +5761,9 @@ mod tests {
         #[cfg(unix)]
         #[tokio::test(flavor = "multi_thread")]
         async fn a_sign_in_that_cannot_be_saved_is_not_renewed() {
+            if !alone("a_sign_in_that_cannot_be_saved_is_not_renewed") {
+                return;
+            }
             let _slot = SESSION_SLOT.lock().await;
             use_test_store();
             reset_cache_for_test();
@@ -5741,6 +5805,9 @@ mod tests {
         #[cfg(unix)]
         #[tokio::test(flavor = "multi_thread")]
         async fn storage_that_cannot_be_read_signs_nobody_out() {
+            if !alone("storage_that_cannot_be_read_signs_nobody_out") {
+                return;
+            }
             let _slot = SESSION_SLOT.lock().await;
             use_test_store();
             let (url, relay) = serve(relay());

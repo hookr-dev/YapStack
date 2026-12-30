@@ -499,6 +499,9 @@ async fn a_device_that_may_not_is_told_why() {
 /// doesn't make the code that was shown void.
 #[tokio::test]
 async fn a_renewal_without_readable_storage_says_so() {
+    if !tests::alone("a_renewal_without_readable_storage_says_so") {
+        return;
+    }
     let _slot = tests::SESSION_SLOT.lock().await;
     let _relay = device();
     let s = load_session().unwrap().unwrap();
