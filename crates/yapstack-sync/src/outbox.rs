@@ -454,14 +454,13 @@ struct TriedSoFar {
 }
 
 impl TriedSoFar {
-    /// Starts over if the keys are others, or if rows were taken out by someone else: then a new
-    /// row can get the number of one that was tried.
-    fn load(conn: &Connection, keys: String, newest: i64) -> Result<Self, SyncError> {
+    /// Starts over if the keys are others.
+    fn load(conn: &Connection, keys: String) -> Result<Self, SyncError> {
         let saved = state::get_meta(conn, K_QUARANTINE_TRIED)?;
         let same = saved.as_deref().and_then(|s| {
             let mut parts = s.splitn(3, ' ');
             let (through, refused) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
-            (parts.next()? == keys && through <= newest).then_some((through, refused))
+            (parts.next()? == keys).then_some((through, refused))
         });
         let (through, refused) = same.unwrap_or_default();
         Ok(Self {
@@ -505,11 +504,10 @@ async fn retry_quarantine_with_new_keys(
         return Ok(None);
     };
     ensure_crypto_quarantine_table(conn)?;
-    let newest = newest_unreadable(conn)?;
-    if newest == 0 {
+    if newest_unreadable(conn)? == 0 {
         return Ok(None);
     }
-    let mut so_far = TriedSoFar::load(conn, keys, newest)?;
+    let mut so_far = TriedSoFar::load(conn, keys)?;
     let mut error = None;
     if so_far.refused > 0 {
         match try_next_unreadable(conn, cipher, so_far.refused - 1)? {
