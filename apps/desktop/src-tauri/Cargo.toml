@@ -116,6 +116,7 @@ sync = [
     "dep:objc2",
     "dep:objc2-foundation",
     "dep:objc2-local-authentication",
+    "dep:security-framework",
     "dep:reqwest",
     "dep:sha2",
     "dep:idna",
@@ -192,6 +193,9 @@ block2 = "0.6"
 # CoreAudio FFI for the dictation duck feature (system_volume module).
 # Same version pinned in yapstack-audio so cargo deduplicates the build.
 coreaudio-sys = { version = "0.2", default-features = false, features = ["core_audio"] }
+# The keychain's error codes, and reading it without a system prompt. The version `keyring` uses,
+# so that its errors can be recognised.
+security-framework = { version = "3", optional = true }
 # Touch ID for the pairing identity check (CRYPTO_SPEC PD1). The objc2 family is already in
 # the tree through tauri; same versions so cargo deduplicates them.
 objc2 = { version = "0.6", optional = true }

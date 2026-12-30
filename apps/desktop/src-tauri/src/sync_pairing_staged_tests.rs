@@ -84,7 +84,7 @@ async fn yes_while_offline_keeps_the_question() {
     let (number, _) = staged_at(&url).await;
     relay.lock().unwrap().renewal_unreachable = true;
     assert_eq!(answer_yes().await, Err(YesStopped::Offline));
-    assert_eq!(staged_question().unwrap().number, number);
+    assert_eq!(staged_question().unwrap().unwrap().number, number);
     assert!(load_session().unwrap().is_none());
     finish();
 }
@@ -283,7 +283,7 @@ async fn at_start_a_waiting_question_stays() {
     let (number, _) = staged_at(&url).await;
     apply_start_rules();
     settle().await;
-    assert_eq!(staged_question().unwrap().number, number);
+    assert_eq!(staged_question().unwrap().unwrap().number, number);
     assert!(relay.lock().unwrap().signed_out.is_empty());
     // After thirty days it goes.
     let mut r = load_staged().unwrap().unwrap();
@@ -677,7 +677,7 @@ async fn a_confirmed_record_is_not_asked_again() {
     let mut r = load_staged().unwrap().unwrap();
     r.confirmed = true;
     write_staged(&r).unwrap();
-    assert!(staged_question().is_none());
+    assert!(staged_question().unwrap().is_none());
     assert_eq!(answer_yes().await, Err(YesStopped::PairAgain));
     assert!(relay.lock().unwrap().renewals.is_empty());
     finish();
@@ -756,6 +756,7 @@ async fn at_start_an_unreadable_record_is_deleted() {
     write_unreadable_staged();
     assert!(load_staged().is_err());
     assert!(has_staged(), "counts until it is settled");
+    assert!(staged_question().unwrap().is_none(), "nothing to ask");
     apply_start_rules();
     assert!(matches!(load_staged(), Ok(None)));
     finish();
@@ -793,7 +794,7 @@ async fn a_question_outlasts_storage_that_cannot_be_read() {
         "Couldn't read this device's password storage. Try again."
     );
     settle().await;
-    assert_eq!(staged_question().unwrap().number, number);
+    assert_eq!(staged_question().unwrap().unwrap().number, number);
     assert!(relay.lock().unwrap().renewals.is_empty());
     mend(KEYCHAIN_ACCOUNT, session);
     answer_yes().await.unwrap();
@@ -813,10 +814,13 @@ async fn a_record_outlasts_a_store_that_cannot_be_read() {
     std::fs::write(dev_store_path(), "{bad").unwrap();
     apply_start_rules();
     assert_eq!(answer_yes().await, Err(YesStopped::StorageUnreadable));
+    assert_eq!(staged_question().err().as_deref(), Some(STORAGE_UNREADABLE));
     settle().await;
     std::fs::write(dev_store_path(), good).unwrap();
     reset_cache_for_test();
-    assert_eq!(staged_question().unwrap().number, number);
+    assert_eq!(staged_question().unwrap().unwrap().number, number);
+    answer_yes().await.unwrap();
+    assert!(staged_question().unwrap().is_none());
     assert!(relay.lock().unwrap().signed_out.is_empty());
     finish();
 }
@@ -852,7 +856,7 @@ async fn a_question_outlasts_storage_that_fails_while_yes_renews() {
             assert_eq!(yes.await.unwrap(), Err(YesStopped::StorageUnreadable));
             mend(KEYCHAIN_ACCOUNT, was);
         }
-        assert_eq!(staged_question().unwrap().number, number);
+        assert_eq!(staged_question().unwrap().unwrap().number, number);
         assert!(load_session().unwrap().is_none());
     }
     relay.lock().unwrap().hold = None;

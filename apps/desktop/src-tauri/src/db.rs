@@ -1520,6 +1520,36 @@ mod tests {
         }
     }
 
+    /// A launch that can't read who this device is leaves an interrupted recording for the next
+    /// launch that can.
+    #[test]
+    fn an_interrupted_recording_waits_for_a_launch_that_knows_this_device() {
+        for synced in [true, false] {
+            let conn = migrated_conn();
+            if synced {
+                mark_crr_prepared(&conn);
+            }
+            for (id, owner) in [("own", ME), ("peer", PEER)] {
+                insert_recording_owned(&conn, id, "datetime('now')", Some(owner));
+                insert_segment(&conn, &format!("{id}-text"), id, "datetime('now')");
+            }
+
+            for _ in 0..2 {
+                assert_eq!(close_orphaned_recordings(&conn, None), None);
+                assert_eq!(session_status(&conn, "own"), "recording");
+            }
+            let found = close_orphaned_recordings(&conn, Some(ME));
+
+            assert_eq!(found.map(|r| r.session_id).as_deref(), Some("own"));
+            assert_eq!(session_status(&conn, "own"), "completed");
+            assert_eq!(session_status(&conn, "peer"), "recording");
+            let texts: i64 = conn
+                .query_row("SELECT count(*) FROM segments", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(texts, 2);
+        }
+    }
+
     #[test]
     fn close_orphaned_recordings_crr_prepared_with_fingerprint_runs_owner_scoped_rule() {
         // Production entry on a CRR-prepared DB with `me = Some(fp)`: the real owner-scoped

@@ -472,6 +472,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::stats::get_call_stats,
             sync::sync_probe,
             sync::sync_status,
+            sync::sync_try_storage_again,
             sync::sync_signup,
             sync::sync_login_begin,
             sync::sync_login_finish,
