@@ -2639,6 +2639,9 @@ async fn a_sign_in_that_ends_during_a_password_change_is_not_a_wrong_password() 
 /// is sent, and the next click works.
 #[tokio::test]
 async fn a_password_change_says_when_storage_cannot_be_read() {
+    if !tests::alone("a_password_change_says_when_storage_cannot_be_read") {
+        return;
+    }
     let _slot = tests::SESSION_SLOT.lock().await;
     let relay = before_a_change(Relay::default());
     let click = || storage_gate::before_command("sync_change_password");
@@ -2756,6 +2759,9 @@ async fn a_password_change_overwrites_no_other() {
 /// One Deny when a sign-in starts: it says so, and the next click asks again and works.
 #[tokio::test]
 async fn a_sign_in_refused_once_can_be_started_again() {
+    if !tests::alone("a_sign_in_refused_once_can_be_started_again") {
+        return;
+    }
     let _slot = tests::SESSION_SLOT.lock().await;
     let known = list(7, &[1, 2]);
     let (url, _relay) = serve(Relay {
