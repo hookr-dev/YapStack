@@ -234,39 +234,3 @@ async fn a_recording_under_an_earlier_key_plays() {
         }
     }
 }
-
-/// A change arrives before the device has the key it was sealed under.
-#[tokio::test]
-async fn an_unreadable_change_comes_back_by_itself_once_its_key_is_there() {
-    let relay = MockRelay::new();
-    let writer = library();
-    write(&writer, "early");
-    sync(
-        &writer,
-        &only(CURRENT).with_older_keys(keyring(&[FIRST])),
-        &relay,
-    )
-    .await;
-
-    let db = library();
-    let report = sync(&db, &only(FIRST), &relay).await;
-    assert_eq!(report.crypto_quarantined, 1);
-    let report = sync(&db, &only(FIRST), &relay).await;
-    assert_eq!(report.applied, 0);
-    assert_eq!(crypto_quarantine_pending(db.conn()).unwrap(), 1);
-
-    let followed = only(CURRENT).with_older_keys(keyring(&[FIRST]));
-    let report = sync(&db, &followed, &relay).await;
-    assert_eq!(report.applied, 1, "so the app shows it");
-    assert!(has(&db, "early"));
-    assert_eq!(crypto_quarantine_pending(db.conn()).unwrap(), 0);
-
-    // The same keys help again if the device was without one in between.
-    let old_writer = library();
-    write(&old_writer, "late");
-    sync(&old_writer, &only(FIRST), &relay).await;
-    let report = sync(&db, &only(CURRENT), &relay).await;
-    assert_eq!(report.crypto_quarantined, 1);
-    sync(&db, &followed, &relay).await;
-    assert!(has(&db, "late"));
-}

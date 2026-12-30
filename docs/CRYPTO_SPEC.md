@@ -2787,8 +2787,7 @@ The old `client_seq` can't be reused: the first push may have arrived with its a
 other bytes under that number are a `conflict`. If both copies arrive, the merge gives the same
 result.
 
-**Quarantined changes** are retried when a key is added. (Built: the engine does it in every cycle
-whose keys are others than at the last try, before it pulls, so no caller has to.)
+**Quarantined changes** are retried when a key is added.
 
 **A relay restored from before a rotation** has the old wraps, the old code and the removed device
 again. The device stops and asks for the password **in place**. The app MUST NOT ask the user to
