@@ -362,3 +362,25 @@ async fn a_device_with_one_key_tries_nothing_again_by_itself() {
     assert!(!has(&db, "unreadable"));
     assert_eq!(crypto_quarantine_pending(db.conn()).unwrap(), 1);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_try_that_stops_with_an_error_does_not_stop_the_pull() {
+    let relay = MockRelay::new();
+    let db = library();
+    sent(&relay, CURRENT, "early").await;
+    sync(&db, &only(FIRST), &relay).await;
+    sent(&relay, CURRENT, "next").await;
+    db.conn()
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON kv WHEN NEW.id='early' \
+             BEGIN SELECT RAISE(ABORT,'refused'); END;",
+        )
+        .unwrap();
+
+    let followed = only(CURRENT).with_older_keys(keyring(&[FIRST]));
+    sync(&db, &followed, &relay).await;
+    assert!(has(&db, "next") && !has(&db, "early"));
+    db.conn().execute_batch("DROP TRIGGER refuse;").unwrap();
+    sync(&db, &followed, &relay).await;
+    assert!(has(&db, "early"));
+}
