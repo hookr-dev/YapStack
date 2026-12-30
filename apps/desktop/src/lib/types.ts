@@ -709,6 +709,18 @@ async syncStatus() : Promise<Result<SyncStatusDto, string>> {
 }
 },
 /**
+ * The person clicked Try again. Reads the password storage if it couldn't be read, which may
+ * bring up the system's prompt again, and starts sync if it still waits for that.
+ */
+async syncTryStorageAgain() : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_try_storage_again") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Create the account (§3.2 signup). Derives auth+master keys from the password, mints a
  * random vault key and a CSPRNG recovery code, wraps the vault key under BOTH the master
  * key and the recovery key (committing envelopes, §4.2/§6.2), authors the epoch-0 signed
@@ -1046,10 +1058,16 @@ async syncPairStartAsNewDevice() : Promise<Result<null, string>> {
 }
 },
 /**
- * N: the question in step 14, while a paired session waits for it.
+ * N: the question in step 14, while a paired session waits for it. An error means that the
+ * storage couldn't be read, so it isn't known whether one waits.
  */
-async syncPairedQuestion() : Promise<StagedQuestionDto | null> {
-    return await TAURI_INVOKE("sync_paired_question");
+async syncPairedQuestion() : Promise<Result<StagedQuestionDto | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_paired_question") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 },
 /**
  * N: Yes. The session is published; sync is then turned on as after a sign-in.

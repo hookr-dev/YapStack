@@ -1511,7 +1511,10 @@ async fn leaving_after_staging_keeps_the_question() {
     cancel_new().await;
     tokio::time::sleep(Duration::from_millis(2500)).await;
     assert!(relay.lock().unwrap().signed_out.is_empty());
-    assert_eq!(pairing_staged::staged_question().unwrap().number, number);
+    assert_eq!(
+        pairing_staged::staged_question().unwrap().unwrap().number,
+        number
+    );
     wait_trusted(|s| matches!(s, TrustedPairingDto::Added { finished: true, .. })).await;
     cancel_trusted().await;
     forget_pairings().await;
