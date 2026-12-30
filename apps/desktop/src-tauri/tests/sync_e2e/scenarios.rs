@@ -13,7 +13,7 @@ use serde_json::json;
 
 use crate::world::{ensure, own_entry, text, wav, workspace, Account, Dev, Report, World, QUIET};
 
-type Scenario = fn(&mut World, &mut Report) -> Result<(), String>;
+pub type Scenario = fn(&mut World, &mut Report) -> Result<(), String>;
 
 pub const ALL: &[(&str, Scenario)] = &[
     ("two-devices", two_devices),
@@ -35,8 +35,8 @@ pub const ALL: &[(&str, Scenario)] = &[
     ("relay-replaced", relay_replaced),
 ];
 
-const SOON: Duration = Duration::from_secs(60);
-const LATER: Duration = Duration::from_secs(300);
+pub const SOON: Duration = Duration::from_secs(60);
+pub const LATER: Duration = Duration::from_secs(300);
 
 /// A device that opens a path outside its folder must die, or no scenario runs.
 pub fn isolation(w: &mut World) -> Result<(), String> {
@@ -139,7 +139,7 @@ fn search_works(w: &World, r: &mut Report, url: &str, account: &Account) -> Resu
     Ok(())
 }
 
-fn has(w: &mut World, dev: Dev, session: &str, title: &str) -> Result<(), String> {
+pub fn has(w: &mut World, dev: Dev, session: &str, title: &str) -> Result<(), String> {
     has_body(w, dev, session, title, &format!("body of {title}"))
 }
 
@@ -335,7 +335,7 @@ fn recording(w: &mut World, r: &mut Report) -> Result<(), String> {
 
 /// Wait until the device says its recordings are safe, then check that the file really is in
 /// the relay's storage.
-fn uploaded(w: &mut World, dev: Dev, url: &str, part: &str) -> Result<(), String> {
+pub fn uploaded(w: &mut World, dev: Dev, url: &str, part: &str) -> Result<(), String> {
     w.wait("the recording is uploaded", LATER, |w| {
         let status = w.on(dev).status()?;
         Ok(status["audioUploadOutstanding"] == json!(0)

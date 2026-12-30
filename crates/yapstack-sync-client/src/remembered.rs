@@ -352,4 +352,29 @@ mod tests {
             assert_eq!(record(&store, s).unwrap().known == Known::Joined, kept);
         }
     }
+
+    /// A record that can't be read must not pass as an empty one: the notices in it would be lost
+    /// the next time it is saved.
+    #[test]
+    fn a_damaged_record_is_not_taken_for_an_empty_one() {
+        let s = sample_session();
+        let entry = |prefix| account_entry(prefix, &s.server_url, &s.email);
+
+        let store = MemoryStore::default();
+        store.set(&entry(ADDED_PREFIX), "[{").unwrap();
+        assert!(added_devices(&store, &s).is_err());
+        let new = AnchorMember {
+            fingerprint: "NEW".into(),
+            label: "New Mac".into(),
+        };
+        assert!(note_added(&store, &s, Some(&[]), &[new]).is_err());
+        let kept = store.get(&entry(ADDED_PREFIX)).unwrap();
+        assert_eq!(kept.as_deref(), Some("[{"));
+
+        store.set(&entry("recovery-code-v1:"), "{").unwrap();
+        assert!(record(&store, &s).is_err());
+        note_joined(&store, &s);
+        let kept = store.get(&entry("recovery-code-v1:")).unwrap();
+        assert_eq!(kept.as_deref(), Some("{"));
+    }
 }

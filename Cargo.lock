@@ -8746,6 +8746,7 @@ dependencies = [
  "reqwest 0.12.28",
  "rusqlite",
  "same-file",
+ "security-framework 3.5.1",
  "serde",
  "serde_json",
  "sha2 0.11.3",

@@ -607,28 +607,31 @@ pub async fn recover(
     Ok(session)
 }
 
+/// What to say to someone who waits, when the sign-in couldn't be renewed.
+fn not_renewed(failure: RefreshFailure) -> String {
+    match failure {
+        RefreshFailure::Rejected(_) => SIGN_IN_EXPIRED.to_string(),
+        RefreshFailure::Transient(e) if e == STORAGE_UNREADABLE => e,
+        RefreshFailure::Network(e) | RefreshFailure::Transient(e) => {
+            tracing::warn!("sync: the sign-in couldn't be renewed: {e}");
+            UNREACHABLE.to_string()
+        }
+    }
+}
+
 /// Change the account password (CRYPTO_SPEC §4.3 as amended by A9). Re-derives the
 /// auth/master split from the NEW password under the account's EXISTING `salt_enc` (so
 /// every known device's C3 salt baseline stays valid), re-wraps the vault key under the
 /// new master key, and uploads the new second-hash input + wrap. `current_password` is
 /// required for re-authentication except within 15 minutes of a recovery-code sign-in
 /// (the forgotten-password case). Nothing changes locally except a renewed sign-in: the
-/// salt and vault key stay. A lost reply is sorted out by `http_change_password`. NEVER sends the password / master_key / vault_key.
+/// salt and vault key stay. A lost reply or an ended sign-in is sorted out
+/// by `change_password_renewing`. NEVER sends the password / master_key / vault_key.
 pub async fn change_password(
     app: &RenewalHost<impl SessionStore, impl Fn(&Session, &str)>,
     current_password: Option<String>,
     new_password: String,
 ) -> Result<(), String> {
-    load_session(&app.store)?.ok_or_else(|| "Sign in first.".to_string())?;
-    // First of all, so that a 401 below is about the password and not about an old access token.
-    match refresh_access_token(app).await {
-        Ok(_) => {}
-        Err(RefreshFailure::Rejected(_)) => return Err(SIGN_IN_EXPIRED.to_string()),
-        Err(RefreshFailure::Network(e) | RefreshFailure::Transient(e)) => {
-            tracing::warn!("sync: no password change without a renewed sign-in: {e}");
-            return Err(UNREACHABLE.to_string());
-        }
-    }
     let session = load_session(&app.store)?.ok_or_else(|| "Sign in first.".to_string())?;
     let salt_b64 = session
         .salt_enc_b64
@@ -665,7 +668,10 @@ pub async fn change_password(
         wrapped_vault_key_password: B64.encode(&wrapped_pw),
         vault_key_epoch: session.epoch,
     };
-    match http_change_password(&session, &change, app.timeout).await {
+    let said = change_password_renewing(app, &session, &change)
+        .await
+        .map_err(not_renewed)?;
+    match said {
         PasswordChange::Done => Ok(()),
         PasswordChange::NoReply => Err(UNREACHABLE.to_string()),
         PasswordChange::NotAuthorized if !recovered => {

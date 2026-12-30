@@ -21,6 +21,7 @@ import {
   formatBytes,
   isCommandNotFound,
   isSelfPending,
+  passwordChange,
   syncCommands,
   type AudioCacheStats,
   type DeviceRosterEntry,
@@ -128,7 +129,7 @@ export function SyncTab() {
     syncCommands
       .pairedQuestion()
       .then((q) => live && setPairedWaiting(!!q))
-      .catch(() => live && setPairedWaiting(false));
+      .catch(() => {}); // not known, so what the page says stays
     return () => {
       live = false;
     };
@@ -352,7 +353,10 @@ function stageOf(status: SyncStatus | null, devices: KnownDevices): SyncStage {
 
 /** The saved sign-in couldn't be read, so "signed out" below may be wrong. */
 function StatusCheckFailed({ reason, onRetry }: { reason: string; onRetry: () => Promise<void> }) {
-  const retry = useAttempt(onRetry);
+  const retry = useAttempt(async () => {
+    await syncCommands.tryStorageAgain();
+    await onRetry();
+  });
   return (
     <SettingsSection id="sync">
       <div role="alert">
@@ -518,7 +522,10 @@ function ChangePasswordDialog() {
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [next2, setNext2] = useState("");
-  const [busy, setBusy] = useState(false);
+  // One change at a time, also when this was left and opened again meanwhile.
+  const [running] = useState(passwordChange);
+  const [busy, setBusy] = useState(running !== null);
+  useEffect(() => void running?.then(() => setBusy(false)), [running]);
   const [error, setError] = useState<string | null>(null);
   // Without a connection a change can take minutes, so the dialog can be closed meanwhile.
   const closed = useRef(true);

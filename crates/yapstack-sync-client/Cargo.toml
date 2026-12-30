@@ -38,6 +38,11 @@ tracing = { workspace = true }
 uuid = { workspace = true }
 zeroize = "1"
 
+# Against a running relay, so only by hand: docs/DEVELOPMENT.md.
+[[test]]
+name = "key_change_relay"
+required-features = ["test-support"]
+
 [target."cfg(unix)".dependencies]
 # A clock that runs on while the device sleeps.
 libc = "0.2"

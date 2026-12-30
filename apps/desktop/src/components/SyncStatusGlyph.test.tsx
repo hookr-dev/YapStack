@@ -246,6 +246,23 @@ describe("SyncStatusGlyph — device approval ceremony", () => {
 });
 
 describe("SyncStatusGlyph — interaction", () => {
+  it("password storage that can't be read shows an error that leads to the Sync settings", async () => {
+    const setSettingsRequest = vi.fn();
+    const navigateTo = vi.fn();
+    seed({ status: null });
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "sync_status") throw "Couldn't read this device's password storage. Try again.";
+      return null;
+    });
+    useAppStore.setState({ setSettingsRequest, navigateTo });
+
+    const { container } = await renderSettled();
+    await waitFor(() => expect(container.querySelector(".text-destructive")).toBeInTheDocument());
+    await userEvent.click(screen.getByRole("button"));
+    expect(setSettingsRequest).toHaveBeenCalledWith("sync");
+    expect(navigateTo).toHaveBeenCalledWith("settings");
+  });
+
   it("click requests the Sync settings tab and navigates to settings", async () => {
     const setSettingsRequest = vi.fn();
     const navigateTo = vi.fn();
