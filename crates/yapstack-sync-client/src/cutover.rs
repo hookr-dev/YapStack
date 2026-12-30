@@ -51,6 +51,47 @@ pub fn cutover_staging_path(live_db: &Path) -> PathBuf {
     live_db.with_file_name("yapstack.db.crr-staging")
 }
 
+/// Where a rollback puts the converted library while it restores the original.
+pub fn failed_db_path(live_db: &Path) -> PathBuf {
+    live_db.with_file_name("yapstack.db.crr-cutover-failed")
+}
+
+/// SQLite's own rollback journal for `db`, not the cutover's.
+pub fn rollback_journal_path(db: &Path) -> PathBuf {
+    let mut path = db.as_os_str().to_owned();
+    path.push("-journal");
+    path.into()
+}
+
+/// Move the converted library's `-journal`, if a full disk left one, from the live path to
+/// beside the converted library. SQLite would undo its changes in whatever file is at the live
+/// path next, and wreck it. Call it once the converted library is gone from there, and before
+/// the original is put back. The original has no such file: it was closed in WAL mode.
+pub fn set_leftover_journal_aside(live_db: &Path) -> std::io::Result<()> {
+    let aside = rollback_journal_path(&failed_db_path(live_db));
+    match rename_when_free(&rollback_journal_path(live_db), &aside, &|| {}) {
+        Ok(()) => {
+            fsync_live_dir(live_db);
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Put the converted library back at the live path after the original couldn't be. Its
+/// `-journal` goes first, so that the library is never there without it.
+pub fn put_converted_back(live_db: &Path) -> std::io::Result<()> {
+    let failed = failed_db_path(live_db);
+    let journal = rollback_journal_path(live_db);
+    match rename_when_free(&rollback_journal_path(&failed), &journal, &|| {}) {
+        Ok(()) => fsync_live_dir(live_db),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    rename_when_free(&failed, live_db, &|| {})
+}
+
 // ----- Durable cutover journal + crash-safe boot recovery (F1) -----
 //
 // The cutover swaps two files with two non-atomic `rename`s (live→backup, then
@@ -185,6 +226,7 @@ pub fn timestamp_suffix() -> u64 {
 /// via a temp file + atomic rename, and the directory is fsynced.
 pub fn copy_into_live(src: &Path, live: &Path) -> std::io::Result<()> {
     remove_sidecars(live);
+    set_leftover_journal_aside(live)?;
     let mut tmp_os = live.as_os_str().to_owned();
     tmp_os.push(".recover-tmp");
     let tmp = PathBuf::from(tmp_os);
@@ -227,6 +269,7 @@ pub fn clear_readonly(path: &Path) -> std::io::Result<()> {
 /// Move `src` (a scratch staging file, safe to consume) INTO the live path atomically.
 pub fn rename_into_live(src: &Path, live: &Path) -> std::io::Result<()> {
     remove_sidecars(live);
+    set_leftover_journal_aside(live)?;
     rename_when_free(src, live, &|| {})?;
     fsync_live_dir(live);
     Ok(())
@@ -969,11 +1012,21 @@ pub fn rollback_to_backup(
     // checkpoint gate could refuse to drop and re-strand the handles.
     db_service.discard_pool();
     // Move the (now-CRR) failed live aside, then restore the byte-identical backup.
-    let failed = live_db.with_file_name("yapstack.db.crr-cutover-failed");
+    let failed = failed_db_path(live_db);
     remove_db_files(&failed);
     let moved_aside = rename_when_free(live_db, &failed, &|| {}).is_ok();
     remove_sidecars(live_db);
-    let restored = rename_when_free(backup, live_db, &|| {});
+    let cleared = if moved_aside {
+        set_leftover_journal_aside(live_db)
+    } else if presence(&rollback_journal_path(live_db)) == Presence::Absent {
+        Ok(())
+    } else {
+        // The converted library is still there and needs its -journal, so both stay.
+        Err(std::io::Error::other(
+            "the converted library couldn't be moved aside",
+        ))
+    };
+    let restored = cleared.and_then(|()| rename_when_free(backup, live_db, &|| {}));
     let rolled_back = restored.is_ok();
     match restored {
         // Only NOW is the scratch copy redundant: the pre-sync original is back at the
@@ -984,7 +1037,7 @@ pub fn rollback_to_backup(
             // scratch we just moved aside is the user's CURRENT data — never delete it.
             // Put it back at the live path if we can; otherwise leave it where it is and
             // name the exact path that holds it.
-            if moved_aside && rename_when_free(&failed, live_db, &|| {}).is_ok() {
+            if moved_aside && put_converted_back(live_db).is_ok() {
                 tracing::error!(
                     "sync: CRITICAL — cutover rollback could not restore the backup {} → {}: {e}; \
                      the post-cutover DB was moved back into place at {} and the pre-sync data is \
@@ -1229,5 +1282,139 @@ mod tests {
         let mode = std::fs::metadata(&live).unwrap().permissions().mode();
         assert_eq!(mode & 0o200, 0o200, "the restored live DB must be writable");
         assert_eq!(mode & 0o022, 0, "…for the OWNER only, not the world");
+    }
+
+    /// An app that has let go of the library already, and opens it only to look at it.
+    struct Closed(PathBuf);
+
+    impl LibraryHost for Closed {
+        fn close_for_swap(&self) -> rusqlite::Result<()> {
+            Ok(())
+        }
+        fn reopen(&self) -> rusqlite::Result<()> {
+            Connection::open(&self.0)?.query_row("SELECT count(*) FROM sessions", [], |_| Ok(()))
+        }
+        fn discard_pool(&self) {}
+        fn pause_renumbering(&self) -> std::sync::MutexGuard<'_, ()> {
+            unreachable!("only the start of a cutover pauses it")
+        }
+    }
+
+    /// The library `path` as the disk filling up can leave it: swapped for a converted copy,
+    /// with a change to that copy cut short, so its `-journal` is waiting to undo it.
+    fn swapped_with_a_leftover_journal(path: &Path) {
+        std::fs::copy(path, cutover_staging_path(path)).unwrap();
+        std::fs::rename(path, backup_db_path(path)).unwrap();
+        std::fs::rename(cutover_staging_path(path), path).unwrap();
+        let db = CrsqlDb::open(path).unwrap();
+        db.conn()
+            .execute_batch("PRAGMA journal_mode=DELETE;")
+            .unwrap();
+        convert_library(db.conn()).unwrap();
+        // So little cache that the change reaches the file before it's committed.
+        db.conn()
+            .execute_batch(
+                "PRAGMA cache_size=1; BEGIN; \
+                 CREATE TABLE cut_short AS SELECT * FROM segments; \
+                 INSERT INTO cut_short (text) VALUES (hex(zeroblob(200000))); \
+                 UPDATE sessions SET title = 'cut short';",
+            )
+            .unwrap();
+        let journal = rollback_journal_path(path);
+        let cut_short = [path, &journal].map(|p| std::fs::read(p).unwrap());
+        drop(db);
+        std::fs::write(path, &cut_short[0]).unwrap();
+        std::fs::write(&journal, &cut_short[1]).unwrap();
+    }
+
+    fn titles(path: &Path) -> Vec<String> {
+        let conn = Connection::open(path).unwrap();
+        let intact: String = conn
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(intact, "ok");
+        let mut stmt = conn
+            .prepare("SELECT title FROM sessions ORDER BY id")
+            .unwrap();
+        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+        rows.collect::<rusqlite::Result<_>>().unwrap()
+    }
+
+    /// The disk filled up while the converted library was opened. The original comes back
+    /// without the `-journal` that belongs to the converted one.
+    #[test]
+    fn a_rollback_takes_the_converted_librarys_journal_away() {
+        let (_dir, path) = library();
+        let original = std::fs::read(&path).unwrap();
+        swapped_with_a_leftover_journal(&path);
+
+        let told = rollback_to_backup(
+            &path,
+            &backup_db_path(&path),
+            &Closed(path.clone()),
+            "injected".to_string(),
+        );
+
+        assert_eq!(told, "injected; rolled back");
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert_eq!(titles(&path), ["First", "Second"]);
+        assert!(!live_is_crr_prepared(&path).unwrap());
+        let failed = failed_db_path(&path);
+        for gone in [
+            rollback_journal_path(&path),
+            rollback_journal_path(&failed),
+            failed,
+        ] {
+            assert!(!gone.exists(), "{}", gone.display());
+        }
+    }
+
+    /// The same, with the app stopped before the original was back. The next launch puts it
+    /// there, and must not leave it beside that `-journal` either.
+    #[test]
+    fn recovery_takes_a_converted_librarys_journal_away() {
+        for cutover_journal in [true, false] {
+            let (_dir, path) = library();
+            let counts = all_user_table_row_counts(&path).unwrap();
+            swapped_with_a_leftover_journal(&path);
+            if cutover_journal {
+                test_journal(&path, CutoverPhase::SwapCompleted, counts);
+            }
+            std::fs::rename(&path, failed_db_path(&path)).unwrap();
+
+            recover_interrupted_cutover(&path).unwrap();
+
+            assert!(!rollback_journal_path(&path).exists());
+            assert_eq!(titles(&path), ["First", "Second"]);
+            assert!(!live_is_crr_prepared(&path).unwrap());
+        }
+    }
+
+    /// If the original can't be put back, the converted library stays, and stays readable: it
+    /// keeps the `-journal` it needs.
+    #[test]
+    fn a_rollback_that_fails_leaves_the_converted_library_its_journal() {
+        for blocked in [false, true] {
+            let (_dir, path) = library();
+            swapped_with_a_leftover_journal(&path);
+            let backup = backup_db_path(&path);
+            if blocked {
+                std::fs::create_dir(failed_db_path(&path)).unwrap(); // it can't be moved aside
+            } else {
+                std::fs::rename(&backup, path.with_extension("elsewhere")).unwrap();
+            }
+
+            let told = rollback_to_backup(
+                &path,
+                &backup,
+                &Closed(path.clone()),
+                "injected".to_string(),
+            );
+
+            assert!(!told.contains("rolled back"), "{told}");
+            assert_eq!(backup.exists(), blocked);
+            assert_eq!(titles(&path), ["First", "Second"]);
+            assert!(live_is_crr_prepared(&path).unwrap());
+        }
     }
 }

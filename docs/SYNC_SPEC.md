@@ -644,6 +644,9 @@ A newer app on an older relay is refused the retry, as before.
    journal is kept and the database stays closed until that recovery runs at the next
    launch. If that restore fails too, the app doesn't open a library at all, since that
    would create an empty one; it keeps the journal and tries again at the launch after.
+   A full disk can leave SQLite's own `-journal` of the converted file at the live path.
+   A rollback or recovery moves it aside with that file before the original goes back,
+   since SQLite would otherwise apply it to the original.
    An earlier backup is moved aside before the swap; if it can't be moved, the cutover
    stops. With the journal written, AI apps' new reads get "updating"; the cutover then
    waits up to 6 seconds for every other connection to the live file to close and keeps
