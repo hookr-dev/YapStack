@@ -151,8 +151,8 @@ impl Computer {
         Ok(followed)
     }
 
-    /// Push and pull with the keys it has now. Only [`Self::cycle`] checks what was sent: here the
-    /// relay is out of reach, refuses, or no key has changed yet.
+    /// Push and pull with the keys it has now. Only [`Self::cycle`] checks what was sent: where
+    /// a test calls this itself, the push fails, there is nothing to send, or no key has changed.
     async fn exchange(&self, every_key: bool) -> DrainReport {
         let s = self.session();
         self.proxy
