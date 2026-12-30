@@ -830,13 +830,21 @@ it on bootstrap; it cannot forge it (no vault key).
 >
 > - A roster with a device that any roster this install cached for the address and email
 >   no longer had, in any tenant and whether forgotten or not, always gets this prompt and
->   its separate confirmation. The device's own key is the one exception.
+>   its separate confirmation. The device's own key is the one exception. (Below: a device
+>   that is still signed in.)
 > - A forgotten cache still counts for the first roster of an account (counter 0, nil
 >   tenant), which cannot show its account, and for a roster of the forgotten tenant. With
 >   a password it also counts when the salt is the forgotten one, because a relay that serves
 >   an old roster must serve the salt that unwraps its vault key. A recovery code unwraps the
 >   vault key without the salt, so there the relay can choose tenant and salt freely, and
 >   only the first rule protects a removed device.
+>
+> **A device that is still signed in** has no such prompt when it follows a key change (§16.5) or
+> signs in again in place above epoch `0` with its key proven (§16.2). There, a removed device that
+> is on the furthest roster this install saved for the same account doesn't count as removed: this
+> install had already taken that roster. It still counts if that roster's devices aren't known, if
+> it can't be tied to a key this install holds, or if two saved rosters contradict each other at
+> that counter. Signing in after signing out, and pairing, always ask.
 >
 > A server that was really set up again and has moved past its first roster starts again
 > from trust on first use once the user has forgotten the account. One still on its first
@@ -2543,7 +2551,7 @@ It fetches `GET /account/keys` (§16.6) and changes nothing unless all of this h
 2. Each envelope opens with the key the one before it gave.
 3. The current list verifies under the last key, names that epoch and this account, lists this
    device with its own key, has a higher counter than the last list it saved, and brings back no
-   device it saw removed (§7.4). Devices it hasn't seen before get the "was added" notice (§15.9).
+   device it saw removed (§7.4, with its rule for a device that is still signed in). Devices it hasn't seen before get the "was added" notice (§15.9).
 4. `wrapped_keyring` opens under the last key and contains every key of the chain before it, with
    the same bytes.
 
@@ -2936,6 +2944,11 @@ place of the trust-model test of §15.13.
    to update, and the prompt is its only way out. Tested with a device that step 6 stopped after a
    restore and another key change: after the update it accepts, changes the key and syncs again,
    and loses nothing.
+   The prompt MUST also appear on a signed-in device when the list brings back a device this one saw
+   removed. It names that device and needs the separate confirmation of §7.4; nothing accepts it
+   automatically. A removed computer that is approved again keeps its key, so a device that slept
+   through that and a key change gets here honestly. Step 6 only stops it: it keeps its keys and
+   sends nothing.
    **Open, to decide in this step:** whether the prompt also appears when the new keyring is missing
    or doesn't open. §16.2 reads that way, because the proof is missing there too. Step 6 says that
    the earlier keys can't be opened and to ask whoever runs the relay.
