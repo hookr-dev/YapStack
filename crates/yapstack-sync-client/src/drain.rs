@@ -964,6 +964,7 @@ pub fn spawn_drain(
                     // failing to apply (FP1): that is a possible corruption signal, distinct from
                     // rows merely waiting for an app update, which stay Ok.
                     None => {
+                        UPLOAD_WAKES.clean_cycle(consecutive_errors);
                         fail_surface_step(&mut consecutive_errors, false);
                         let health = replay_health(report.replay_failed);
                         if DRAIN_HEALTH.set_if_changed(health.clone()) {

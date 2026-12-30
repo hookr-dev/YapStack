@@ -287,6 +287,27 @@ fn check_auth(resp: Response) -> Result<Response, SyncError> {
     Ok(resp.error_for_status()?)
 }
 
+/// Turn a 429 into [`SyncError::RateLimited`], unless it is the relay's `quota_exceeded`,
+/// which waiting doesn't clear and which stays an [`SyncError::Http`].
+async fn check_rate_limit(resp: Response) -> Result<Response, SyncError> {
+    if resp.status() != StatusCode::TOO_MANY_REQUESTS {
+        return Ok(resp);
+    }
+    let retry_after = resp
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok()?.trim().parse().ok())
+        .map(Duration::from_secs);
+    let refused = resp.error_for_status_ref().err();
+    let body: Option<serde_json::Value> = resp.json().await.ok();
+    match refused {
+        Some(e) if body.is_some_and(|b| b["code"] == "quota_exceeded") => {
+            Err(SyncError::Http(e.without_url()))
+        }
+        _ => Err(SyncError::RateLimited { retry_after }),
+    }
+}
+
 // --------------------------------------------------------------- HTTP transport
 
 /// The size of the pieces a snapshot is uploaded in.
@@ -339,6 +360,8 @@ pub fn client_with_limits(timeouts: Timeouts) -> reqwest::Client {
 struct UploadProgress {
     start: Instant,
     last_ms: AtomicU64,
+    /// Bytes of the body taken so far.
+    sent: AtomicU64,
 }
 
 impl UploadProgress {
@@ -346,10 +369,12 @@ impl UploadProgress {
         Arc::new(Self {
             start: Instant::now(),
             last_ms: AtomicU64::new(0),
+            sent: AtomicU64::new(0),
         })
     }
 
-    fn moved(&self) {
+    fn moved(&self, bytes: usize) {
+        self.sent.fetch_add(bytes as u64, AtomicOrdering::Relaxed);
         let ms = u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.last_ms.store(ms, AtomicOrdering::Relaxed);
     }
@@ -381,7 +406,9 @@ where
 {
     use futures_util::StreamExt;
     let progress = Arc::clone(progress);
-    reqwest::Body::wrap_stream(body.inspect(move |_| progress.moved()))
+    reqwest::Body::wrap_stream(body.inspect(move |piece| {
+        progress.moved(piece.as_ref().map_or(0, bytes::Bytes::len));
+    }))
 }
 
 /// Send an upload, giving up once it has gone `idle` without moving.
@@ -644,21 +671,20 @@ impl SyncTransport for HttpTransport {
         part_id: &str,
         session_id: &str,
     ) -> Result<PresignResponse, SyncError> {
-        let r = check_auth(
-            self.client
-                .post(format!("{}/audio/presign", self.base_url))
-                .bearer_auth(self.bearer())
-                .query(&[
-                    ("sha256", sha256),
-                    ("size", &size.to_string()),
-                    ("part_id", part_id),
-                    ("session_id", session_id),
-                ])
-                .send()
-                .await
-                .map_err(map_send_error)?,
-        )?;
-        Ok(r.json().await?)
+        let r = self
+            .client
+            .post(format!("{}/audio/presign", self.base_url))
+            .bearer_auth(self.bearer())
+            .query(&[
+                ("sha256", sha256),
+                ("size", &size.to_string()),
+                ("part_id", part_id),
+                ("session_id", session_id),
+            ])
+            .send()
+            .await
+            .map_err(map_send_error)?;
+        Ok(check_auth(check_rate_limit(r).await?)?.json().await?)
     }
 
     async fn put_audio(
@@ -682,10 +708,24 @@ impl SyncTransport for HttpTransport {
                 tokio_util::io::ReaderStream::new(file),
                 &progress,
             ));
-        send_upload(request, &progress, self.upload_idle)
-            .await?
-            .error_for_status()?;
-        Ok(())
+        let sent = async {
+            let answer = send_upload(request, &progress, self.upload_idle).await?;
+            // The URL is a presigned capability, and the error is logged and kept.
+            check_rate_limit(answer)
+                .await?
+                .error_for_status()
+                .map_err(|e| SyncError::Http(e.without_url()))
+        };
+        match (sent.await, progress.sent.load(AtomicOrdering::Relaxed)) {
+            (Ok(_), _) => Ok(()),
+            (Err(error @ (SyncError::Network(_) | SyncError::Http(_))), sent) if sent > 0 => {
+                Err(SyncError::UploadCut {
+                    sent,
+                    error: Box::new(error),
+                })
+            }
+            (Err(e), _) => Err(e),
+        }
     }
 
     async fn get_audio_streaming(
@@ -1603,7 +1643,10 @@ pub(crate) mod timeout_tests {
         let put = tokio::time::timeout(HANG, t.put_audio(&url, &path, size as u64))
             .await
             .expect("the upload waited without a limit");
-        assert!(matches!(put, Err(SyncError::Network(_))), "{put:?}");
+        assert!(
+            matches!(put, Err(SyncError::UploadCut { sent, .. }) if sent > 0),
+            "{put:?}"
+        );
         let pieces = (0..size / UPLOAD_PIECE)
             .map(|_| Ok::<_, std::io::Error>(bytes::Bytes::from(vec![0u8; UPLOAD_PIECE])));
         let progress = UploadProgress::new();

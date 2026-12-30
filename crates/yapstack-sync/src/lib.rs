@@ -133,6 +133,14 @@ pub enum SyncError {
     UnsentUnreadable,
     #[error("http error: {0}")]
     Http(#[from] reqwest::Error),
+    /// HTTP 429 that isn't the relay's `quota_exceeded`, on a recording's way to storage.
+    #[error("too many requests")]
+    RateLimited {
+        retry_after: Option<std::time::Duration>,
+    },
+    /// A recording's upload failed after `sent` bytes of it were handed to the connection.
+    #[error("{error}")]
+    UploadCut { sent: u64, error: Box<SyncError> },
 }
 
 fn blocker_names(blockers: &[yapstack_common::sync::CapabilityBlocker]) -> String {

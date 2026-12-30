@@ -952,8 +952,29 @@ dictation_history.id`.
   phantom done), streaming PUT with pinned length. States `pending → sealing →
   uploading → done | failed`; in-flight rows re-arm and failed rows retry at start and
   via **Retry** in settings. Deleted parts drop silently.
-- Replacing a recording: every attempt seals afresh, so a retried upload has a new hash and
-  nothing announces its PUT. The relay keeps serving the part's existing blob and holds the
+- **A failure that can pass** puts the recording back to `pending` and pauses the whole lane:
+  8 s, doubling up to 5 minutes. It is a connection that is refused, dropped, timed out or
+  stalled, a 401 from the relay (only the changeset lane renews the sign-in), 408, 429 and every
+  5xx but 507. A 429 `quota_exceeded` is a refusal; any other is a rate limit, and a longer
+  `Retry-After` is kept, up to an hour. A success, **Retry**, or a clean sync cycle after a failed
+  one starts the pauses over. After 5 in a row, everything waiting is shown as failed while the
+  lane keeps trying. Nothing is tried once sync needs a new sign-in. An outage must not turn into
+  a list of failures that only the user can clear.
+- **Everything else** (a refusal, a full relay, a local file error) fails that recording after one
+  try, and the next one goes.
+- **The sealed file is kept between tries**, at most one, in `audio-upload-tmp/`. Sealing again
+  gives a new hash, which the relay counts against the quotas as another upload. With the same
+  hash, the presign also shows cheaply that the relay is back, and finds an upload whose answer was
+  lost. It is dropped if the recording, its key or the account changed, if less than 256 MiB is
+  free, and when the lane stops; a start sweeps what a crash left.
+- **One recording can't hold up the rest.** After 5 failures in a row that aren't just an
+  unreachable server, it goes behind the others. If more than 16 MiB was sent each time, it fails
+  instead: something cuts off long uploads, and sending it every 5 minutes would use up a metered
+  connection.
+- A `recheck` (§6.4.1) follows the same pauses. A refusal stops all of them until the next start or
+  **Retry**, and they are shown as failed.
+- Replacing a recording: a retry after a restart or a change seals afresh, so it has a new hash
+  and nothing announces its PUT. The relay keeps serving the part's existing blob and holds the
   new one as pending (`audio_objects.pending_sha256`). It switches, and releases the old
   blob, when it next looks (a `GET /audio/part/{id}`, another presign, or the GC sweep) and
   finds the new object in storage. If storage can't be asked, nothing changes. A replacement

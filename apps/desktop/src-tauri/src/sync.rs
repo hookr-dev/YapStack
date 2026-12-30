@@ -1065,10 +1065,29 @@ fn open_for_upload(dirs: &[PathBuf]) -> impl Fn(&str, &str) -> std::io::Result<s
     |path, owner| crate::own_audio::open(dirs, Path::new(path), owner)
 }
 
+/// Do nothing for `wait`, in slices so that signing out isn't held up, or until `wakes` says that
+/// trying again is worthwhile. `sleep` is a parameter for the tests.
+fn wait_to_upload(
+    wait: Duration,
+    stop: &AtomicBool,
+    wakes: &UploadWakes,
+    uploader: &mut yapstack_sync::audio::Uploader,
+    mut sleep: impl FnMut(Duration),
+) {
+    let mut left = wait;
+    while !left.is_zero() && !stop.load(Ordering::SeqCst) && !wakes.apply(uploader) {
+        let slice = left.min(Duration::from_millis(250));
+        sleep(slice);
+        left -= slice;
+    }
+}
+
 /// Upload the next queued recording, opening it only from `dirs`. Publishes the lane into
 /// `lane` first, so an upload in flight (a long one most of all) already counts as
 /// outstanding while it runs, not only once it is done.
+#[allow(clippy::too_many_arguments)]
 fn upload_next_recording<T: SyncTransport + ?Sized>(
+    uploader: &mut yapstack_sync::audio::Uploader,
     rt: &tokio::runtime::Runtime,
     conn: &rusqlite::Connection,
     transport: &T,
@@ -1077,11 +1096,9 @@ fn upload_next_recording<T: SyncTransport + ?Sized>(
     dirs: &[PathBuf],
     lane: &PubCell<AudioLaneSnapshot>,
 ) -> Result<yapstack_sync::audio::DrainStep, yapstack_sync::SyncError> {
-    publish_audio_lane_to(conn, lane);
+    publish_audio_lane_to(conn, lane, uploader.stuck());
     let open = open_for_upload(dirs);
-    rt.block_on(yapstack_sync::audio::drain_one(
-        conn, transport, ctx, temp_dir, &open,
-    ))
+    rt.block_on(uploader.drain_one(conn, transport, ctx, temp_dir, &open))
 }
 
 /// The parts of `session_id` this device recorded. A session resumed on two devices has parts
@@ -1130,12 +1147,16 @@ fn fetch_cache_path(db_path: &Path, part_id: &str, ext: &str) -> Result<PathBuf,
 /// Publish the current audio-lane counts to the status cell (read by `build_status_dto`).
 /// Reads are cheap sqlite `count(*)`s on the local, non-CRR queue table.
 fn publish_audio_lane(conn: &rusqlite::Connection) {
-    publish_audio_lane_to(conn, &AUDIO_LANE);
+    publish_audio_lane_to(conn, &AUDIO_LANE, AUDIO_LANE.get().stuck);
 }
 
-/// [`publish_audio_lane`] into `lane`.
-fn publish_audio_lane_to(conn: &rusqlite::Connection, lane: &PubCell<AudioLaneSnapshot>) {
-    use yapstack_sync::audio;
+/// [`publish_audio_lane`] into `lane`, counting what is `stuck` as failed.
+fn publish_audio_lane_to(
+    conn: &rusqlite::Connection,
+    lane: &PubCell<AudioLaneSnapshot>,
+    stuck: yapstack_sync::audio::StuckUploads,
+) {
+    use yapstack_sync::audio::{self, StuckUploads};
     let counts = match audio::lane_status(conn) {
         Ok(c) => c,
         Err(e) => {
@@ -1147,23 +1168,30 @@ fn publish_audio_lane_to(conn: &rusqlite::Connection, lane: &PubCell<AudioLaneSn
     // copy). A direct query keeps the engine's `AudioLaneStatus` untouched. `recheck` rows
     // (every upload checked again after a relay restore) count here too: `lane_status` counts
     // them as outstanding, and they are the library, not new recordings.
-    let backfill_outstanding: u64 = conn
+    let (backfill, rechecks): (u64, u64) = conn
         .query_row(
-            "SELECT count(*) FROM _yapstack_audio_upload_queue \
-             WHERE (priority = ?1 AND state IN ('pending','sealing','uploading')) \
-                OR state = 'recheck'",
+            "SELECT count(*) FILTER (WHERE priority = ?1 \
+                        AND state IN ('pending','sealing','uploading')), \
+                    count(*) FILTER (WHERE state = 'recheck') \
+             FROM _yapstack_audio_upload_queue",
             [audio::PRIORITY_BACKFILL],
-            |r| r.get::<_, i64>(0),
+            |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)),
         )
-        .map(|n| n.max(0) as u64)
-        .unwrap_or(0);
+        .unwrap_or((0, 0));
+    let outstanding = counts.outstanding();
+    let (stuck_count, backfill_outstanding) = match stuck {
+        StuckUploads::None => (0, backfill + rechecks),
+        StuckUploads::Rechecks => (rechecks, backfill),
+        StuckUploads::All => (outstanding, 0),
+    };
     let backfill_complete = audio::backfill_walk_completed(conn).unwrap_or(false);
     lane.set(AudioLaneSnapshot {
-        outstanding: counts.outstanding(),
+        outstanding: outstanding.saturating_sub(stuck_count),
         backfill_outstanding,
-        failed: counts.failed,
+        failed: counts.failed + stuck_count,
         uploaded_total: counts.done,
         backfill_complete,
+        stuck,
     });
 }
 
@@ -1185,7 +1213,7 @@ fn spawn_audio_uploader(
     epoch: u32,
     tenant_id: Uuid,
 ) -> Result<(Arc<AtomicBool>, std::thread::JoinHandle<()>), String> {
-    use yapstack_sync::audio::{self, AudioSealContext, DrainStep};
+    use yapstack_sync::audio::{self, AudioSealContext, DrainStep, Uploader};
     let shutdown = Arc::new(AtomicBool::new(false));
     let stop = shutdown.clone();
     let join = std::thread::Builder::new()
@@ -1269,17 +1297,24 @@ fn spawn_audio_uploader(
             };
             let transport = HttpTransport::new(server_url, bearer.clone());
             let mut current_bearer = bearer;
+            let mut uploader = Uploader::new(Box::new(volume_free_space));
+            let mut retrying = false;
             publish_audio_lane(conn);
 
             while !stop.load(Ordering::SeqCst) {
                 // Drain to Idle, ONE blob at a time (so a 599 MB upload never starves the UI
                 // poll or the changeset lane). Between blobs, reload the shared bearer only
-                // when it is near expiry — never refresh (rotate) it here.
+                // when it is near expiry or a try failed (it can be a 401) — never refresh
+                // (rotate) it here.
+                let mut wait = AUDIO_DRAIN_INTERVAL;
                 loop {
-                    if stop.load(Ordering::SeqCst) || REMOVED.get() {
+                    if stop.load(Ordering::SeqCst)
+                        || REMOVED.get()
+                        || DRAIN_HEALTH.get() == DrainHealth::AuthExpired
+                    {
                         break;
                     }
-                    if access_token_stale(&current_bearer, 60) {
+                    if std::mem::take(&mut retrying) || access_token_stale(&current_bearer, 60) {
                         if let Ok(Some(s)) = load_session() {
                             if s.bearer != current_bearer {
                                 current_bearer = s.bearer.clone();
@@ -1289,6 +1324,7 @@ fn spawn_audio_uploader(
                     }
                     let dirs = recording_dirs(app_audio.as_deref(), conn);
                     match upload_next_recording(
+                        &mut uploader,
                         &rt,
                         conn,
                         &transport,
@@ -1303,11 +1339,24 @@ fn spawn_audio_uploader(
                             | DrainStep::DroppedDeleted { .. }
                             | DrainStep::Rechecked { .. },
                         ) => {
-                            publish_audio_lane(conn);
+                            publish_audio_lane_to(conn, &AUDIO_LANE, uploader.stuck());
                         }
                         Ok(DrainStep::Failed { part_id, error }) => {
                             tracing::warn!("audio upload failed for part {part_id}: {error}");
-                            publish_audio_lane(conn);
+                            publish_audio_lane_to(conn, &AUDIO_LANE, uploader.stuck());
+                        }
+                        Ok(DrainStep::Waiting {
+                            part_id,
+                            error,
+                            pause,
+                        }) => {
+                            tracing::warn!(
+                                "audio upload of part {part_id} will be tried again in {} s: {error}",
+                                pause.as_secs()
+                            );
+                            retrying = true;
+                            wait = pause;
+                            break;
                         }
                         Err(e) => {
                             // A sqlite/bookkeeping fault — back off and retry next cycle; never
@@ -1317,16 +1366,14 @@ fn spawn_audio_uploader(
                         }
                     }
                 }
-                publish_audio_lane(conn);
-                // Idle wait in <=250 ms slices, re-checking `stop`, so a sign-out's
-                // `DrainHandle::stop()` join never waits out a full interval on this lane
-                // (same discipline as the SSE lane's reconnect backoff).
-                let mut waited = Duration::ZERO;
-                while waited < AUDIO_DRAIN_INTERVAL && !stop.load(Ordering::SeqCst) {
-                    let slice = (AUDIO_DRAIN_INTERVAL - waited).min(Duration::from_millis(250));
-                    std::thread::sleep(slice);
-                    waited += slice;
-                }
+                publish_audio_lane_to(conn, &AUDIO_LANE, uploader.stuck());
+                wait_to_upload(
+                    wait,
+                    &stop,
+                    &UPLOAD_WAKES,
+                    &mut uploader,
+                    std::thread::sleep,
+                );
             }
             tracing::info!("audio uploader stopped");
         })
@@ -2165,6 +2212,7 @@ pub fn audio_retry_failed_uploads(app: tauri::AppHandle) -> Result<u32, String> 
     let db_path = live_db_path(&app)?;
     let conn = ad_hoc_conn(&db_path)?;
     let n = yapstack_sync::audio::retry_failed(&conn).map_err(|e| e.to_string())?;
+    UPLOAD_WAKES.retry();
     Ok(n as u32)
 }
 
@@ -4420,9 +4468,11 @@ mod tests {
             };
             let temp = path.with_file_name("audio-upload-tmp");
             let mut sent = Vec::new();
+            let mut uploader = audio::Uploader::default();
             loop {
                 let open = |p: &str, _: &str| std::fs::File::open(p);
-                match audio::drain_one(conn, relay, &ctx, &temp, &open)
+                match uploader
+                    .drain_one(conn, relay, &ctx, &temp, &open)
                     .await
                     .unwrap()
                 {
@@ -7381,8 +7431,19 @@ mod recording_folder_tests {
         let rt = current_thread_rt("test").unwrap();
         let temp = lib.own.parent().unwrap().join("upload-tmp");
         let mut uploaded = Vec::new();
+        let mut uploader = yapstack_sync::audio::Uploader::default();
         for _ in 0..10 {
-            match upload_next_recording(&rt, &lib.conn, &relay, &ctx, &temp, &dirs, &LANE).unwrap()
+            match upload_next_recording(
+                &mut uploader,
+                &rt,
+                &lib.conn,
+                &relay,
+                &ctx,
+                &temp,
+                &dirs,
+                &LANE,
+            )
+            .unwrap()
             {
                 yapstack_sync::audio::DrainStep::Idle => break,
                 yapstack_sync::audio::DrainStep::Uploaded { part_id, .. } => uploaded.push(part_id),
@@ -7468,8 +7529,17 @@ mod recording_folder_tests {
         };
         let rt = current_thread_rt("test").unwrap();
         let temp = lib.own.parent().unwrap().join("upload-tmp");
-        let step =
-            upload_next_recording(&rt, &lib.conn, &relay, &ctx, &temp, &dirs, &LANE).unwrap();
+        let step = upload_next_recording(
+            &mut yapstack_sync::audio::Uploader::default(),
+            &rt,
+            &lib.conn,
+            &relay,
+            &ctx,
+            &temp,
+            &dirs,
+            &LANE,
+        )
+        .unwrap();
         assert!(
             matches!(step, yapstack_sync::audio::DrainStep::Uploaded { .. }),
             "{step:?}"
@@ -7479,6 +7549,67 @@ mod recording_folder_tests {
         assert_eq!(seen.len(), 1, "one upload");
         assert_eq!(seen[0].outstanding, 1, "{:?}", seen[0]);
         assert_eq!(seen[0].backfill_outstanding, 0, "{:?}", seen[0]);
+    }
+
+    /// What the lane can't get through shows as failed, so that Retry is offered, and not as
+    /// being backed up.
+    #[test]
+    fn stuck_uploads_count_as_failed() {
+        use yapstack_sync::audio::{StuckUploads, PRIORITY_BACKFILL, PRIORITY_NORMAL};
+        static LANE: PubCell<AudioLaneSnapshot> = PubCell::new();
+        let lib = Library::new();
+        yapstack_sync::audio::ensure_queue_table(&lib.conn).unwrap();
+        for (part, state, priority) in [
+            ("1", "pending", PRIORITY_NORMAL),
+            ("2", "pending", PRIORITY_BACKFILL),
+            ("3", "recheck", PRIORITY_NORMAL),
+            ("4", "failed", PRIORITY_NORMAL),
+        ] {
+            yapstack_sync::audio::enqueue(&lib.conn, part, "/x", ID, priority).unwrap();
+            lib.conn
+                .execute(
+                    "UPDATE _yapstack_audio_upload_queue SET state=?1 WHERE part_id=?2",
+                    [state, part],
+                )
+                .unwrap();
+        }
+        for (stuck, want) in [
+            (StuckUploads::None, (3, 2, 1)),
+            (StuckUploads::Rechecks, (2, 1, 2)),
+            (StuckUploads::All, (0, 0, 4)),
+        ] {
+            publish_audio_lane_to(&lib.conn, &LANE, stuck);
+            let l = LANE.get();
+            assert_eq!((l.outstanding, l.backfill_outstanding, l.failed), want);
+        }
+    }
+
+    /// Retry, the relay coming back and signing out each end a pause at once.
+    #[test]
+    fn a_pause_ends_early() {
+        use yapstack_sync::audio::Uploader;
+        let long = Duration::from_secs(300);
+        let run = |at: u32, event: &dyn Fn(&AtomicBool, &UploadWakes)| {
+            let (stop, wakes) = (AtomicBool::new(false), UploadWakes::new());
+            let (mut slept, mut slices) = (Duration::ZERO, 0);
+            wait_to_upload(long, &stop, &wakes, &mut Uploader::default(), |d| {
+                slept += d;
+                slices += 1;
+                if slices == at {
+                    event(&stop, &wakes);
+                }
+            });
+            slept
+        };
+        let quarter = Duration::from_millis(250);
+        assert_eq!(run(0, &|_, _| {}), long);
+        assert_eq!(run(4, &|_, wakes| wakes.retry()), quarter * 4);
+        assert_eq!(run(4, &|_, wakes| wakes.clean_cycle(1)), quarter * 4);
+        assert_eq!(run(4, &|_, wakes| wakes.clean_cycle(0)), long);
+        assert_eq!(
+            run(4, &|stop, _| stop.store(true, Ordering::SeqCst)),
+            quarter * 4
+        );
     }
 
     /// Uploads checked again after a relay restore are the library, not new recordings.
@@ -7495,7 +7626,7 @@ mod recording_folder_tests {
             .unwrap();
         yapstack_sync::audio::recheck_uploaded(&lib.conn).unwrap();
 
-        publish_audio_lane_to(&lib.conn, &LANE);
+        publish_audio_lane_to(&lib.conn, &LANE, yapstack_sync::audio::StuckUploads::None);
         let lane = LANE.get();
         assert_eq!(
             (lane.outstanding, lane.backfill_outstanding),
