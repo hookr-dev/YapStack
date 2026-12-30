@@ -84,12 +84,15 @@ use yapstack_sync_client::library::{ad_hoc_conn, fetch_cache_dir, too_big_to_syn
 use yapstack_sync_client::probe::*;
 pub use yapstack_sync_client::recover_interrupted_cutover;
 use yapstack_sync_client::relay::*;
+use yapstack_sync_client::renewal::*;
 use yapstack_sync_client::secrets::*;
 use yapstack_sync_client::session_file::*;
 use yapstack_sync_client::sign_in::*;
 use yapstack_sync_client::types::*;
 use yapstack_sync_client::version::*;
-use yapstack_sync_client::{cache, discard_legacy_sync_copy, identity, perform_cutover, B64};
+use yapstack_sync_client::{
+    cache, discard_legacy_sync_copy, identity, perform_cutover, renewal, B64,
+};
 
 const KEYCHAIN_SERVICE: &str = "dev.yapstack.app.sync";
 /// Session account name for the DEBUG plaintext dev-file store ONLY. In debug the whole
@@ -2086,194 +2089,27 @@ struct AudioLaneSnapshot {
 /// signed out) clears it so a poll never shows a stale upload backlog.
 static AUDIO_LANE: PubCell<AudioLaneSnapshot> = PubCell::new();
 
-/// The `exp` (unix seconds) claim of a JWT, decoded WITHOUT verifying the signature.
-/// This is only used to schedule a proactive refresh (A5) — a scheduling hint, not a
-/// trust decision — so an unverified read of the public claim is acceptable client-side.
-/// Returns `None` if the token is not a well-formed JWT with a numeric `exp`.
-fn jwt_exp_unverified(token: &str) -> Option<i64> {
-    let payload_b64 = token.split('.').nth(1)?;
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(payload_b64)
-        .ok()?;
-    let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    v.get("exp")?.as_i64()
-}
+/// What renewing the sign-in needs from the desktop.
+static RENEWAL: RenewalHost<DesktopStore, fn(&Session, &str)> = RenewalHost {
+    store: DesktopStore,
+    timeout: if cfg!(test) {
+        Duration::from_secs(3)
+    } else {
+        RENEWAL_TIMEOUT
+    },
+    on_refused: note_refused_renewal,
+};
 
-/// True if the access token is expired or within `skew` seconds of expiry (so the drain
-/// should refresh proactively rather than eat a first-cycle 401).
-fn access_token_stale(token: &str, skew_secs: i64) -> bool {
-    match jwt_exp_unverified(token) {
-        Some(exp) => chrono::Utc::now().timestamp() + skew_secs >= exp,
-        None => false, // unknown shape → let the 401 path handle it.
-    }
-}
-
-/// A fresh access token, from the persisted refresh token (Bug A). On failure returns a typed
-/// [`RefreshFailure`] so the caller distinguishes a REJECTED token (sign out) from an
-/// UNREACHABLE relay (retry).
-///
-/// If the reply to an earlier renewal was lost, the relay answers with what it sent then
-/// (SYNC_SPEC §5.8), and hours later that access token has run out. Then this renews once more,
-/// so no caller takes the expired token for the end of the sign-in. Only once: a relay that
-/// keeps sending expired tokens is not asked again and again.
 async fn refresh_access_token() -> Result<String, RefreshFailure> {
-    let _one_at_a_time = RENEWING.lock().await;
-    Ok(renew().await?.0)
+    renewal::refresh_access_token(&RENEWAL).await
 }
 
-/// One renewal at a time: a spent refresh token that comes back can make the relay end the
-/// session. Everyone who needs a fresh token waits behind the one request.
-static RENEWING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-/// An access token to use instead of `old`, and whether it was renewed for this. The status poll
-/// and the drain hold the same token when it runs out, so the second one gets what the first one
-/// saved. A saved token can have run out as well, so the caller asks again until it was renewed:
-/// only a refusal of a renewed token that is in date, by the [`Lifetime`] it comes with, is final.
 async fn token_instead_of(old: &str) -> Result<(String, Option<Lifetime>), RefreshFailure> {
-    let _one_at_a_time = RENEWING.lock().await;
-    let saved = load_session().map_err(RefreshFailure::Transient)?;
-    match saved {
-        Some(s) if !s.bearer.is_empty() && s.bearer != old => Ok((s.bearer, None)),
-        _ => renew()
-            .await
-            .map(|(access, lifetime)| (access, Some(lifetime))),
-    }
+    renewal::token_instead_of(&RENEWAL, old).await
 }
 
-/// When a renewed access token runs out, by [`since_boot`]. `None` if the relay's answer didn't
-/// say: then the token counts as in date, so a refusal of it is final.
-#[derive(Clone, Copy)]
-struct Lifetime(Option<Duration>);
-
-impl Lifetime {
-    /// The relay takes a token for another minute, so one refused for its age is always past this.
-    fn ran_out(self) -> bool {
-        self.0.is_some_and(|end| since_boot() >= end)
-    }
-}
-
-/// A clock that nobody sets and that runs on while the computer sleeps. `Instant` stops during
-/// sleep on macOS and Linux, but not on Windows.
-fn since_boot() -> Duration {
-    #[cfg(unix)]
-    let now = {
-        #[cfg(target_vendor = "apple")]
-        const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC_RAW;
-        #[cfg(not(target_vendor = "apple"))]
-        const CLOCK: libc::clockid_t = libc::CLOCK_BOOTTIME;
-        let mut t = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: `t` is a valid timespec to write to. The clock exists on every system the app
-        // runs on; if the call failed, `t` would stay 0 and every token would count as in date.
-        unsafe { libc::clock_gettime(CLOCK, &mut t) };
-        Duration::new(t.tv_sec.unsigned_abs(), t.tv_nsec as u32)
-    };
-    #[cfg(not(unix))]
-    let now = {
-        static START: OnceLock<Instant> = OnceLock::new();
-        START.get_or_init(Instant::now).elapsed()
-    };
-    #[cfg(test)]
-    let now = now + Duration::from_secs(TEST_CLOCK_AHEAD.load(Ordering::SeqCst));
-    now
-}
-
-/// How far a test has moved [`since_boot`], in seconds.
-#[cfg(test)]
-static TEST_CLOCK_AHEAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Renewed tokens in a row that ran out before the relay took one for anything. A long cycle or
-/// a sleep explains one; a relay that refuses them all must not be asked for ever.
-#[derive(Default)]
-struct RanOutInARow(u32);
-
-impl RanOutInARow {
-    const MAX: u32 = 3;
-
-    /// Another one ran out. Whether to renew again; `worked` if it moved the sync on first.
-    fn renew_again(&mut self, worked: bool) -> bool {
-        self.0 = if worked { 1 } else { self.0 + 1 };
-        self.0 < Self::MAX
-    }
-}
-
-/// [`refresh_access_token`] for a caller that holds [`RENEWING`].
-async fn renew() -> Result<(String, Lifetime), RefreshFailure> {
-    let (access, lifetime, ran_out) = renew_once().await?;
-    if !ran_out {
-        return Ok((access, lifetime));
-    }
-    tracing::info!("sync: that was the answer to an earlier renewal; renewing again");
-    let (access, lifetime, _) = renew_once().await?;
-    Ok((access, lifetime))
-}
-
-/// One `POST /auth/refresh`: the access token, how long it lasts, and whether it had already run
-/// out when the relay sent it. The ROTATED pair (new access + new refresh) is persisted to the
-/// store AND the in-memory cache BEFORE it returns: rotation spends the old refresh token, so
-/// losing the new one could lock the account out. NEVER logs any token.
-async fn renew_once() -> Result<(String, Lifetime, bool), RefreshFailure> {
-    const TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
-    let session = load_session()
-        .map_err(RefreshFailure::Transient)?
-        .ok_or_else(|| RefreshFailure::Rejected("not signed in".to_string()))?;
-    let refresh_token = session.refresh_token.clone().ok_or_else(|| {
-        RefreshFailure::Rejected("no refresh token on this session — sign in again".to_string())
-    })?;
-    let url = format!("{}/auth/refresh", base_url(&session.server_url));
-    let resp = post_refresh(&url, refresh_token.clone(), TIMEOUT).await?;
-    let received = since_boot();
-    match classify_refresh_status(resp.status()) {
-        // A declined request is refused with its own code (§15.10).
-        Some(RefreshFailure::Rejected(reason)) => {
-            note_refused_renewal(&session, &resp.text().await.unwrap_or_default());
-            Err(RefreshFailure::Rejected(reason))
-        }
-        // Clean status — decode the rotated pair and persist it before handing back the access
-        // token (persist-before-use: rotation already spent the presented refresh token).
-        None => {
-            let relay_time = relay_time(resp.headers());
-            let tokens: TokenResponse = resp
-                .json()
-                .await
-                .map_err(|e| RefreshFailure::Transient(e.to_string()))?;
-            let access = tokens.access_token.clone();
-            // Merged, so that signing out or in again meanwhile isn't undone.
-            let stored = update_session(|s| {
-                if s.refresh_token == Some(refresh_token) {
-                    s.bearer = tokens.access_token;
-                    s.refresh_token = Some(tokens.refresh_token);
-                }
-            })
-            .map_err(RefreshFailure::Transient)?;
-            if stored.bearer != access {
-                return Err(RefreshFailure::Transient(
-                    "the sign-in changed meanwhile".to_string(),
-                ));
-            }
-            // A minute early: it has to last for the work that follows.
-            let left = |now: i64| Some(jwt_exp_unverified(&access)?.saturating_sub(now));
-            let ran_out = left(relay_time.unwrap_or_else(|| chrono::Utc::now().timestamp()))
-                .is_some_and(|secs| secs <= 60);
-            // Only by the relay's clock: with ours, a wrong clock would decide.
-            let lifetime = Lifetime(relay_time.and_then(left).and_then(|secs| {
-                received.checked_add(Duration::from_secs(secs.max(0).unsigned_abs()))
-            }));
-            Ok((access, lifetime, ran_out))
-        }
-        Some(fail) => Err(fail),
-    }
-}
-
-/// The time by the relay that sent this answer, because this computer's clock may be wrong.
-fn relay_time(headers: &reqwest::header::HeaderMap) -> Option<i64> {
-    headers
-        .get(reqwest::header::DATE)
-        .and_then(|d| d.to_str().ok())
-        .and_then(|d| chrono::DateTime::parse_from_rfc2822(d).ok())
-        .map(|d| d.timestamp())
+async fn devices_renewing(session: &Session) -> Result<DevicesResponse, String> {
+    renewal::devices_renewing(&RENEWAL, session).await
 }
 
 /// The `DrainHealth` a failed refresh maps to WITHOUT signing out — i.e. for the retryable
@@ -2287,28 +2123,6 @@ fn retryable_refresh_health(f: &RefreshFailure) -> Option<DrainHealth> {
         RefreshFailure::Network(m) => Some(DrainHealth::Unreachable(m.clone())),
         RefreshFailure::Transient(m) => Some(DrainHealth::Failing(m.clone())),
     }
-}
-
-/// Strip the spent credentials (access + refresh tokens) from a session while KEEPING
-/// everything else — email, server URL, vault handle, `sync_enabled`, device identity. Pure:
-/// the caller persists the result. This is what makes a terminal refresh failure recoverable
-/// WITHOUT a full sign-out: the session record survives so `sync_status` still surfaces the
-/// AuthExpired ("sign in again") state, but the already-spent refresh token is gone, so the
-/// next boot presents NO refresh token (an immediate local error) instead of re-presenting the
-/// rotated one to the relay's reuse detector.
-fn invalidate_session_credentials(mut s: Session) -> Session {
-    s.bearer = String::new();
-    s.refresh_token = None;
-    s
-}
-
-/// Whether a fresh sign-in keeps sync on: it was on for this account and device, and the
-/// device is still in the signed roster. `sync_enabled = false` here would turn sync off for
-/// everyone whose sign-in expired, which a password change on another device also causes.
-fn keeps_sync_on(prior: Option<&Session>, tenant_id: Uuid, client_id: Uuid, active: bool) -> bool {
-    active
-        && prior
-            .is_some_and(|s| s.sync_enabled && s.tenant_id == tenant_id && s.client_id == client_id)
 }
 
 /// React to a TERMINAL refresh failure (the relay rejected the refresh token, or none exists):
@@ -3614,36 +3428,6 @@ fn maintenance_ready(merged: bool, pull_error_none: bool, pending: &mut bool) ->
     false
 }
 
-/// The relay won't renew the sign-in. The status shows it as the `auth_expired` phase.
-const SIGN_IN_EXPIRED: &str = "Your sign-in expired. Sign in again.";
-
-/// [`http_get_devices`], renewing the sign-in if it expired. That happens every 15 minutes, so
-/// only a refused renewal, or a refusal after it, is worth showing.
-async fn devices_renewing(session: &Session) -> Result<DevicesResponse, String> {
-    let mut session = session.clone();
-    let mut renewed = None;
-    loop {
-        let devices = http_get_devices(&session).await;
-        let refused = matches!(&devices, Err(e) if e.starts_with("relay error 401"));
-        if renewed.is_some() || !refused {
-            return devices;
-        }
-        (session.bearer, renewed) =
-            token_instead_of(&session.bearer)
-                .await
-                .map_err(|e| match e {
-                    RefreshFailure::Rejected(_) => SIGN_IN_EXPIRED.to_string(),
-                    RefreshFailure::Network(e) | RefreshFailure::Transient(e) => e,
-                })?;
-        // Someone may have signed in elsewhere while this waited. That token is only for the
-        // relay it came from.
-        let stayed = |s: Session| same_account(&s, &session) && s.server_url == session.server_url;
-        if !load_session()?.is_some_and(stayed) {
-            return Err("the sign-in changed meanwhile".to_string());
-        }
-    }
-}
-
 fn load_or_create_device_identity() -> Result<([u8; 32], Uuid), String> {
     identity::load_or_create_device_identity(&DesktopStore)
 }
@@ -4036,10 +3820,6 @@ pub async fn sync_enable(
     // tenant binding + anti-substitution baselines.
     persist_account_anchor(&session)?;
     Ok(build_status_dto(&session).await)
-}
-
-fn same_account(a: &Session, b: &Session) -> bool {
-    a.tenant_id == b.tenant_id && a.client_id == b.client_id
 }
 
 /// Sign out. ASYNC (item 3) so `DrainHandle::stop()` — which JOINS the audio/SSE/kick lanes —
@@ -6281,56 +6061,6 @@ mod tests {
             relay_tip_after(Some(100), &report(Some(101), true)),
             Some(101)
         );
-    }
-
-    #[test]
-    fn invalidate_session_credentials_drops_tokens_keeps_identity() {
-        // R3 (HIGH): a terminal refresh failure strips ONLY the spent tokens — the session
-        // record (so the AuthExpired "sign in again" surface still renders) and the device
-        // identity (T019) survive, and the next boot presents NO refresh token.
-        let s = Session {
-            server_url: "https://relay.test".into(),
-            email: "a@b.com".into(),
-            vault_key_b64: B64.encode([1u8; 32]),
-            epoch: 4,
-            tenant_id: Uuid::from_u128(9),
-            bearer: "access-token".into(),
-            refresh_token: Some("refresh-token".into()),
-            device_fingerprint: Some("FFFFGGGGHHHHJJJJ".into()),
-            sync_enabled: true,
-            client_id: Uuid::from_u128(1234),
-            device_sk_b64: B64.encode([7u8; 32]),
-            salt_enc_b64: None,
-            roster_counter: 2,
-            roster_fingerprint: None,
-        };
-        let stripped = invalidate_session_credentials(s);
-        assert!(stripped.bearer.is_empty(), "spent access token dropped");
-        assert!(
-            stripped.refresh_token.is_none(),
-            "spent refresh token dropped"
-        );
-        // Everything else preserved so the session still surfaces AuthExpired, not signed-out.
-        assert_eq!(stripped.email, "a@b.com");
-        assert_eq!(stripped.client_id, Uuid::from_u128(1234));
-        assert_eq!(stripped.device_sk_b64, B64.encode([7u8; 32]));
-        assert!(stripped.sync_enabled);
-        assert_eq!(stripped.vault_key_b64, B64.encode([1u8; 32]));
-
-        // Signing in again keeps sync on only for the same account and an approved device.
-        let (tenant, client) = (stripped.tenant_id, stripped.client_id);
-        assert!(keeps_sync_on(Some(&stripped), tenant, client, true));
-        assert!(!keeps_sync_on(Some(&stripped), tenant, client, false));
-        assert!(!keeps_sync_on(
-            Some(&stripped),
-            Uuid::from_u128(10),
-            client,
-            true
-        ));
-        assert!(!keeps_sync_on(None, tenant, client, true));
-        let mut off = stripped;
-        off.sync_enabled = false;
-        assert!(!keeps_sync_on(Some(&off), tenant, client, true));
     }
 
     #[test]
@@ -8754,16 +8484,6 @@ mod tests {
             assert!(until_signed_out(&relay).await.removed);
             assert_eq!(renewals(&relay), 2);
             assert!(!drain_asks(&relay).await);
-        }
-
-        /// A first sync of many hours outlasts any number of tokens, as long as each one moves
-        /// it on.
-        #[test]
-        fn only_tokens_that_did_nothing_count_against_the_sign_in() {
-            let mut row = RanOutInARow::default();
-            assert!((0..50).all(|_| row.renew_again(true)));
-            assert!(row.renew_again(false));
-            assert!(!row.renew_again(false));
         }
 
         #[tokio::test(flavor = "multi_thread")]

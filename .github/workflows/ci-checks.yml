@@ -191,8 +191,9 @@ jobs:
           cp target/debug/yapstack-mcp apps/desktop/src-tauri/binaries/yapstack-mcp-aarch64-apple-darwin
 
       - name: No app has the sync client's test hooks
-        # `test-support` can stop turning on sync halfway. Only tests may have it, through
-        # `[dev-dependencies]`, which this leaves out.
+        # `test-support` can stop turning on sync halfway and move the clock that tells when a
+        # sign-in's token runs out. Only tests may have it, through `[dev-dependencies]`, which
+        # this leaves out.
         run: |
           tree=$(cargo tree --locked --workspace --features yapstack-desktop/sync,yapstack-mobile-ffi/full,yapstack-mobile-ffi/sync \
             -e normal,build --prefix none -f '{p} [{f}]' | grep '^yapstack-sync-client ')

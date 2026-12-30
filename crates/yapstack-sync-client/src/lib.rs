@@ -15,6 +15,7 @@ pub mod keys;
 pub mod library;
 pub mod probe;
 pub mod relay;
+pub mod renewal;
 pub mod secrets;
 pub mod session_file;
 pub mod sign_in;
