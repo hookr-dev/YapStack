@@ -9,7 +9,7 @@ use yapstack_crypto::roster::SignedRoster;
 use yapstack_crypto::rotation::{open_vault_key, Keyring, VaultWrap};
 use zeroize::Zeroizing;
 
-use crate::device_list::{check_roster_names_account, verify_roster_signed, NO_SIGNED_LIST};
+use crate::device_list::*;
 use crate::B64;
 
 /// AAD domain for the password-wrapped vault key (CRYPTO_SPEC §4.2).
@@ -75,9 +75,19 @@ pub fn open_served_vault_key(
         .map_err(|e| format!("malformed roster JSON: {e}"))?;
     let wrap = B64.decode(wrap_b64).map_err(|e| e.to_string())?;
     let epoch = named.vault_key_epoch;
-    let key = open_vault_key(kind, wrapping_key, &wrap, tenant_id.as_bytes(), epoch)
-        .map_err(|e| e.to_string())?;
-    let (list, fingerprint) = verify_roster_signed(Some(device_list), Some(signature_b64), &key)?;
+    let key =
+        open_vault_key(kind, wrapping_key, &wrap, tenant_id.as_bytes(), epoch).map_err(|e| {
+            tracing::warn!("sync: the served key doesn't open for epoch {epoch}: {e}");
+            LIST_DOESNT_FIT_KEY.to_string()
+        })?;
+    let (list, fingerprint) = verify_roster_signed(Some(device_list), Some(signature_b64), &key)
+        .map_err(|e| {
+            if e == LIST_NOT_SIGNED_BY_KEY {
+                LIST_DOESNT_FIT_KEY.to_string()
+            } else {
+                e
+            }
+        })?;
     check_roster_names_account(&list, tenant_id)?;
     Ok((key, list, fingerprint))
 }

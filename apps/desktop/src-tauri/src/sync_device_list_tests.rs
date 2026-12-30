@@ -4,6 +4,7 @@
 use super::*;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+use yapstack_crypto::rotation::{seal_vault_key, Keyring, VaultWrap};
 
 const KEY: [u8; 32] = [9; 32];
 const EMAIL: &str = "device-list@example.test";
@@ -194,6 +195,26 @@ fn device_fingerprint(id: u128) -> String {
 }
 
 impl Relay {
+    fn tenant(&self) -> Uuid {
+        Uuid::from_u128(self.tenant.unwrap_or(77))
+    }
+
+    /// The account's key wrapped for the epoch of `list`.
+    fn sealed(&self, kind: VaultWrap, root: &[u8; 32], list: &SignedRoster) -> String {
+        let (key, epoch) = (self.vault_key.unwrap_or(KEY), list.vault_key_epoch);
+        B64.encode(seal_vault_key(kind, root, &key, self.tenant().as_bytes(), epoch).unwrap())
+    }
+
+    /// The account's earlier keys, which no device here has.
+    fn keyring(&self, list: &SignedRoster) -> Option<String> {
+        let (key, epoch) = (self.vault_key.unwrap_or(KEY), list.vault_key_epoch);
+        let mut earlier = Keyring::new();
+        (0..epoch).for_each(|e| earlier.add(e, &[90 + e as u8; 32]));
+        (epoch > 0)
+            .then(|| earlier.seal(&key, self.tenant().as_bytes(), epoch).unwrap())
+            .map(|sealed| B64.encode(sealed))
+    }
+
     /// Handles one password change as the relay does: status.
     fn change(&mut self, sent: &serde_json::Value) -> &'static str {
         let counts = &self.password.as_ref().unwrap().0;
@@ -397,7 +418,12 @@ impl Relay {
                 .devices
                 .iter()
                 .map(|(id, status)| {
-                    let d = device(*id);
+                    let mut d = device(*id);
+                    let listed = self.list.iter().flat_map(|l| &l.devices);
+                    let mut listed = listed.filter(|l| l.client_id == d.client_id);
+                    if let Some(known) = listed.next().filter(|_| self.keys.is_some()) {
+                        d.ed25519_pub.clone_from(&known.ed25519_pub);
+                    }
                     let declined = self.declined.contains(id);
                     serde_json::json!({
                         "client_id": d.client_id, "ed25519_pub": d.ed25519_pub,
@@ -469,12 +495,13 @@ impl Relay {
             }))
         } else if request.starts_with("POST /auth/recover") {
             let (recovery_key, _) = recovery_key_and_auth(&RECOVERY);
-            let wrap = wrap_vault_key(&recovery_key, &vault_key, WRAP_VAULT_REC_DOMAIN).unwrap();
-            let mut json = signed(self.list.as_ref().unwrap());
+            let list = self.list.as_ref().unwrap();
+            let wrap = self.sealed(VaultWrap::Recovery, &recovery_key, list);
+            let mut json = signed(list);
             let more = serde_json::json!({
                 "access_token": "a", "refresh_token": "r",
                 "tenant_id": Uuid::from_u128(self.tenant.unwrap_or(77)),
-                "wrapped_vault_key_recovery": B64.encode(wrap), "salt_enc": B64.encode(salt),
+                "wrapped_vault_key_recovery": wrap, "wrapped_keyring": self.keyring(list), "salt_enc": B64.encode(salt),
             });
             json.as_object_mut()
                 .unwrap()
@@ -484,12 +511,13 @@ impl Relay {
             let stretch = yapstack_crypto::kdf::client_stretch(PASSWORD.as_bytes(), &salt).unwrap();
             let (_, master) = yapstack_crypto::kdf::split_keys(&stretch);
             let master: [u8; 32] = master.as_slice().try_into().unwrap();
-            let wrap = wrap_vault_key(&master, &vault_key, WRAP_VAULT_PW_DOMAIN).unwrap();
-            let mut json = signed(self.list.as_ref().unwrap());
+            let list = self.list.as_ref().unwrap();
+            let wrap = self.sealed(VaultWrap::Password, &master, list);
+            let mut json = signed(list);
             let more = serde_json::json!({
                 "access_token": "a", "refresh_token": "r",
                 "tenant_id": Uuid::from_u128(self.tenant.unwrap_or(77)),
-                "wrapped_vault_key_password": B64.encode(wrap), "salt_enc": B64.encode(salt),
+                "wrapped_vault_key_password": wrap, "wrapped_keyring": self.keyring(list), "salt_enc": B64.encode(salt),
             });
             json.as_object_mut()
                 .unwrap()
@@ -1251,6 +1279,7 @@ async fn forgetting_after_a_fake_salt_keeps_the_saved_list() {
     {
         let mut relay = relay.lock().unwrap();
         relay.salt = Some([8; 16]);
+        relay.vault_key = Some(OTHER_KEY);
         relay.tenant = Some(78);
         relay.list = Some(fresh.clone());
     }
@@ -1372,11 +1401,18 @@ async fn recovery_after_forget_does_not_bring_back_a_removed_device() {
         ..list(9, &[1, 3])
     };
     for (name, served) in [("first list", first), ("list of tenant 99", named)] {
+        // Under the key of the forgotten account it is no other account, whatever it says.
         {
             let mut relay = relay.lock().unwrap();
             relay.tenant = Some(99);
+            relay.vault_key = None;
             relay.list = Some(served);
         }
+        let told = recover(&url).await.err();
+        let another = yapstack_sync_client::device_list::LIST_OF_ANOTHER_ACCOUNT;
+        assert_eq!(told.as_deref(), Some(another), "{name}");
+        assert!(sync_refused_device_list().is_none(), "{name}");
+        relay.lock().unwrap().vault_key = Some(OTHER_KEY);
         assert!(recover(&url).await.is_err(), "{name}");
         let shown = sync_refused_device_list().expect("the restore prompt");
         let device_3 = shown.devices.iter().find(|d| d.name == "Device 3").unwrap();
@@ -1477,7 +1513,7 @@ const OTHER_KEY: [u8; 32] = [8; 32];
 /// and between reading it and the upload.
 #[tokio::test]
 async fn approving_and_removing_go_on_under_the_accounts_new_key() {
-    use yapstack_crypto::rotation::{seal_envelope, Keyring, Recipient};
+    use yapstack_crypto::rotation::{seal_envelope, Recipient};
     let _slot = tests::SESSION_SLOT.lock().await;
     let public = ed25519_dalek::SigningKey::from_bytes(&[1; 32]).verifying_key();
     let with_own_key = |mut list: SignedRoster| {
@@ -1488,8 +1524,9 @@ async fn approving_and_removing_go_on_under_the_accounts_new_key() {
     let mut changed = with_own_key(list(6, &[1, 2]));
     changed.vault_key_epoch = 1;
     let (device_list, signature, _) = sign_roster_for_upload(&changed, &OTHER_KEY).unwrap();
+    let id = Uuid::from_u128(1);
     let me = Recipient {
-        client_id: Uuid::from_u128(1).as_bytes(),
+        client_id: id.as_bytes(),
         public_key: &public.to_bytes(),
     };
     let envelope = seal_envelope(tenant.as_bytes(), 0, &KEY, &OTHER_KEY, &me).unwrap();

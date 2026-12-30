@@ -37,6 +37,10 @@ pub const LIST_NOT_SIGNED_BY_KEY: &str =
 
 pub const NO_SIGNED_LIST: &str = "relay served no signed roster for this account";
 
+/// The key and the list of an account don't belong together: no backup explains that.
+pub const LIST_DOESNT_FIT_KEY: &str = "The device list on your Relay doesn't fit this account's \
+     key. Nothing was changed. Ask whoever runs the Relay.";
+
 pub const LIST_OF_ANOTHER_ACCOUNT: &str =
     "The device list on your Relay belongs to another account. Nothing was saved.";
 

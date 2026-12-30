@@ -18,13 +18,12 @@ use yapstack_sync::transport::{HttpTransport, SyncTransport};
 use yapstack_sync::{CrsqlDb, CRSQLITE_ENGINE_VERSION, SYNC_SCHEMA_VERSION};
 use yapstack_sync_client::cache::cred_cache;
 use yapstack_sync_client::key_follow::{FollowError, Followed};
-use yapstack_sync_client::renewal::RenewalHost;
 use yapstack_sync_client::saved_list::{
-    follow_with_saved_lists, persist_account_anchor, reanchor_following, save_followed_list,
+    follow_with_saved_lists, persist_account_anchor, save_followed_list,
 };
 use yapstack_sync_client::secrets::{SecretStore, SessionStore};
 use yapstack_sync_client::session_file::*;
-use yapstack_sync_client::sign_in::{change_password, login_begin, login_finish, recover};
+use yapstack_sync_client::sign_in::{login_begin, login_finish};
 use yapstack_sync_client::status::expire_session_terminally;
 use yapstack_sync_client::test_support::proxy::{At, Proxy};
 use yapstack_sync_client::test_support::test_device::TestDevice;
@@ -532,15 +531,6 @@ impl Computer {
         *cred_cache().write().unwrap() = Default::default();
         login_begin(&self.store, self.proxy.url.clone(), email.into()).await?;
         login_finish(&self.store, || "computer".into(), password.into(), || ()).await
-    }
-
-    fn renewal(&self) -> RenewalHost<&Store, impl Fn(&Session, &str)> {
-        *cred_cache().write().unwrap() = Default::default();
-        RenewalHost {
-            store: &self.store,
-            timeout: SOON,
-            on_refused: |_: &Session, why: &str| panic!("{why}"),
-        }
     }
 }
 

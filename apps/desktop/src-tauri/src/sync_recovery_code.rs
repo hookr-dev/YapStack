@@ -650,14 +650,14 @@ fn new_code(
     let body = serde_json::to_vec(&ReplaceRecoveryCodeRequest {
         version,
         vault_key_epoch,
-        wrapped_vault_key_recovery: B64.encode(&wrap),
+        wrapped_vault_key_recovery: B64.encode(wrap),
         recovery_auth_key: B64.encode(*recovery_auth_key),
         proof: B64.encode(proof),
     })
     .map_err(|e| RecoveryCodeStop::failed(e.to_string()))?;
     let id = CodeId {
         version,
-        wrap_hash: B64.encode(sha2::Sha256::digest(&wrap)),
+        wrap_hash: B64.encode(sha2::Sha256::digest(wrap)),
     };
     Ok((code, id, Zeroizing::new(body)))
 }

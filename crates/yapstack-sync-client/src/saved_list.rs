@@ -62,10 +62,7 @@ impl ListRefused {
                 "The account on your Relay has a different key from the one this device last \
                  used."
             }
-            Self::OtherEpoch => {
-                "The device list on your Relay doesn't fit this account's key. Nothing was \
-                 changed. Ask whoever runs the Relay."
-            }
+            Self::OtherEpoch => LIST_DOESNT_FIT_KEY,
         }
     }
 
@@ -1295,6 +1292,7 @@ mod tests {
             .remove(0);
         (other.tenant_id, other.forgotten) = (Uuid::from_u128(1), true);
         other.list_key = Some(B64.encode([1; 32]));
+        other.salt_enc_b64 = Some(B64.encode([1; 16]));
         other.removed = members_of(&signed(1, &[4]).1);
         store
             .set(&names[1], &serde_json::to_string(&other).unwrap())

@@ -163,7 +163,10 @@ impl Codes {
             let v = if self.old {
                 serde_json::json!({ "pairing": 1 })
             } else {
-                serde_json::json!({ "pairing": 1, "recovery_code": 1 })
+                serde_json::json!({
+                    "protocol_version": 1, "min_client_version": "0.0.0", "engine_version": "x",
+                    "pairing": 1, "recovery_code": 1,
+                })
             };
             return Some(json(200, v));
         }
@@ -374,7 +377,7 @@ async fn after_a_key_change_the_password_is_checked_and_the_code_made_for_that_k
     let master: [u8; 32] = master.try_into().unwrap();
     let tenant = Uuid::from_u128(TENANT);
     let wrap = seal_vault_key(VaultWrap::Password, &master, &KEY, tenant.as_bytes(), 1).unwrap();
-    codes(&relay, |c| c.password.1 = wrap);
+    codes(&relay, |c| c.password.1 = wrap.to_vec());
     let code = new_code().await;
     assert_eq!(activate().await, RecoveryCodeOutcome::Active);
     codes(&relay, |c| assert_eq!(c.recovers(&code), Some(KEY)));
