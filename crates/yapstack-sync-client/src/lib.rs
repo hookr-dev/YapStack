@@ -9,6 +9,7 @@ pub mod cache;
 pub mod device_list;
 pub mod durable;
 pub mod identity;
+pub mod key_follow;
 pub mod keys;
 pub mod probe;
 pub mod relay;

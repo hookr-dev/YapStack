@@ -6276,6 +6276,7 @@ pub async fn sync_signup(req: SignupArgs) -> Result<SignupResultDto, String> {
         salt_enc_b64: Some(B64.encode(salt_enc)),
         roster_counter: 0,
         roster_fingerprint: Some(roster_fp),
+        keyring_b64: None,
     };
     store_session(&session)?;
     // A new account: its anchor replaces any that this address and email had before.
@@ -6450,6 +6451,7 @@ pub async fn sync_login_finish(password: String) -> Result<SyncStatusDto, String
         salt_enc_b64: Some(B64.encode(served_salt)),
         roster_counter: counter as i64,
         roster_fingerprint: Some(roster_fp),
+        keyring_b64: None,
     };
     // Compared with what this install saved for the account, and saved with its anchor.
     store_signed_in(&session, &roster, first_list)?;
@@ -6550,6 +6552,7 @@ pub async fn sync_recover(
         salt_enc_b64: Some(B64.encode(served_salt)),
         roster_counter: prev_roster.counter as i64,
         roster_fingerprint: Some(prev_fp),
+        keyring_b64: None,
     };
 
     // The session is stored FIRST: the recovery sign-in itself succeeded, so even if the
@@ -7450,6 +7453,7 @@ mod tests {
             salt_enc_b64: None,
             roster_counter: 0,
             roster_fingerprint: None,
+            keyring_b64: None,
         };
         DRAIN_HEALTH.set(DrainHealth::Ok);
         REMOVED.set(false);
@@ -7512,6 +7516,7 @@ mod tests {
             salt_enc_b64: None,
             roster_counter: 2,
             roster_fingerprint: None,
+            keyring_b64: None,
         };
         let stripped = invalidate_session_credentials(s);
         assert!(stripped.bearer.is_empty(), "spent access token dropped");
@@ -9167,6 +9172,7 @@ mod tests {
                 salt_enc_b64: None,
                 roster_counter: 0,
                 roster_fingerprint: None,
+                keyring_b64: None,
             };
             store_session(&session).unwrap();
             session
@@ -9596,6 +9602,7 @@ mod tests {
                 salt_enc_b64: None,
                 roster_counter: 0,
                 roster_fingerprint: None,
+                keyring_b64: None,
             };
             store_session(&session).unwrap();
             let drain = spawn_drain(
@@ -11479,6 +11486,7 @@ mod tests {
             salt_enc_b64: None,
             roster_counter: 0,
             roster_fingerprint: None,
+            keyring_b64: None,
         };
         store_session(&session).unwrap();
 

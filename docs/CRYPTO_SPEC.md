@@ -2830,6 +2830,7 @@ its key or adds a phone.** A key change that fails leaves them working.
 | After it | Pull answers 426 "Update YapStack to keep syncing". Sign-in, notes and unsent changes stay. After a rotation a push gets `key_epoch_stale`, which these apps don't know and which leaves their unsent changes alone (`transport.rs` at both tags). A recording gets the same answer: they mark it as failed and try it again at the next start |
 | Signing in after it | 426, before anything is changed. They say "This version of YapStack is too old for your account." (`syncErrors.ts` at both tags) |
 | Approving, removing or pairing a device after it | 426 when they read the list, with the same sentence for Approve and Remove. Nothing is changed |
+| Adding a phone themselves, before it | 426, and nothing is changed. Approve says "This version of YapStack is too old for your account." Pairing in alpha.15 doesn't know this answer there and says "Your Relay refused to add the device. Try again later." |
 | alpha.15, paired by a newer app after it | It can't read or push until it updates |
 | **Opened on a newer app's data** | Works from the same session. When it renews its sign-in or saves a list, it writes the session and the anchor without the fields it doesn't know: the keyring, `list_key` and the key-change record. The newer app fetches the keyring again, but a pending key change has to be started again with Change the key |
 | **Opened on data from an interrupted key change** | If the app stopped between writing the session file and the keychain entry, the older app can't open the file and **shows signed out**. It deletes neither part (`load_session_wrapped`), and it can't sign in over them, because the relay answers 426 first (unless it was restored meanwhile). The newer app then opens the file with `next_epoch` |
@@ -2905,7 +2906,7 @@ place of the trust-model test of §15.13.
 5. Relay: rotation, `GET /account/keys`, epoch and level checks, `wrapped_keyring` at sign-in,
    phones, `key_rotation`. Migration 0021. (Built. No app uses it yet.)
 6. Engine and desktop: everything in level 2, claimed in the last commit. (Reading with earlier
-   keys is built in the engine.) **Released before step 7.** Needs a test from a real saved anchor to the refusal of a list that brings back a removed
+   keys is built in the engine, and following a change in the shared sync client.) **Released before step 7.** Needs a test from a real saved anchor to the refusal of a list that brings back a removed
    device (§16.5), with the removed devices of every anchor for the address and email, forgotten
    ones included.
    **Not in this step:** accepting a restore on a signed-in device. The prompt, the record with

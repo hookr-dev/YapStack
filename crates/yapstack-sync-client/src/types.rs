@@ -52,6 +52,10 @@ pub struct Session {
     /// Fingerprint of the last verified signed roster (§7.5.5) for the out-of-band epoch check.
     #[serde(default)]
     pub roster_fingerprint: Option<String>,
+    /// base64 of the account's earlier vault keys ([`crate::key_follow`]). Absent until the
+    /// first key change. Earlier versions of the app ignore it, and drop it when they save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyring_b64: Option<String>,
 }
 
 impl Session {
