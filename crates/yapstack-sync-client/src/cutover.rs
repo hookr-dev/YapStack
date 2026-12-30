@@ -656,6 +656,10 @@ pub enum CutoverStep {
     BetweenRenames,
 }
 
+/// Perform the enable-time CRR cutover on the LIVE DB. See the module section above
+/// for the full sequence. Idempotent: a no-op (returns `Ok`) if the live DB is
+/// already CRR-prepared. On ANY failure the live DB is restored byte-identically and
+/// the verbatim error is returned; the app's DB pool is always left reopened.
 pub fn perform_cutover(live_db: &Path, db_service: &impl LibraryHost) -> Result<(), String> {
     cutover_with_steps(live_db, db_service, &|_| Ok(()))
 }
@@ -1416,5 +1420,50 @@ mod tests {
             assert_eq!(titles(&path), ["First", "Second"]);
             assert!(live_is_crr_prepared(&path).unwrap());
         }
+    }
+
+    /// The converted library is never at the live path without its `-journal`: if that can't be
+    /// put back, the library isn't either.
+    #[test]
+    fn a_converted_library_goes_back_only_after_its_journal() {
+        let (_dir, path) = library();
+        let (failed, journal) = (failed_db_path(&path), rollback_journal_path(&path));
+        swapped_with_a_leftover_journal(&path);
+        std::fs::rename(&path, &failed).unwrap();
+        set_leftover_journal_aside(&path).unwrap();
+        std::fs::create_dir(&journal).unwrap(); // it can't be put back
+
+        put_converted_back(&path).unwrap_err();
+        assert!(!path.exists());
+        assert!(failed.is_file());
+        assert!(rollback_journal_path(&failed).is_file());
+
+        std::fs::remove_dir(&journal).unwrap();
+        put_converted_back(&path).unwrap();
+        assert!(journal.is_file());
+        assert_eq!(titles(&path), ["First", "Second"]);
+        assert!(live_is_crr_prepared(&path).unwrap());
+    }
+
+    /// Without a `-journal`, the original can replace a converted library that can't be moved
+    /// aside.
+    #[test]
+    fn a_rollback_needs_no_room_beside_a_library_without_a_journal() {
+        let (_dir, path) = library();
+        let original = std::fs::read(&path).unwrap();
+        swapped_with_a_leftover_journal(&path);
+        titles(&path); // opening it uses up the `-journal`
+        assert!(!rollback_journal_path(&path).exists());
+        std::fs::create_dir(failed_db_path(&path)).unwrap(); // it can't be moved aside
+
+        let told = rollback_to_backup(
+            &path,
+            &backup_db_path(&path),
+            &Closed(path.clone()),
+            "injected".to_string(),
+        );
+
+        assert_eq!(told, "injected; rolled back");
+        assert_eq!(std::fs::read(&path).unwrap(), original);
     }
 }

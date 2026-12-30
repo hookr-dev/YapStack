@@ -69,3 +69,32 @@ pub fn created_sync_table(m: &crate::Migration) -> Option<&'static str> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_whose_check_fails_is_kept() {
+        let failures = SyncTableSetupFailures::new();
+        failures.add(crate::Migration {
+            version: 1,
+            description: "test",
+            sql: "CREATE TABLE things (id TEXT PRIMARY KEY);",
+            kind: crate::MigrationKind::CreateSyncTable { table: "things" },
+            schema_effects: &[],
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("damaged.db");
+        std::fs::write(&path, [b'x'; 4096]).unwrap();
+
+        failures.resolve_landed(&Connection::open(&path).unwrap());
+        assert_eq!(failures.tables(), ["things"]);
+
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE things (id TEXT PRIMARY KEY);")
+            .unwrap();
+        failures.resolve_landed(&conn);
+        assert!(failures.tables().is_empty());
+    }
+}
