@@ -58,7 +58,7 @@
 | Audio backup: new recordings and dictations upload in the background; the existing library backfills | Shipped | Audio lane, §7 |
 | Play audio recorded elsewhere: fetch on demand with progress, cancel, disk precheck | Shipped | `audio_prepare_part`, §7.4 |
 | See status everywhere: settings status line, sidebar glyph, device list, toasts | Shipped | §10 |
-| See and retry **unreadable** (undecryptable) peer changes | Shipped | `UnreadableChangesWarning`, `sync_retry_crypto_quarantine` |
+| See and retry **unreadable** (undecryptable) peer changes; retried by themselves when the device gets another key (§6.4) | Shipped | `UnreadableChangesWarning`, `sync_retry_crypto_quarantine` |
 | Clear downloaded (fetched) audio | Shipped | `audio_cache_clear` |
 | Sign out (keeps the account anchor so re-sign-in is not TOFU); change server (= sign out) | Shipped | `sync_sign_out` |
 | Forget an account on this device (the saved salt no longer stops a sign-in; the anchor stays, marked forgotten, for a sign-in to the same tenant or salt) | Shipped, on the "Stopped for your safety" screen, behind "The server was set up again" and an explanation | `sync_forget_account` |
@@ -188,7 +188,7 @@ that fails stops the open, as in an unsynced phone library.
 | `_yapstack_held_rows` | keys of local rows with a value too big to push (§6.3) |
 | `_yapstack_pending_changes` | schema-gap quarantine (decrypted rows for tables that aren't a CRR here yet, or for unknown columns; clock intact) |
 | `_yapstack_crypto_quarantine` | undecryptable pulled changesets (ciphertext, durable, retryable), keyed by `changeset_seq` plus the author's `(client_id, client_seq)` |
-| `_yapstack_relay_checkpoints` | one per hour: a `changeset_seq`, the change found there, and the local `db_version` through which the relay then held everything (§6.4.1) |
+| `_yapstack_relay_checkpoints` | one per hour: a `changeset_seq`, the change found there and its hash, and the local `db_version` through which the relay then held everything (§6.4.1) |
 | `_yapstack_unreturned_acks` | this device's acknowledged changes the pull hasn't returned yet |
 | `_yapstack_relay_seen` | hashes of the rows the relay delivered during a recovery; empty otherwise |
 | `_yapstack_audio_upload_queue` | audio upload state machine per part |
@@ -806,7 +806,11 @@ including its own echoes (idempotent; this is how a restored database re-acquire
 own history), one transaction per changeset with cooperative yields and a real pause
 every 32 merges so UI writers can take the lock. A changeset that fails to decrypt or
 decode is stored in the crypto quarantine and the watermark **advances past it**
-(§11.3 as amended: durable, surfaced, retryable, never wedging). A row goes to the
+(§11.3 as amended: durable, surfaced, retryable, never wedging). On a device with earlier keys, a
+cycle whose keys are others than at the last try goes through that quarantine again before it
+pulls, one change at a time and with the same pauses; how far it got survives a restart. A change
+that then opens but can't be merged is skipped, rides back as `pull_error`, and is tried alone in
+every cycle until it merges. A row goes to the
 schema quarantine when its table isn't a CRR locally (absent, or present but not yet
 converted), **sentinel rows included**, or when its column is unknown; readiness is
 checked once per table per changeset. Any other failure to apply a row still fails the
@@ -836,11 +840,13 @@ cursor says nothing about it once the relay has grown past the old tip. The clie
 itself (`relay_history.rs`); the relay takes no part.
 
 - **Detection.** With the cursor it stores the **anchor**: the `(client_id, client_seq)` of the
-  change it found there. It asks the relay for that change again before applying each page, on
-  the first cycle of a connection and after the relay was out of reach. Every 5 minutes while
-  idle it compares the tip and the author's tail from `GET /sync/completeness` first, and
-  downloads the change only if those don't settle it. Its own acknowledged changes must also be
-  back once the pull has drained.
+  change it found there and the SHA-256 of its ciphertext (`pull_anchor_hash`). It asks the relay
+  for that change again before applying each page, on the first cycle of a connection and after
+  the relay was out of reach. Every 5 minutes while idle it compares the tip and the author's
+  tail from `GET /sync/completeness` first, and downloads the change only if those don't settle
+  it. That compares numbers, not the hash: a device that slept through a restore, with as many new
+  changes since as were lost, notices only at the next change, restart or network error. Its own
+  acknowledged changes must also be back once the pull has drained.
 - **Libraries from an older build** have no anchor, and may have synced across a restore.
   Nothing local can rule that out: the acknowledged numbers in the outbox say nothing about
   changes the device only pulled. So the first sync after the update runs one recovery from the
@@ -856,7 +862,18 @@ itself (`relay_history.rs`); the relay takes no part.
   this device's own writes again, which doesn't find another device's rows. If a recovery staged
   any of the dropped entries, the recovery runs again from the start.
 - **Why the anchor is exact.** What is sent back always gets a new `client_seq`, so an old
-  identity can't reappear at its old number with different changes before it.
+  identity reappears at its old number with different changes before it in two cases only:
+  - The sender's library was restored along with the relay, and gives the old numbers to new
+    changes. The hash differs.
+  - A push whose answer was lost is sent again after the restore, with the same bytes. The relay
+    acknowledges it as new at or behind the cursor, which can't happen otherwise, so the device
+    drops its anchor and recovers. Two cases stay unnoticed, with no error: that answer is lost
+    too, or another device had pulled the push before the restore. That device finds it at its old
+    place and misses the change that now comes before it.
+
+  Checkpoints keep the hash too. An anchor saved by a build without hashes is compared by identity
+  alone, and gets its hash at that check. A checkpoint without one is not used. The first
+  sync after the update saves a new one; a relay restored to before that is pulled from the start.
 - **Audio.** Uploaded parts go to `recheck`: a presign for the hash they were uploaded under
   restores the relay's record, and only a blob missing from storage is uploaded again.
 - **Limits.** A changeset in the crypto quarantine that the relay lost can't be sent back: this

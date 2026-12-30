@@ -2418,7 +2418,7 @@ pub fn audio_retry_failed_uploads(app: tauri::AppHandle) -> Result<u32, String> 
 /// corrupt/tampered ones stay flagged as a durable tamper signal, never dropped. Opens the LIVE
 /// CRR DB (same DB the drain quarantines into) with the CRR engine registered so the recovered
 /// merges apply. Returns the number recovered. No-op when sync is disabled.
-#[tauri::command]
+#[tauri::command(async)]
 #[specta::specta]
 pub fn sync_retry_crypto_quarantine(app: tauri::AppHandle) -> Result<u32, String> {
     let Some(session) = enabled_session()? else {
@@ -2436,8 +2436,9 @@ pub fn sync_retry_crypto_quarantine(app: tauri::AppHandle) -> Result<u32, String
         SYNC_SCHEMA_VERSION,
         CRSQLITE_ENGINE_VERSION,
     );
-    let report = outbox::retry_crypto_quarantine(db.conn(), &cipher).map_err(|e| e.to_string())?;
-    if report.recovered > 0 {
+    let report = outbox::retry_crypto_quarantine(db.conn(), &cipher).map_err(|e| e.to_string());
+    // After an error too: the others may have been recovered.
+    if report.as_ref().map_or(true, |r| r.recovered > 0) {
         // Recovered changesets changed visible rows: nudge the UI to refresh and wake the drain
         // so the status DTO re-publishes the now-lower quarantine count promptly.
         if let Err(e) = app.emit(SYNC_APPLIED_EVENT, ()) {
@@ -2445,7 +2446,7 @@ pub fn sync_retry_crypto_quarantine(app: tauri::AppHandle) -> Result<u32, String
         }
         drain_wake().notify_one();
     }
-    Ok(report.recovered as u32)
+    Ok(report?.recovered as u32)
 }
 
 /// S3 dictation fold-in — FIRE-AND-FORGET enqueue of a saved dictation's WAV onto the upload

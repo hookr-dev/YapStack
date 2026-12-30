@@ -4,6 +4,9 @@
 //! only for this crate's tests or with the `test-support` feature, which the apps turn on for
 //! their tests and nowhere else.
 
+pub mod proxy;
+pub mod test_device;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
