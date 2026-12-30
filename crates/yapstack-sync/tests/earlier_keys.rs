@@ -9,7 +9,10 @@ use yapstack_crypto::audio_stream::{seal_blob, AudioIdentity, AudioKeys};
 use yapstack_crypto::rotation::Keyring;
 use yapstack_sync::audio::{self, FetchProgress, FetchResult};
 use yapstack_sync::crypto::ChangesetCipher;
-use yapstack_sync::outbox::{crypto_quarantine_pending, drain_once, retry_crypto_quarantine};
+use yapstack_sync::outbox::{
+    crypto_quarantine_pending, drain_once, drain_once_with_progress, retry_crypto_quarantine,
+    Progress,
+};
 use yapstack_sync::transport::{MockRelay, SyncTransport};
 use yapstack_sync::{state, CrsqlDb, SyncError, CRSQLITE_ENGINE_VERSION, SYNC_SCHEMA_VERSION};
 
@@ -43,7 +46,10 @@ fn keyring(keys: &[(u32, [u8; 32])]) -> Keyring {
 }
 
 fn library() -> CrsqlDb {
-    let db = CrsqlDb::open_in_memory().unwrap();
+    set_up(CrsqlDb::open_in_memory().unwrap())
+}
+
+fn set_up(db: CrsqlDb) -> CrsqlDb {
     db.conn()
         .execute_batch(
             "CREATE TABLE kv (id TEXT PRIMARY KEY NOT NULL, v TEXT NOT NULL DEFAULT '');\
@@ -233,4 +239,126 @@ async fn a_recording_under_an_earlier_key_plays() {
             assert_eq!(std::fs::read(&cache).unwrap(), b"sound");
         }
     }
+}
+
+/// Another device sends a change, sealed under `key`.
+async fn sent(relay: &MockRelay, key: (u32, [u8; 32]), name: &str) {
+    let writer = library();
+    write(&writer, name);
+    sync(&writer, &only(key), relay).await;
+}
+
+/// The change arrives before the device has its key.
+#[tokio::test(flavor = "current_thread")]
+async fn an_unreadable_change_comes_back_once_its_key_is_there_and_before_the_next_page() {
+    let relay = MockRelay::new();
+    let db = library();
+    sent(&relay, CURRENT, "early").await;
+    assert_eq!(sync(&db, &only(FIRST), &relay).await.crypto_quarantined, 1);
+    sent(&relay, CURRENT, "next").await;
+
+    let followed = only(CURRENT).with_older_keys(keyring(&[FIRST]));
+    let mut order = Vec::new();
+    let report = drain_once_with_progress(
+        db.conn(),
+        &followed,
+        &relay,
+        state::client_id(db.conn()).unwrap(),
+        SYNC_SCHEMA_VERSION as i32,
+        CRSQLITE_ENGINE_VERSION as i32,
+        &mut |p| {
+            if matches!(p, Progress::Applied(_)) {
+                order.push(has(&db, "early"));
+            }
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        order,
+        [true],
+        "it is back when the page's one change is applied"
+    );
+    assert_eq!(report.applied, 2, "so the app shows both");
+    assert_eq!(crypto_quarantine_pending(db.conn()).unwrap(), 0);
+
+    // The same keys help again if the device was without one in between.
+    sent(&relay, FIRST, "late").await;
+    let report = sync(&db, &only(CURRENT), &relay).await;
+    assert_eq!(report.crypto_quarantined, 1);
+    sync(&db, &followed, &relay).await;
+    assert!(has(&db, "late"));
+}
+
+/// The relay lost the change, and this device is the only one that still has it.
+#[tokio::test(flavor = "current_thread")]
+async fn an_unreadable_change_that_comes_back_is_sent_to_a_restored_relay() {
+    let relay = MockRelay::new();
+    let db = library();
+    sent(&relay, FIRST, "kept").await;
+    sent(&relay, CURRENT, "lost").await;
+    assert_eq!(sync(&db, &only(FIRST), &relay).await.crypto_quarantined, 1);
+    relay.restore_to(1);
+    for name in ["new", "newer"] {
+        sent(&relay, CURRENT, name).await;
+    }
+
+    let followed = only(CURRENT).with_older_keys(keyring(&[FIRST]));
+    sync(&db, &followed, &relay).await; // finishes the recovery
+    sync(&db, &followed, &relay).await; // sends what it staged
+    let other = library();
+    sync(&other, &followed, &relay).await;
+    for name in ["kept", "lost", "new", "newer"] {
+        assert!(has(&other, name), "{name}");
+    }
+}
+
+/// Seals the one unreadable change again under the current key. Only another try shows it.
+async fn make_readable(db: &CrsqlDb, relay: &MockRelay) {
+    let change = relay.pull(0, 1).await.unwrap().changes.remove(0);
+    let (author, seq) = (change.client_id, change.client_seq);
+    let sealed = B64.decode(&change.ciphertext).unwrap();
+    let rows = only(UNKNOWN).decrypt(author, seq, &sealed).unwrap();
+    let sealed = only(CURRENT).encrypt(author, seq, &rows).unwrap();
+    let changed = db.conn().execute(
+        "UPDATE _yapstack_crypto_quarantine SET ciphertext=?1",
+        [B64.encode(sealed)],
+    );
+    assert_eq!(changed.unwrap(), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_change_no_key_opens_is_tried_once_and_holds_nothing_up() {
+    let relay = MockRelay::new();
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("library.db");
+    let db = set_up(CrsqlDb::open(&file).unwrap());
+    sent(&relay, UNKNOWN, "unreadable").await;
+    let keys = only(CURRENT).with_older_keys(keyring(&[FIRST]));
+    assert_eq!(sync(&db, &keys, &relay).await.crypto_quarantined, 1);
+    sent(&relay, CURRENT, "after").await;
+    sync(&db, &keys, &relay).await;
+    assert!(has(&db, "after"));
+    assert_eq!(crypto_quarantine_pending(db.conn()).unwrap(), 1);
+
+    make_readable(&db, &relay).await;
+    drop(db);
+    let db = CrsqlDb::open(&file).unwrap();
+    sync(&db, &keys, &relay).await;
+    assert!(!has(&db, "unreadable"), "tried again with the same keys");
+    let more = only(CURRENT).with_older_keys(keyring(&[FIRST, SECOND]));
+    sync(&db, &more, &relay).await;
+    assert!(has(&db, "unreadable"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_device_with_one_key_tries_nothing_again_by_itself() {
+    let relay = MockRelay::new();
+    let db = library();
+    sent(&relay, UNKNOWN, "unreadable").await;
+    sync(&db, &only(CURRENT), &relay).await;
+    make_readable(&db, &relay).await;
+    sync(&db, &only(CURRENT), &relay).await;
+    assert!(!has(&db, "unreadable"));
+    assert_eq!(crypto_quarantine_pending(db.conn()).unwrap(), 1);
 }

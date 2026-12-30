@@ -343,6 +343,7 @@ fn quarantine_undecryptable(
             detail,
         ],
     )?;
+    state::delete_meta(conn, K_QUARANTINE_TRIED_WITH)?;
     Ok(())
 }
 
@@ -416,6 +417,39 @@ pub fn retry_crypto_quarantine(
         }
     }
     Ok(report)
+}
+
+/// The keys all the unreadable changes were last tried with ([`ChangesetCipher::key_names`]).
+/// Gone when another one arrives.
+const K_QUARANTINE_TRIED_WITH: &str = "crypto_quarantine_tried_with";
+
+/// Try the unreadable changes again if the keys are others than at the last try (CRYPTO_SPEC
+/// §16.9): a change can arrive before the device follows the key change it was sealed after.
+/// Every cycle does this, because where a key is added no library is open.
+fn retry_quarantine_with_new_keys(
+    conn: &Connection,
+    cipher: &ChangesetCipher,
+    report: &mut DrainReport,
+) -> Result<(), SyncError> {
+    let Some(keys) = cipher.key_names() else {
+        return Ok(());
+    };
+    let before = crypto_quarantine_pending(conn)?;
+    if before == 0 || state::get_meta(conn, K_QUARANTINE_TRIED_WITH)?.as_ref() == Some(&keys) {
+        return Ok(());
+    }
+    match retry_crypto_quarantine(conn, cipher) {
+        Ok(_) => state::set_meta(conn, K_QUARANTINE_TRIED_WITH, &keys)?,
+        // They are still set aside, and the next cycle tries again. The pull goes on.
+        Err(e) => tracing::warn!(
+            target: "yapstack::sync",
+            error = %e,
+            "trying the unreadable changes again with the new keys stopped"
+        ),
+    }
+    let came_back = before.saturating_sub(crypto_quarantine_pending(conn)?);
+    report.applied += usize::try_from(came_back).unwrap_or(usize::MAX);
+    Ok(())
 }
 
 /// Split `rows` into bounded chunks (each ≤ [`CHUNK_ROWS`] rows AND ≤
@@ -1374,6 +1408,8 @@ async fn pull_direction<T: SyncTransport + ?Sized>(
     report: &mut DrainReport,
     on_progress: &mut dyn FnMut(Progress),
 ) -> Result<(), SyncError> {
+    // Before a recovery can finish: it sends back what is in the library by then.
+    retry_quarantine_with_new_keys(conn, cipher, report)?;
     let mut merged_since_pause = 0usize;
     let mut recovery_tip = None;
     loop {
