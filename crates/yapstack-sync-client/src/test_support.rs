@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! For tests only, here and in the apps: secrets kept in memory, and a sample sign-in. Built
+//! For tests only, here and in the apps: secrets kept in memory, a sample sign-in, and
+//! the steps of turning on sync, where a test can inject a failure. Built
 //! only for this crate's tests or with the `test-support` feature, which the apps turn on for
 //! their tests and nowhere else.
 
@@ -16,6 +17,8 @@ use uuid::Uuid;
 use crate::secrets::SecretStore;
 use crate::types::Session;
 use crate::B64;
+
+pub use crate::cutover::*;
 
 #[derive(Default)]
 pub struct MemoryStore(Mutex<BTreeMap<String, String>>);
@@ -59,4 +62,27 @@ pub fn sample_session() -> Session {
         roster_fingerprint: Some("EEEEFFFFGGGGHHHH".into()),
         keyring_b64: None,
     }
+}
+
+/// A small library made by the migrations, closed, with the rows of the desktop's own fixture.
+#[cfg(test)]
+pub fn library() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("yapstack.db");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    yapstack_schema::run_migrations(
+        &conn,
+        &yapstack_schema::migrations(),
+        &|_, _| Ok(()),
+        |_, e| Err(e),
+    )
+    .unwrap();
+    yapstack_sync::schema::apply_out_of_band_alters(&conn).unwrap();
+    conn.execute_batch(
+        "INSERT INTO sessions (id, title, source) VALUES ('s1','First','Mic'), ('s2','Second','Mic'); \
+         INSERT INTO segments (id, session_id, source, text, audio_offset_seconds, chunk_duration_seconds) \
+         VALUES ('g1','s1','Mic','hello searchable world',0,1), ('g2','s1','Mic','another segment here',1,1);",
+    )
+    .unwrap();
+    (dir, path)
 }

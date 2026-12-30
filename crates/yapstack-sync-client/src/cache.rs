@@ -165,7 +165,11 @@ pub fn load_session(store: &impl SessionStore) -> Result<Option<Session>, String
 
 /// Persist the session to the backing store AND refresh the cache in lock-step.
 pub fn store_session(store: &impl SessionStore, s: &Session) -> Result<(), String> {
-    store.store_session_to_store(s)?;
+    let _guard = session_store_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    store.store_session_to_store_locked(s)?;
+    // Under the same lock, or a later save could be overtaken and its keys forgotten here.
     let mut g = cred_cache().write().unwrap_or_else(|e| e.into_inner());
     g.session = Some(s.clone());
     g.loaded = true;
@@ -183,19 +187,17 @@ pub fn update_session<F: FnOnce(&mut Session)>(
     store: &impl SessionStore,
     f: F,
 ) -> Result<Session, String> {
-    let merged = {
-        let _guard = session_store_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        // Re-read from the BACKING STORE, not the cache: the drain persists a rotated token
-        // straight to the store, and the cache copy this command captured at entry is stale.
-        let mut s = store
-            .load_session_from_store()?
-            .ok_or_else(|| "not signed in".to_string())?;
-        f(&mut s);
-        store.store_session_to_store_locked(&s)?;
-        s
-    };
+    let _guard = session_store_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    // Re-read from the BACKING STORE, not the cache: the drain persists a rotated token
+    // straight to the store, and the cache copy this command captured at entry is stale.
+    let mut merged = store
+        .load_session_from_store()?
+        .ok_or_else(|| "not signed in".to_string())?;
+    f(&mut merged);
+    store.store_session_to_store_locked(&merged)?;
+    // Under the same lock, as in `store_session`.
     let mut g = cred_cache().write().unwrap_or_else(|e| e.into_inner());
     g.session = Some(merged.clone());
     g.loaded = true;

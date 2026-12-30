@@ -295,9 +295,9 @@ fn cleanup_stale_session_tmp(final_path: &Path) {
 /// wrapping-key pair (Judge R10 N1). Without it, two writers could publish a torn final file or
 /// a file/key pair sealed under mismatched keys → AEAD open fails next boot → the observed
 /// signed-out session loss. Poison-tolerant (same idiom as `cred_cache()`): a panic mid-write
-/// must not wedge every future session write. This lock guards ONLY the store mutation; the
-/// in-memory cache has its own `RwLock`, and the two are always taken in disjoint scopes (no
-/// nesting), so there is no lock-ordering hazard.
+/// must not wedge every future session write. The in-memory cache has its own `RwLock`. Whoever
+/// saves a session updates the cache while still holding this lock, so take this one first and
+/// never while holding the cache's.
 pub fn session_store_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))

@@ -5,14 +5,18 @@
 //! Nothing here knows which app it is in. The app passes its own version to the functions that
 //! compare versions, and its own store for the saved secrets ([`secrets::SecretStore`]).
 
+pub mod binding;
 pub mod cache;
+mod cutover;
 pub mod device_list;
 pub mod durable;
 pub mod identity;
 pub mod key_follow;
 pub mod keys;
+pub mod library;
 pub mod probe;
 pub mod relay;
+pub mod renewal;
 pub mod secrets;
 pub mod session_file;
 pub mod sign_in;
@@ -20,5 +24,7 @@ pub mod sign_in;
 pub mod test_support;
 pub mod types;
 pub mod version;
+
+pub use cutover::{discard_legacy_sync_copy, perform_cutover, recover_interrupted_cutover};
 
 pub const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;

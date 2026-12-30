@@ -18,7 +18,9 @@ use yapstack_sync::outbox::{self, DrainReport};
 use yapstack_sync::transport::HttpTransport;
 use yapstack_sync::{CrsqlDb, CRSQLITE_ENGINE_VERSION, SYNC_SCHEMA_VERSION};
 use yapstack_sync_client::cache::cred_cache;
-use yapstack_sync_client::key_follow::{follow_key_change, FollowError, Followed, SavedLists};
+use yapstack_sync_client::key_follow::{
+    follow_key_change, FollowError, Followed, RemovedDevices, SavedLists,
+};
 use yapstack_sync_client::secrets::{SecretStore, SessionStore};
 use yapstack_sync_client::session_file::*;
 use yapstack_sync_client::test_support::proxy::{At, Proxy};
@@ -92,7 +94,7 @@ impl Computer {
             proxy,
             lists: Mutex::new(SavedLists {
                 counter: session.roster_counter,
-                removed: Vec::new(),
+                removed: RemovedDevices::Nobody,
             }),
             _dir: dir,
         }
@@ -133,7 +135,10 @@ impl Computer {
             let lists = self.lists.lock().unwrap();
             Ok(SavedLists {
                 counter: lists.counter,
-                removed: lists.removed.clone(),
+                removed: match &lists.removed {
+                    RemovedDevices::Nobody => RemovedDevices::Nobody,
+                    RemovedDevices::These(d) => RemovedDevices::These(d.clone()),
+                },
             })
         })
         .await?;
@@ -388,7 +393,7 @@ async fn a_change_that_brings_back_a_removed_device_is_refused() {
         .unwrap()
         .try_into()
         .unwrap();
-    a.lists.lock().unwrap().removed = vec![DeviceFingerprint::of(&key)];
+    a.lists.lock().unwrap().removed = RemovedDevices::These(vec![DeviceFingerprint::of(&key)]);
     let before = a.session();
     account.client.change_key().await.unwrap();
     assert_eq!(
