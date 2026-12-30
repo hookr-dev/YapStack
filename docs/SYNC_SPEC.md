@@ -417,10 +417,12 @@ transparently (re-checking the salt), and retries a 401 once before reporting
   `counter + 1` at the current epoch, `PUT /devices/roster` with `active_devices`;
   retry once on 409.
 - **No reply to an upload of the device list** (approving, removing, a recovery sign-in) doesn't
-  say whether the relay stored it. The device reads the list again. If it is the one it signed,
-  with the same signature over the same bytes, the upload worked. If it is still the list it
-  built on, the same upload is sent once more; the relay takes a counter only once. Otherwise
-  another device changed the list, and the command fails with the error of the upload.
+  say whether the relay stored it. No answer within 30 seconds and any 5xx count as no reply,
+  because a proxy in front of the relay sends those too. The device reads the
+  list again. If it is the one it signed, with the same signature over the same bytes, the
+  upload worked. If it is still the list it built on, the same upload is sent once more; the
+  relay takes a counter only once. Otherwise another device changed the list, and the command
+  fails with the error of the upload.
 - The waiting device notices it is listed as approved (`isSelfApproved`) on its next poll
   and advances.
 
