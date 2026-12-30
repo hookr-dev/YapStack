@@ -58,7 +58,7 @@
 | Audio backup: new recordings and dictations upload in the background; the existing library backfills | Shipped | Audio lane, §7 |
 | Play audio recorded elsewhere: fetch on demand with progress, cancel, disk precheck | Shipped | `audio_prepare_part`, §7.4 |
 | See status everywhere: settings status line, sidebar glyph, device list, toasts | Shipped | §10 |
-| See and retry **unreadable** (undecryptable) peer changes | Shipped | `UnreadableChangesWarning`, `sync_retry_crypto_quarantine` |
+| See and retry **unreadable** (undecryptable) peer changes; retried by themselves when the device gets another key (§6.4) | Shipped | `UnreadableChangesWarning`, `sync_retry_crypto_quarantine` |
 | Clear downloaded (fetched) audio | Shipped | `audio_cache_clear` |
 | Sign out (keeps the account anchor so re-sign-in is not TOFU); change server (= sign out) | Shipped | `sync_sign_out` |
 | Forget an account on this device (the saved salt no longer stops a sign-in; the anchor stays, marked forgotten, for a sign-in to the same tenant or salt) | Shipped, on the "Stopped for your safety" screen, behind "The server was set up again" and an explanation | `sync_forget_account` |
@@ -793,7 +793,11 @@ including its own echoes (idempotent; this is how a restored database re-acquire
 own history), one transaction per changeset with cooperative yields and a real pause
 every 32 merges so UI writers can take the lock. A changeset that fails to decrypt or
 decode is stored in the crypto quarantine and the watermark **advances past it**
-(§11.3 as amended: durable, surfaced, retryable, never wedging). A row goes to the
+(§11.3 as amended: durable, surfaced, retryable, never wedging). On a device with earlier keys, a
+cycle whose keys are others than at the last try goes through that quarantine again before it
+pulls, one change at a time and with the same pauses; how far it got survives a restart. A change
+that then opens but can't be merged is skipped, rides back as `pull_error`, and is tried alone in
+every cycle until it merges. A row goes to the
 schema quarantine when its table isn't a CRR locally (absent, or present but not yet
 converted), **sentinel rows included**, or when its column is unknown; readiness is
 checked once per table per changeset. Any other failure to apply a row still fails the
