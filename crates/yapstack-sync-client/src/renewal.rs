@@ -253,6 +253,9 @@ pub fn keeps_sync_on(
             .is_some_and(|s| s.sync_enabled && s.tenant_id == tenant_id && s.client_id == client_id)
 }
 
+/// No reply from the relay, to someone who is waiting for one.
+pub const UNREACHABLE: &str = "Couldn't reach your Relay. Check your connection and try again.";
+
 /// The relay won't renew the sign-in. The status shows it as the `auth_expired` phase.
 pub const SIGN_IN_EXPIRED: &str = "Your sign-in expired. Sign in again.";
 

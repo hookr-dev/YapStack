@@ -2423,7 +2423,7 @@ async fn a_password_change_can_be_repeated_later() {
             });
             assert_eq!(
                 change(current).await,
-                Err(pairing::UNREACHABLE.to_string()),
+                Err(UNREACHABLE.to_string()),
                 "{case}"
             );
             assert_eq!(relay.lock().unwrap().changed_with.len(), sent, "{case}");
@@ -2436,10 +2436,7 @@ async fn a_password_change_can_be_repeated_later() {
         renewals: vec![None],
         ..Default::default()
     });
-    assert_eq!(
-        change(Some(PASSWORD)).await,
-        Err(pairing::UNREACHABLE.to_string())
-    );
+    assert_eq!(change(Some(PASSWORD)).await, Err(UNREACHABLE.to_string()));
     assert!(relay.lock().unwrap().changed_with.is_empty());
     relay.lock().unwrap().refresh_refused = Some("unauthorized");
     assert_eq!(
