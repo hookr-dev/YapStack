@@ -37,7 +37,7 @@ const SNAPSHOT_DOMAIN: &[u8] = b"yapstack.snapshot.v1";
 
 /// Fixed length of a committing envelope wrapping a 32-byte key:
 /// `version(1) + commitment(32) + nonce(24) + ct(32) + tag(16)`.
-const WRAPPED_KEY_LEN: usize = 1 + 32 + 24 + 32 + 16;
+pub(crate) const WRAPPED_KEY_LEN: usize = 1 + 32 + 24 + 32 + 16;
 
 /// The two-envelope compose/decompose shared by every cipher in this module
 /// (§4.1/§4.2): a fresh random data key wrapped under the account `vault_key`, the
@@ -103,6 +103,7 @@ pub struct ChangesetCipher {
     vault_key: [u8; 32],
     epoch: u32,
     older: Keyring,
+    has_every_key: bool,
     tenant_id: Uuid,
     schema_version: u32,
     engine_version: u32,
@@ -120,6 +121,7 @@ impl ChangesetCipher {
             vault_key,
             epoch,
             older: Keyring::new(),
+            has_every_key: false,
             tenant_id,
             schema_version,
             engine_version,
@@ -131,6 +133,23 @@ impl ChangesetCipher {
     pub fn with_older_keys(mut self, older: Keyring) -> Self {
         self.older = older;
         self
+    }
+
+    /// The older keys are all that the account's keyring holds, from a fetch that has just
+    /// succeeded. Only then may an unsent entry that no key opens be dropped (§16.9).
+    #[must_use]
+    pub fn with_every_key(mut self) -> Self {
+        self.has_every_key = true;
+        self
+    }
+
+    pub(crate) fn has_every_key(&self) -> bool {
+        self.has_every_key
+    }
+
+    /// Whether an entry starting with `wrapped`, its wrapped data key, is under the current key.
+    pub(crate) fn is_under_current_key(&self, wrapped: &[u8]) -> bool {
+        open_committing(&self.vault_key, wrapped, &self.wrap_aad(self.epoch)).is_ok()
     }
 
     fn changeset_aad(&self, client_id: Uuid, client_seq: i64) -> Vec<u8> {
