@@ -472,6 +472,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::stats::get_call_stats,
             sync::sync_probe,
             sync::sync_status,
+            sync::sync_try_storage_again,
             sync::sync_signup,
             sync::sync_login_begin,
             sync::sync_login_finish,
@@ -577,6 +578,10 @@ pub fn run() {
 
     #[cfg(debug_assertions)]
     export_types(&specta_builder);
+
+    let invoke_handler = specta_builder.invoke_handler();
+    #[cfg(feature = "sync")]
+    let invoke_handler = sync::noting_the_person(invoke_handler);
 
     let mut builder = tauri::Builder::default();
     // Must be the first plugin registered so a second launch short-circuits
@@ -757,7 +762,7 @@ pub fn run() {
             let (tx, _) = watch::channel(false);
             Arc::new(tx) as ShutdownSignal
         })
-        .invoke_handler(specta_builder.invoke_handler())
+        .invoke_handler(invoke_handler)
         .setup(move |app| {
             specta_builder.mount_events(app);
 

@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The scenarios. Each signs up its own account, so they run alone or in any order.
 
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use yapstack_common::sync::MAX_PULL_BYTES;
@@ -9,7 +13,7 @@ use serde_json::json;
 
 use crate::world::{ensure, own_entry, text, wav, workspace, Account, Dev, Report, World, QUIET};
 
-type Scenario = fn(&mut World, &mut Report) -> Result<(), String>;
+pub type Scenario = fn(&mut World, &mut Report) -> Result<(), String>;
 
 pub const ALL: &[(&str, Scenario)] = &[
     ("two-devices", two_devices),
@@ -19,6 +23,7 @@ pub const ALL: &[(&str, Scenario)] = &[
     ("relay-restart", relay_restart),
     ("storage-down", storage_down),
     ("removed-device", removed_device),
+    ("lost-approval", lost_approval),
     ("expired-approval", expired_approval),
     ("quiet-renewal", quiet_renewal),
     ("lost-renewal", lost_renewal),
@@ -30,8 +35,8 @@ pub const ALL: &[(&str, Scenario)] = &[
     ("relay-replaced", relay_replaced),
 ];
 
-const SOON: Duration = Duration::from_secs(60);
-const LATER: Duration = Duration::from_secs(300);
+pub const SOON: Duration = Duration::from_secs(60);
+pub const LATER: Duration = Duration::from_secs(300);
 
 /// A device that opens a path outside its folder must die, or no scenario runs.
 pub fn isolation(w: &mut World) -> Result<(), String> {
@@ -134,7 +139,7 @@ fn search_works(w: &World, r: &mut Report, url: &str, account: &Account) -> Resu
     Ok(())
 }
 
-fn has(w: &mut World, dev: Dev, session: &str, title: &str) -> Result<(), String> {
+pub fn has(w: &mut World, dev: Dev, session: &str, title: &str) -> Result<(), String> {
     has_body(w, dev, session, title, &format!("body of {title}"))
 }
 
@@ -330,7 +335,7 @@ fn recording(w: &mut World, r: &mut Report) -> Result<(), String> {
 
 /// Wait until the device says its recordings are safe, then check that the file really is in
 /// the relay's storage.
-fn uploaded(w: &mut World, dev: Dev, url: &str, part: &str) -> Result<(), String> {
+pub fn uploaded(w: &mut World, dev: Dev, url: &str, part: &str) -> Result<(), String> {
     w.wait("the recording is uploaded", LATER, |w| {
         let status = w.on(dev).status()?;
         Ok(status["audioUploadOutstanding"] == json!(0)
@@ -668,6 +673,144 @@ fn expire_tokens(w: &mut World, offset: &str, devs: &[Dev]) -> Result<(), String
         ensure(code == 401, || format!("the old token still gets {code}"))?;
     }
     Ok(())
+}
+
+/// The relay stores a changed device list, but its reply never arrives: the device that sent it
+/// finds out, and the new device syncs with it. The same when a device is removed, and when the
+/// upload itself is lost.
+fn lost_approval(w: &mut World, r: &mut Report) -> Result<(), String> {
+    let url = w.given.url.clone();
+    let (lossy_url, lose) = lossy(&url)?;
+    let mut account = w.account(&lossy_url);
+    let a = w.first_device("first", &mut account)?;
+    const UPLOAD: &str = "PUT /devices/roster";
+
+    let b = w.device("reply lost")?;
+    arm(&lose, Loss::Reply(UPLOAD));
+    w.join(b, a, &account)?;
+    r.check(happened(&lose), "it is added though the reply was lost");
+    let c = w.device("upload lost")?;
+    arm(&lose, Loss::Request(UPLOAD));
+    w.join(c, a, &account)?;
+    r.check(
+        happened(&lose),
+        "it is added though the first upload was lost",
+    );
+
+    let from_a = w.write_note(a, "written by the approver")?;
+    let from_b = w.write_note(b, "written by the added device")?;
+    w.settle(&url, &account, &[a, b, c], SOON)?;
+    r.check(
+        has(w, b, &from_a, "written by the approver"),
+        "the added device gets the approver's notes",
+    );
+    for dev in [a, c] {
+        r.check(
+            has(w, dev, &from_b, "written by the added device"),
+            "the others get the added device's notes",
+        );
+    }
+
+    let fingerprint = text(&w.on(c).status()?, "deviceFingerprint")?;
+    arm(&lose, Loss::Reply(UPLOAD));
+    let status = w.on(a).call(
+        "sync_remove_device",
+        json!({ "fingerprint": fingerprint, "password": account.password }),
+    )?;
+    r.check(
+        happened(&lose),
+        "a device is removed though the reply was lost",
+    );
+    r.check(
+        ensure(!status.to_string().contains(&fingerprint), || {
+            status.to_string()
+        }),
+        "the removed device is gone from the list",
+    );
+    let later = w.write_note(a, "written after the removal")?;
+    w.settle(&url, &account, &[a, b], SOON)?;
+    r.check(
+        has(w, b, &later, "written after the removal"),
+        "the two that stay still sync",
+    );
+    Ok(())
+}
+
+/// What [`lossy`] loses, once: a request, or the reply to one, by how the request starts.
+#[derive(Clone, Copy)]
+enum Loss {
+    Request(&'static str),
+    Reply(&'static str),
+}
+
+type NextLoss = Arc<Mutex<Option<Loss>>>;
+
+fn arm(next: &NextLoss, loss: Loss) {
+    *next.lock().unwrap() = Some(loss);
+}
+
+fn happened(next: &NextLoss) -> Result<(), String> {
+    ensure(next.lock().unwrap().is_none(), || {
+        "nothing was lost".to_string()
+    })
+}
+
+/// A connection to the relay at `url` that can lose a request or a reply. Its address.
+fn lossy(url: &str) -> Result<(String, NextLoss), String> {
+    let relay = url.trim_start_matches("http://").to_string();
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let next = NextLoss::default();
+    let loses = next.clone();
+    std::thread::spawn(move || {
+        for client in listener.incoming().flatten() {
+            let (relay, loses) = (relay.clone(), loses.clone());
+            std::thread::spawn(move || carry(client, &relay, &loses));
+        }
+    });
+    Ok((format!("http://localhost:{port}"), next))
+}
+
+/// Carries one connection until either side ends it or something is lost.
+fn carry(mut client: TcpStream, relay: &str, loses: &NextLoss) -> Option<()> {
+    let mut server = TcpStream::connect(relay).ok()?;
+    let muted = Arc::new(AtomicBool::new(false));
+    let (mut from, mut to) = (server.try_clone().ok()?, client.try_clone().ok()?);
+    let mute = muted.clone();
+    std::thread::spawn(move || {
+        let mut buffer = [0; 65536];
+        while let Ok(n @ 1..) = from.read(&mut buffer) {
+            if mute.load(Ordering::SeqCst) || to.write_all(&buffer[..n]).is_err() {
+                break;
+            }
+        }
+        let _ = (from.shutdown(Shutdown::Both), to.shutdown(Shutdown::Both));
+    });
+    let mut buffer = [0; 65536];
+    while let Ok(n @ 1..) = client.read(&mut buffer) {
+        let starts = |with: &str| buffer[..n].starts_with(with.as_bytes());
+        let mut loss = loses.lock().unwrap();
+        match *loss {
+            Some(Loss::Request(with)) if starts(with) => {
+                *loss = None;
+                break;
+            }
+            Some(Loss::Reply(with)) if starts(with) => {
+                *loss = None;
+                muted.store(true, Ordering::SeqCst);
+            }
+            _ => {}
+        }
+        drop(loss);
+        if server.write_all(&buffer[..n]).is_err() {
+            break;
+        }
+    }
+    let _ = (
+        server.shutdown(Shutdown::Both),
+        client.shutdown(Shutdown::Both),
+    );
+    Some(())
 }
 
 /// Approval long after the waiting device signed in.

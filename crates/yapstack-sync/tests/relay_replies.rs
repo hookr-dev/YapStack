@@ -13,6 +13,9 @@ use yapstack_sync::{state, CrsqlDb, SyncError, CRSQLITE_ENGINE_VERSION, SYNC_SCH
 
 type Spoil<T> = Mutex<Option<fn(&mut T)>>;
 
+/// What is wrong with a reply, and how to make it so.
+type Wrong<T> = (&'static str, fn(&mut T));
+
 /// A [`MockRelay`] that can spoil its replies on the way out.
 #[derive(Default)]
 struct Relay {
@@ -101,10 +104,10 @@ async fn two_to_push(relay: &Relay) -> CrsqlDb {
 
 #[tokio::test]
 async fn acks_that_do_not_match_what_was_sent_are_refused() {
-    let wrong: [(&str, fn(&mut PushResponse)); 7] = [
+    let wrong: [Wrong<PushResponse>; 7] = [
         ("none", |r| r.acks.clear()),
-        ("one missing", |r| drop(r.acks.pop())),
-        ("one twice", |r| r.acks[1] = r.acks[0].clone()),
+        ("one missing", |r| r.acks.truncate(1)),
+        ("one twice", |r| r.acks[1] = r.acks[0]),
         ("never sent", |r| r.acks[1].client_seq = 77),
         ("another device's", |r| {
             r.acks[1].client_id = Uuid::from_u128(2)
@@ -139,7 +142,7 @@ async fn acks_that_do_not_match_what_was_sent_are_refused() {
 
 #[tokio::test]
 async fn pages_that_skip_or_reorder_changes_are_refused() {
-    let wrong: [(&str, fn(&mut PullResponse)); 7] = [
+    let wrong: [Wrong<PullResponse>; 7] = [
         ("first missing", |r| drop(r.changes.remove(0))),
         ("middle missing", |r| drop(r.changes.remove(1))),
         ("reordered", |r| r.changes.swap(0, 1)),
