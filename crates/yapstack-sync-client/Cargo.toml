@@ -11,7 +11,7 @@ description = "The sync client the YapStack apps share: the session type and its
 # The in-memory store, the sample sign-in and a clock that can be moved, for the tests of this
 # crate and the apps. Only ever turned on in an app's `[dev-dependencies]`, so that no built app
 # has them.
-test-support = []
+test-support = ["dep:ed25519-dalek"]
 
 [dependencies]
 yapstack-common = { path = "../yapstack-common" }
@@ -21,6 +21,7 @@ yapstack-sync = { path = "../yapstack-sync" }
 base64 = { workspace = true }
 chrono = { workspace = true }
 data-encoding = "2"
+ed25519-dalek = { version = "2", optional = true }
 rand = { workspace = true }
 # The version the desktop and yapstack-sync use, so that a connection is one type.
 rusqlite = { version = "0.32", features = ["bundled"] }
@@ -34,6 +35,11 @@ tokio = { workspace = true, features = ["sync", "time"] }
 tracing = { workspace = true }
 uuid = { workspace = true }
 zeroize = "1"
+
+# Against a running relay, so only by hand: docs/DEVELOPMENT.md.
+[[test]]
+name = "key_change_relay"
+required-features = ["test-support"]
 
 [target."cfg(unix)".dependencies]
 # A clock that runs on while the device sleeps.
