@@ -8,6 +8,7 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use base64::Engine as _;
 use ed25519_dalek::SigningKey;
@@ -640,6 +641,37 @@ fn a_stop_at_any_write_leaves_a_whole_sign_in() {
         assert!(follow(store).is_ok());
         assert_eq!(epochs(&store.saved()), [1, 0]);
         assert_eq!(store.saved().epoch, 2);
+    }
+}
+
+/// Otherwise a renewal beside a key change can put the sign-in from before it back in memory.
+#[test]
+fn memory_is_updated_before_another_save_can_start() {
+    let renew = |store: &Store| update_session(store, |s| s.bearer = "renewed".into()).map(|_| ());
+    let replace = |store: &Store| store_session(store, &store.saved());
+    let saves: [fn(&Store) -> Result<(), String>; 2] = [renew, replace];
+    for save in saves {
+        let Setup {
+            store,
+            _dir,
+            _alone,
+        } = signed_in(1);
+        let (file, before) = (store.file.clone(), store.blob());
+        // The save gets as far as memory, and no further.
+        let memory = cred_cache().read().unwrap();
+        let saving = std::thread::spawn(move || save(&store));
+        while std::fs::read(&file).unwrap() == before {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        for _ in 0..100 {
+            assert!(
+                session_store_lock().try_lock().is_err(),
+                "saved, with memory still to be updated"
+            );
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        drop(memory);
+        saving.join().unwrap().unwrap();
     }
 }
 
