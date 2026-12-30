@@ -34,6 +34,26 @@ struct Own {
     image: String,
 }
 
+/// The relay's `/health` says nothing about the storage. For a moment after it starts, connections
+/// to it are accepted and dropped, and an upload that fails then waits for the next Retry.
+fn wait_for_storage(container: &str) -> Result<(), String> {
+    let address = docker(&["port", container, "9000/tcp"])?;
+    let address = address.lines().next().unwrap_or_default();
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while Instant::now() < deadline {
+        // Any answer will do: without a signature it refuses this.
+        let answers = Command::new("/usr/bin/curl")
+            .args(["-q", "-sS", "-m", "2", &format!("http://{address}/")])
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if answers {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err(format!("no storage answers at {address}"))
+}
+
 impl Relay {
     /// The running relay at `address`, found by the port its container publishes.
     pub fn at(address: &str) -> Result<Relay, String> {
@@ -220,7 +240,11 @@ impl Relay {
     }
 
     pub fn start(&self, service: &str) -> Result<(), String> {
-        docker(&["start", &self.container(service)?])?;
+        let container = self.container(service)?;
+        docker(&["start", &container])?;
+        if service == "minio" {
+            wait_for_storage(&container)?;
+        }
         self.wait_until_up()
     }
 
