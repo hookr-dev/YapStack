@@ -13,7 +13,7 @@ use yapstack_common::auth::DeviceInfo;
 use yapstack_sync::audio::{StuckUploads, Uploader};
 use yapstack_sync::{outbox, CrsqlDb};
 
-use crate::cache::{load_session, store_session};
+use crate::cache::update_session;
 use crate::probe::*;
 use crate::relay::*;
 use crate::removed::REMOVED;
@@ -593,15 +593,11 @@ pub fn retryable_refresh_health(f: &RefreshFailure) -> Option<DrainHealth> {
 /// write happens first, then the `DRAIN_HEALTH` publish. Returns whether AuthExpired newly
 /// transitioned (for one-shot logging). NEVER logs tokens.
 pub fn expire_session_terminally(store: &impl SessionStore) -> bool {
-    match load_session(store) {
-        Ok(Some(s)) => {
-            let stripped = invalidate_session_credentials(s);
-            if let Err(e) = store_session(store, &stripped) {
-                tracing::warn!("sync drain: could not persist expired-session state: {e}");
-            }
-        }
-        Ok(None) => {} // already signed out — nothing to strip.
-        Err(e) => tracing::warn!("sync drain: reading session during expiry failed: {e}"),
+    // Only the tokens, in the sign-in as it is saved. Memory can be behind it after a save that
+    // failed halfway, and would put an old vault key back (CRYPTO_SPEC §16.9).
+    let ended = update_session(store, |s| *s = invalidate_session_credentials(s.clone()));
+    if let Err(e) = ended {
+        tracing::warn!("sync drain: could not persist expired-session state: {e}");
     }
     DRAIN_HEALTH.set_if_changed(DrainHealth::AuthExpired)
 }
@@ -609,7 +605,10 @@ pub fn expire_session_terminally(store: &impl SessionStore) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cache::tests::{empty_cache, Flaky};
+    use crate::cache::{
+        store_session,
+        tests::{empty_cache, Flaky},
+    };
     use crate::test_support::{sample_session, SESSION_SLOT};
 
     #[test]

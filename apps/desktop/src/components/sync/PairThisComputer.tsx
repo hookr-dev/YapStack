@@ -13,6 +13,7 @@ import {
 } from "@/lib/sync";
 import { ActionError } from "./ConfirmAction";
 import { errorText } from "./sync-page";
+import { useAttempt } from "./useAttempt";
 import { StepHeading, StepIcon } from "./wizard-parts";
 import { PAIRING_POLL_MS, PairingNumber, PairingRelay } from "./pairing-parts";
 import { notesSentence } from "./pairing-text";
@@ -47,24 +48,36 @@ export function PairThisComputer({
   const stateRef = useRef(state);
   stateRef.current = state;
 
+  // Why it isn't known whether a question waits. Nothing else is offered until it is.
+  const [unread, setUnread] = useState<string | null>(null);
+
   const loadQuestion = useCallback(async () => {
-    const q = await syncCommands.pairedQuestion().catch(() => null);
-    setQuestion(q);
-    return q;
+    try {
+      const q = await syncCommands.pairedQuestion();
+      setQuestion(q);
+      setUnread(null);
+      return q;
+    } catch (e) {
+      setUnread(errorText(e));
+      return null;
+    }
   }, []);
 
   // A question left waiting comes first; otherwise a pairing still open.
-  useEffect(() => {
-    void (async () => {
-      if (!(await loadQuestion())) {
-        const open = await syncCommands.pairNewStatus().catch(() => null);
-        // A pairing that stopped is over: start fresh, not with its old reason.
-        if (pairingIsOver(open)) await syncCommands.pairNewCancel().catch(() => {});
-        else setState(open);
-      }
-      setLoaded(true);
-    })();
+  const resume = useCallback(async () => {
+    if (await loadQuestion()) return;
+    const open = await syncCommands.pairNewStatus().catch(() => null);
+    // A pairing that stopped is over: start fresh, not with its old reason.
+    if (pairingIsOver(open)) await syncCommands.pairNewCancel().catch(() => {});
+    else setState(open);
   }, [loadQuestion]);
+  useEffect(() => {
+    void resume().then(() => setLoaded(true));
+  }, [resume]);
+  const retry = useAttempt(async () => {
+    await syncCommands.tryStorageAgain();
+    await resume();
+  });
 
   // Ask where the pairing is while it talks to the other computer.
   const phase = state?.phase;
@@ -124,6 +137,26 @@ export function PairThisComputer({
         onNotNow={onNotNow}
         onCleared={() => void startOver()}
       />
+    );
+  }
+
+  if (unread) {
+    return (
+      <div className="flex flex-col">
+        <StepHeading title="Can't check sync" />
+        <ActionError title="Couldn't finish" reason={retry.reason ?? unread} />
+        <Button className="mt-6 w-full" disabled={retry.busy} onClick={retry.run}>
+          {retry.busy && (
+            <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden />
+          )}
+          Try again
+        </Button>
+        {onBack && (
+          <Button variant="ghost" className="mt-2 w-full" disabled={retry.busy} onClick={onBack}>
+            Back
+          </Button>
+        )}
+      </div>
     );
   }
 
@@ -304,8 +337,9 @@ function Question({
       const refused = yesRefusal(e);
       setError(refused.reason);
       setForgetFirst(refused.forgetFirst);
-      // Offline leaves the question; any other answer took it away.
-      setGone(!(await syncCommands.pairedQuestion().catch(() => null)));
+      // Only an answer that nothing waits means that the question is gone. It stays offline and
+      // while the password storage can't be read.
+      setGone(await syncCommands.pairedQuestion().then((q) => !q, () => false));
       setBusy(null);
       return;
     }

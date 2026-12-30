@@ -69,7 +69,7 @@
 | Rotate the vault key | **Not built**; design ratified 2026-12-28 | CRYPTO_SPEC §16 (A13) |
 | Add a device by scanning a code or pasting a one-time link | Shipped (alpha.15), computers only | `PairDevice`, `sync_pairing.rs`, CRYPTO_SPEC §15 (A11) |
 | Decline a join request | Shipped (alpha.15) | `DeviceApprovalDialog`, CRYPTO_SPEC §15.10 (A11) |
-| Notice on other devices that a device was added | Shipped (alpha.15) | `sync_device_notices.rs`, CRYPTO_SPEC §15.9 (A11) |
+| Notice on other devices that a device was added | Shipped (alpha.15) | `yapstack-sync-client` `remembered.rs`, CRYPTO_SPEC §15.9 (A11) |
 | Sync settings or AI connection keys across devices | **Not built**; not planned (§4.5, §15.H) | — |
 | Share a note by private link | **Not built**; tables only | — |
 | Bootstrap a large library from a snapshot instead of replaying history | **Not available in the app**; server routes + engine seam exist (§14 D10), design proposed (§15.F) | — |
@@ -123,7 +123,7 @@ apps/desktop/src/…              React front end
   components/SyncStatusGlyph.tsx  sidebar glyph + app-wide poll + approval toast
   stores/appStore.ts              syncConfig (persisted, no secrets), syncStatus, relayConn, sync://applied refresh
 apps/desktop/src-tauri/src/sync.rs   desktop integration: credential store, ceremonies, audio uploads, what the shared cutover and loop need from the app, commands
-crates/yapstack-sync-client       shared by the apps: session type and its sealed file, device identity, turning sync on (cutover, recovery, account binding), relay requests, renewing the sign-in, the sync loop, sync status and wake-ups, probe, version check, key wrapping, device-list checks
+crates/yapstack-sync-client       shared by the apps: session type and its sealed file, device identity, turning sync on (cutover, recovery, account binding), relay requests, renewing the sign-in, the sync loop, sync status and wake-ups, what a device remembers about each account and its recovery codes, probe, version check, key wrapping, device-list checks
 crates/yapstack-sync              engine: library conversion, CRR schema migration, outbox, quarantine, cascade/uniqueness, audio queue + fetch, transport
 crates/yapstack-crypto            RustCrypto implementation of CRYPTO_SPEC (+ KATs)
 crates/yapstack-common            wire DTOs shared by client and relay (auth.rs, sync.rs)
@@ -347,6 +347,19 @@ saved, deleted or ended at the relay because of it, and the next call reads agai
 sees "Couldn't read this device's password storage. Try again." An entry that was read but is
 damaged counts as missing, and the next sign-in replaces it. Signing out, and answering No to the
 question after pairing, work all the same, but the relay may then not be told.
+`sync_paired_question` gives this error too, because a question may be waiting: a screen that
+shows one keeps it, and one that opens offers Try again before anything else.
+
+**Nobody is asked over and over.** On a Mac, reading or writing an entry can bring up a system
+prompt. Only one at a time may do that, and Deny or Cancel is final: the storage isn't used again
+until the person does something in sync, such as Try again, signing in or turning sync off. Until
+then the status shows the error above. Which commands count as the person is decided in one place
+(`sync_storage_gate.rs`), and a new one does unless it is listed as the app's own. An error that
+means no prompt could be shown, and any error on Windows, passes by itself: later reads try again
+without a prompt, and the start of sync does so after 5 seconds, then after twice as long each time
+up to 10 minutes, unless sync was started or stopped meanwhile. The status poll shows a prompt only
+to renew the sign-in. Tokens that couldn't be saved aren't renewed. Sync that can't be saved as off
+stays on.
 
 ### 5.2 Signup (first device)
 

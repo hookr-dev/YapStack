@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 
 use super::*;
+pub(super) use yapstack_sync_client::remembered::anchor_account_name;
 
 /// Why a correctly signed list is not accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,93 +103,6 @@ impl SavedList {
 }
 
 // ----- Anchors, and the spellings they may be saved under -----
-
-/// One address for one relay: scheme and host in lower case, the host in its ASCII form,
-/// without a final dot, a default port or a final slash.
-fn canonical_address(server_url: &str) -> String {
-    let typed = base_url(server_url);
-    let Ok(url) = reqwest::Url::parse(&typed) else {
-        return typed;
-    };
-    let plain = matches!(url.scheme(), "http" | "https")
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.query().is_none()
-        && url.fragment().is_none();
-    let Some(host) = url.host_str().filter(|_| plain) else {
-        return typed;
-    };
-    address(&url, host.strip_suffix('.').unwrap_or(host), url.port())
-}
-
-fn address(url: &reqwest::Url, host: &str, port: Option<u16>) -> String {
-    let port = port.map(|p| format!(":{p}")).unwrap_or_default();
-    let path = url.path().trim_end_matches('/');
-    format!("{}://{host}{port}{path}", url.scheme())
-}
-
-/// The name of an account's anchor.
-pub(super) fn anchor_account_name(server_url: &str, email: &str) -> String {
-    anchor_name(&canonical_address(server_url), &email.to_lowercase())
-}
-
-fn anchor_name(address: &str, email: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    h.update(address.as_bytes());
-    h.update([0u8]); // domain separator between the two fields
-    h.update(email.as_bytes());
-    let digest: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    format!("{KEYCHAIN_ACCOUNT_ANCHOR_PREFIX}{digest}")
-}
-
-/// Every name an anchor of this account may have, the current one first. Earlier versions
-/// used the address and email almost as typed, so the same account typed another way had
-/// another anchor. An email with several accented capitals is found in the spelling given,
-/// and all in lower or upper case, but not in a mixture.
-fn anchor_names(server_url: &str, email: &str) -> Vec<String> {
-    let typed = base_url(server_url);
-    let canonical = canonical_address(server_url);
-    let mut addresses = vec![canonical.clone(), typed];
-    if let Ok(url) = reqwest::Url::parse(&canonical) {
-        if let Some(host) = url.host_str() {
-            let readable = idna::domain_to_unicode(host).0;
-            for host in [host, readable.as_str()] {
-                for host in [host.to_owned(), format!("{host}.")] {
-                    for port in [url.port(), url.port_or_known_default()] {
-                        addresses.push(address(&url, &host, port));
-                    }
-                }
-            }
-        }
-    }
-    let accented_upper: String = email
-        .chars()
-        .flat_map(|c| {
-            let upper: Vec<char> = if c.is_ascii() {
-                vec![c.to_ascii_lowercase()]
-            } else {
-                c.to_uppercase().collect()
-            };
-            upper
-        })
-        .collect();
-    let emails = [
-        email.to_lowercase(),
-        email.to_ascii_lowercase(),
-        accented_upper,
-    ];
-    let mut names = Vec::new();
-    for address in &addresses {
-        for email in &emails {
-            let name = anchor_name(address, email);
-            if !names.contains(&name) {
-                names.push(name);
-            }
-        }
-    }
-    names
-}
 
 /// What stands for the vault key of `s` in an anchor: the public key of its device lists.
 fn list_key(s: &Session) -> Option<String> {

@@ -828,7 +828,8 @@ user (posture: nothing auto-routes or falls back).
 | Command | Args | Returns | Notes |
 |---------|------|---------|-------|
 | `sync_probe` | `serverUrl: string` | `RelayProbeOk` / `RelayProbeError` | typed reachability probe of `GET /sync/info`; a version gap is advisory on success |
-| `sync_status` | — | `SyncStatusDto` | polled by the sidebar glyph and the Sync page; never touches the keychain (in-process cache) |
+| `sync_status` | — | `SyncStatusDto` | polled by the sidebar glyph and the Sync page; brings up a keychain prompt only to renew the sign-in (in-process cache) |
+| `sync_try_storage_again` | — | `null` | the person clicked Try again: reads the password storage again if that failed, and starts sync if it waits for that |
 | `sync_signup` | `{ serverUrl, email, password }` | `SignupResultDto` | creates the account and the epoch-0 roster; returns the recovery code **once** |
 | `sync_login_begin` | `serverUrl, email` | `LoginBeginResultDto` | fetches `salt_enc` and the sign-in challenge; `saltMismatch: true` stops the wizard |
 | `sync_login_finish` | `password` | `SyncStatusDto` | derives `auth_key`, signs the challenge with the device key (A10), verifies the served roster; the device is `pending` until approved |

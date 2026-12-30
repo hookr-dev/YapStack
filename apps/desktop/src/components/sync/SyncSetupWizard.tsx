@@ -123,12 +123,13 @@ export function SyncSetupWizard({
     else if (start === "auto") {
       setStep("question");
       // A paired computer waiting for its answer, or a pairing still open, picks up there.
+      // So does one whose password storage can't be read: a question may be waiting.
       void Promise.all([
-        syncCommands.pairedQuestion().catch(() => null),
+        syncCommands.pairedQuestion().then((q) => !!q, () => true),
         syncCommands.pairNewStatus().catch(() => null),
-      ]).then(([question, pairing]) => {
+      ]).then(([waiting, pairing]) => {
         // A pairing that stopped is over: setup starts at the question again.
-        if (question || (pairing && !pairingIsOver(pairing))) {
+        if (waiting || (pairing && !pairingIsOver(pairing))) {
           setPath("pair");
           setStep((current) => (current === "question" ? "pair" : current));
         }
