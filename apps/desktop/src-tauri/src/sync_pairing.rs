@@ -125,7 +125,8 @@ impl PairStop {
 
 const MAKE_A_NEW_CODE: &str = "Pairing stopped. Make a new code on your other computer.";
 const TIMED_OUT: &str = "Pairing took too long. Make a new code on your other computer.";
-const UNREACHABLE: &str = "Couldn't reach your Relay. Check your connection and try again.";
+pub(super) const UNREACHABLE: &str =
+    "Couldn't reach your Relay. Check your connection and try again.";
 const ACCOUNT_UNREADABLE: &str =
     "This device's account details couldn't be read. Sign out of sync and sign in again.";
 

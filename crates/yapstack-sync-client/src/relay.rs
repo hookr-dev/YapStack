@@ -4,7 +4,8 @@
 use std::time::Duration;
 
 use yapstack_common::auth::{
-    DevicesResponse, RefreshRequest, RosterFetchResponse, RosterUploadRequest, RosterUploadResponse,
+    ChangePasswordRequest, DevicesResponse, RefreshRequest, RosterFetchResponse,
+    RosterUploadRequest, RosterUploadResponse,
 };
 
 use yapstack_crypto::roster::{self, SignedRoster};
@@ -280,6 +281,78 @@ async fn put_roster(
         .await
         .map_err(|e| PutError::NoReply(e.to_string()))?;
     Ok(RosterPutOutcome::Ok(parsed))
+}
+
+/// The relay's last word on a password change.
+pub enum PasswordChange {
+    Done,
+    /// The current password is wrong, or the time after a recovery sign-in has passed.
+    NotAuthorized,
+    /// Refused for another reason: the status and the body.
+    Refused(reqwest::StatusCode, String),
+    /// Nothing says whether the relay stored it. The same change can be asked for again.
+    NoReply,
+}
+
+/// `PUT /auth/password`, in at most three requests. `change` needs an access token that is still
+/// good, because the relay refuses an old one and a wrong password alike.
+///
+/// Without a reply the same change is sent once more. If the relay had stored the first, the old
+/// password no longer counts and the second is refused like a wrong one. So after a refusal the
+/// change is sent with the new password as the current one: accepted, it already counted.
+/// All of them carry the same new password and wrapped key, so it doesn't matter which one the
+/// relay stores, or when.
+pub async fn http_change_password(
+    session: &Session,
+    change: &ChangePasswordRequest,
+    timeout: Duration,
+) -> PasswordChange {
+    let mut said = put_password(session, change, timeout).await;
+    if matches!(said, PasswordChange::NoReply) {
+        said = put_password(session, change, timeout).await;
+    }
+    if !matches!(said, PasswordChange::NotAuthorized) {
+        return said;
+    }
+    let again = ChangePasswordRequest {
+        current_auth_key: Some(change.auth_key.clone()),
+        ..change.clone()
+    };
+    let said = put_password(session, &again, timeout).await;
+    if matches!(said, PasswordChange::Done) {
+        tracing::info!("sync: the new password already counted");
+    }
+    said
+}
+
+async fn put_password(
+    session: &Session,
+    change: &ChangePasswordRequest,
+    timeout: Duration,
+) -> PasswordChange {
+    let sent = relay_client()
+        .put(format!("{}/auth/password", base_url(&session.server_url)))
+        .bearer_auth(&session.bearer)
+        .timeout(timeout)
+        .json(change)
+        .send()
+        .await;
+    let resp = match sent {
+        Ok(resp) => resp,
+        Err(e) => {
+            tracing::warn!("sync: no reply to a password change: {e}");
+            return PasswordChange::NoReply;
+        }
+    };
+    match resp.status() {
+        s if s.is_success() => PasswordChange::Done,
+        reqwest::StatusCode::UNAUTHORIZED => PasswordChange::NotAuthorized,
+        // From a proxy in front of the relay, which got no reply itself.
+        reqwest::StatusCode::BAD_GATEWAY | reqwest::StatusCode::GATEWAY_TIMEOUT => {
+            PasswordChange::NoReply
+        }
+        s => PasswordChange::Refused(s, resp.text().await.unwrap_or_default()),
+    }
 }
 
 /// What an approval of a declined request says.

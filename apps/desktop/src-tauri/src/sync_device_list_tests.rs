@@ -53,6 +53,62 @@ struct Relay {
     reads_answered: usize,
     /// `GET /devices` is refused with a 401, as for an access token that ran out.
     devices_expired: bool,
+    /// The password that counts, as its `auth_key`, and the vault key wrapped with it.
+    password: Option<(String, String)>,
+    /// A recovery sign-in's one change without the current password.
+    waiver: bool,
+    /// What becomes of the next `PUT /auth/password`, oldest first. Nothing left means normal.
+    changes: Vec<Change>,
+    /// Every `PUT /auth/password`: access token, current and new `auth_key`, wrapped key.
+    changed_with: Vec<(String, Option<String>, String, String)>,
+    /// A change still on its way. It arrives after the next one was answered.
+    late: Option<serde_json::Value>,
+}
+
+enum Change {
+    /// Handled, but the reply never arrives.
+    ReplyLost,
+    /// Handled, but a proxy in front of the relay lost the reply.
+    ReplyLostBehindProxy,
+    /// Handled, but the relay goes silent without closing the connection.
+    Silent,
+    /// Never arrives.
+    NeverArrives,
+    /// No reply, and it arrives after the next change was answered.
+    Late,
+    /// Handled, the reply is lost, and then another device sets this password.
+    ThenAnother(&'static str),
+    /// Never arrives, and another device sets this password.
+    LostToAnother(&'static str),
+    /// Refused with this status, and nothing is stored.
+    Refused(&'static str),
+}
+
+/// Instead of a status: the connection stays open without an answer.
+const SILENT: &str = "silent";
+
+/// An `auth_key` and a master key.
+type Keys = (String, [u8; 32]);
+
+/// The keys of a password. Each is worked out once, which takes a while.
+fn keys_of(password: &str) -> Keys {
+    static KNOWN: Mutex<Vec<(String, Keys)>> = Mutex::new(Vec::new());
+    let mut known = KNOWN.lock().unwrap();
+    if let Some((_, keys)) = known.iter().find(|(p, _)| p == password) {
+        return keys.clone();
+    }
+    let stretch = yapstack_crypto::kdf::client_stretch(password.as_bytes(), &SALT).unwrap();
+    let (auth, master) = yapstack_crypto::kdf::split_keys(&stretch);
+    let keys = (B64.encode(auth), master.as_slice().try_into().unwrap());
+    known.push((password.to_string(), keys.clone()));
+    keys
+}
+
+/// A password's `auth_key`, and `KEY` wrapped with it.
+fn password(password: &str) -> (String, String) {
+    let (auth, master) = keys_of(password);
+    let wrap = wrap_vault_key(&master, &KEY, WRAP_VAULT_PW_DOMAIN).unwrap();
+    (auth, B64.encode(wrap))
 }
 
 /// The request id the fake relay gives device `id`.
@@ -105,7 +161,79 @@ fn device_fingerprint(id: u128) -> String {
 }
 
 impl Relay {
-    fn answer(&mut self, request: &str, body: &str) -> Option<(&'static str, serde_json::Value)> {
+    /// Handles one password change as the relay does: status.
+    fn change(&mut self, sent: &serde_json::Value) -> &'static str {
+        let counts = &self.password.as_ref().unwrap().0;
+        let allowed = match sent["current_auth_key"].as_str() {
+            Some(current) => current == counts,
+            None => std::mem::take(&mut self.waiver),
+        };
+        if !allowed {
+            return "401 Unauthorized";
+        }
+        let text = |k: &str| sent[k].as_str().unwrap().to_string();
+        self.password = Some((text("auth_key"), text("wrapped_vault_key_password")));
+        self.waiver = false;
+        "200 OK"
+    }
+
+    fn answer_change(
+        &mut self,
+        bearer: &str,
+        sent: serde_json::Value,
+    ) -> Option<(&'static str, serde_json::Value)> {
+        let text = |k: &str| sent[k].as_str().map(str::to_string);
+        self.changed_with.push((
+            bearer.to_string(),
+            text("current_auth_key"),
+            text("auth_key").unwrap(),
+            text("wrapped_vault_key_password").unwrap(),
+        ));
+        let late = self.late.take();
+        let next = (!self.changes.is_empty()).then(|| self.changes.remove(0));
+        let empty = serde_json::json!({});
+        let reply = match next {
+            None => Some((self.change(&sent), empty)),
+            Some(Change::ReplyLost) => {
+                self.change(&sent);
+                None
+            }
+            Some(Change::ReplyLostBehindProxy) => {
+                self.change(&sent);
+                Some(("504 Gateway Timeout", empty))
+            }
+            Some(Change::Silent) => {
+                self.change(&sent);
+                Some((SILENT, empty))
+            }
+            Some(Change::NeverArrives) => None,
+            Some(Change::Late) => {
+                self.late = Some(sent);
+                None
+            }
+            Some(Change::ThenAnother(other)) => {
+                self.change(&sent);
+                self.password = Some(password(other));
+                None
+            }
+            Some(Change::LostToAnother(other)) => {
+                self.password = Some(password(other));
+                None
+            }
+            Some(Change::Refused(status)) => Some((status, empty)),
+        };
+        if let Some(late) = late {
+            self.change(&late);
+        }
+        reply
+    }
+
+    fn answer(
+        &mut self,
+        request: &str,
+        bearer: &str,
+        body: &str,
+    ) -> Option<(&'static str, serde_json::Value)> {
         let vault_key = self.vault_key.unwrap_or(KEY);
         let signed = |roster: &SignedRoster| {
             let (device_list, signature, _) = sign_roster_for_upload(roster, &vault_key).unwrap();
@@ -196,6 +324,8 @@ impl Relay {
                 }))
                 .collect();
             ok(serde_json::json!({ "devices": devices }))
+        } else if request.starts_with("PUT /auth/password") {
+            self.answer_change(bearer, serde_json::from_str(body).unwrap())
         } else if request.starts_with("GET /sync/info") {
             let mut info = serde_json::json!({
                 "protocol_version": 1, "min_client_version": "0.0.0", "engine_version": "x",
@@ -234,7 +364,10 @@ impl Relay {
                     }))
                 }),
                 Some(code) => Some(("401 Unauthorized", serde_json::json!({ "code": code }))),
-                None => ok(serde_json::json!({ "access_token": "a2", "refresh_token": "r2" })),
+                None => ok(serde_json::json!({
+                    "access_token": "a2", "refresh_token": "r2",
+                    "tenant_id": Uuid::from_u128(77),
+                })),
             }
         } else if request.starts_with("POST /auth/login/begin") {
             ok(serde_json::json!({
@@ -288,7 +421,7 @@ fn serve(relay: Relay) -> (String, Arc<Mutex<Relay>>) {
     std::thread::spawn(move || {
         for sock in listener.incoming() {
             let mut sock = BufReader::new(sock.unwrap());
-            let (mut request, mut length) = (String::new(), 0);
+            let (mut request, mut bearer, mut length) = (String::new(), String::new(), 0);
             sock.read_line(&mut request).unwrap();
             loop {
                 let mut line = String::new();
@@ -298,14 +431,21 @@ fn serve(relay: Relay) -> (String, Arc<Mutex<Relay>>) {
                 if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
                     length = n.trim().parse().unwrap();
                 }
+                if let Some((_, token)) = line.split_once("Bearer ") {
+                    bearer = token.trim().to_string();
+                }
             }
             let mut body = vec![0; length];
             sock.read_exact(&mut body).unwrap();
             let body = String::from_utf8(body).unwrap();
             let mut relay = shared.lock().unwrap();
-            let Some((status, json)) = relay.answer(&request, &body) else {
+            let Some((status, json)) = relay.answer(&request, &bearer, &body) else {
                 continue;
             };
+            if status == SILENT {
+                std::mem::forget(sock);
+                continue;
+            }
             let date = relay.date.as_ref().map(|d| format!("date: {d}\r\n"));
             let date = date.unwrap_or_default();
             drop(relay);
@@ -2121,5 +2261,219 @@ fn the_list_read_never_holds_up_the_sync_loop() {
     // Due again, but the first read is still waiting.
     watch.tick(&rt, started + device_notices::LIST_WATCH_INTERVAL);
     assert!(watch.reading());
+    clear_session().unwrap();
+}
+
+const NEW: &str = "a new battery staple";
+
+/// Signed in with a refresh token, against `relay`, where `PASSWORD` counts.
+fn before_a_change(relay: Relay) -> Arc<Mutex<Relay>> {
+    let (url, relay) = serve(Relay {
+        password: Some(password(PASSWORD)),
+        ..relay
+    });
+    let session = Session {
+        refresh_token: Some("r1".into()),
+        ..session(&url, EMAIL, &list(7, &[1, 2]))
+    };
+    store_session(&session).unwrap();
+    relay
+}
+
+async fn change(current: Option<&str>) -> Result<(), String> {
+    let change = sync_change_password(current.map(str::to_string), NEW.into());
+    // Longer means that a silent relay is waited for without the limit of a renewal.
+    tokio::time::timeout(Duration::from_secs(45), change)
+        .await
+        .expect("waits too long")
+}
+
+/// `password` counts, and opens the wrapped key stored with it.
+fn assert_counts(relay: &Arc<Mutex<Relay>>, which: &str, case: &str) {
+    let (auth_key, wrap) = relay.lock().unwrap().password.clone().unwrap();
+    let (auth, master) = keys_of(which);
+    assert_eq!(auth_key, auth, "{case}");
+    let wrap = B64.decode(wrap).unwrap();
+    let key = unwrap_vault_key(&master, &wrap, WRAP_VAULT_PW_DOMAIN).unwrap();
+    assert_eq!(key, KEY, "{case}");
+}
+
+/// The request or its reply is lost, in every order: the change still succeeds, what is stored
+/// fits together, and nothing but the new password and one wrapped key is ever sent.
+#[tokio::test]
+async fn a_password_change_without_a_reply_still_succeeds() {
+    use Change::*;
+    let _slot = tests::SESSION_SLOT.lock().await;
+    for current in [Some(PASSWORD), None] {
+        for (case, changes, sent) in [
+            ("nothing lost", vec![], 1),
+            ("reply lost", vec![ReplyLost], 3),
+            ("behind a proxy", vec![ReplyLostBehindProxy], 3),
+            ("a silent connection", vec![Silent], 3),
+            ("request lost", vec![NeverArrives], 2),
+            ("the first one late", vec![Late], 2),
+        ] {
+            let relay = before_a_change(Relay {
+                waiver: current.is_none(),
+                changes,
+                ..Default::default()
+            });
+            let result = change(current).await;
+            assert_eq!(result, Ok(()), "{case}");
+            assert_counts(&relay, NEW, case);
+            let relay = relay.lock().unwrap();
+            assert_eq!(relay.changed_with.len(), sent, "{case}");
+            let first = &relay.changed_with[0];
+            for (n, (bearer, with, new, wrap)) in relay.changed_with.iter().enumerate() {
+                assert_eq!(bearer, "a2", "{case}: the renewed access token");
+                assert_eq!((new, wrap), (&first.2, &first.3), "{case}");
+                let current = if n == 2 {
+                    Some(&first.2)
+                } else {
+                    first.1.as_ref()
+                };
+                assert_eq!(with.as_ref(), current, "{case}");
+            }
+        }
+    }
+    clear_session().unwrap();
+}
+
+/// Without a connection it says so, whatever was stored, and the same entries work later.
+#[tokio::test]
+async fn a_password_change_can_be_repeated_later() {
+    use Change::*;
+    let _slot = tests::SESSION_SLOT.lock().await;
+    for current in [Some(PASSWORD), None] {
+        for (case, changes, sent) in [
+            ("both requests lost", vec![NeverArrives, NeverArrives], 2),
+            ("silent twice", vec![Silent, Silent], 2),
+            ("both replies lost", vec![ReplyLost, ReplyLost], 2),
+            (
+                "the check lost",
+                vec![ReplyLost, Refused("401 Unauthorized"), NeverArrives],
+                3,
+            ),
+        ] {
+            let relay = before_a_change(Relay {
+                waiver: current.is_none(),
+                changes,
+                ..Default::default()
+            });
+            assert_eq!(
+                change(current).await,
+                Err(pairing::UNREACHABLE.to_string()),
+                "{case}"
+            );
+            assert_eq!(relay.lock().unwrap().changed_with.len(), sent, "{case}");
+            assert_eq!(change(current).await, Ok(()), "{case}");
+            assert_counts(&relay, NEW, case);
+        }
+    }
+    // The sign-in can't be renewed: no password is sent.
+    let relay = before_a_change(Relay {
+        renewals: vec![None],
+        ..Default::default()
+    });
+    assert_eq!(
+        change(Some(PASSWORD)).await,
+        Err(pairing::UNREACHABLE.to_string())
+    );
+    assert!(relay.lock().unwrap().changed_with.is_empty());
+    relay.lock().unwrap().refresh_refused = Some("unauthorized");
+    assert_eq!(
+        change(Some(PASSWORD)).await,
+        Err(SIGN_IN_EXPIRED.to_string())
+    );
+    assert!(relay.lock().unwrap().changed_with.is_empty());
+    clear_session().unwrap();
+}
+
+/// A wrong password is still wrong, and only an answer to it says so: a relay that is busy, or
+/// whose key changed meanwhile, gives its own reason.
+#[tokio::test]
+async fn a_refused_password_change_says_why() {
+    use Change::*;
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let wrong = "The current password is wrong.";
+    let busy = "429 Too Many Requests";
+    let key_changed = "409 Conflict";
+    for (case, current, changes, said, sent) in [
+        ("mistyped", Some("not it"), vec![], wrong, 2),
+        (
+            "mistyped, reply lost",
+            Some("not it"),
+            vec![ReplyLost],
+            wrong,
+            3,
+        ),
+        (
+            "too long after a recovery",
+            None,
+            vec![],
+            "The 15-minute window",
+            2,
+        ),
+        (
+            "busy",
+            Some(PASSWORD),
+            vec![Refused(busy)],
+            "relay error 429",
+            1,
+        ),
+        (
+            "busy later",
+            Some(PASSWORD),
+            vec![NeverArrives, Refused(busy)],
+            "relay error 429",
+            2,
+        ),
+        (
+            "busy at the check",
+            Some("not it"),
+            vec![Refused("401 Unauthorized"), Refused(busy)],
+            "relay error 429",
+            2,
+        ),
+        (
+            "the key changed meanwhile",
+            Some(PASSWORD),
+            vec![NeverArrives, Refused(key_changed)],
+            "relay error 409",
+            2,
+        ),
+    ] {
+        let relay = before_a_change(Relay {
+            changes,
+            ..Default::default()
+        });
+        let error = change(current).await.unwrap_err();
+        assert!(error.starts_with(said), "{case}: {error}");
+        assert_eq!(relay.lock().unwrap().changed_with.len(), sent, "{case}");
+        assert_counts(&relay, PASSWORD, case);
+    }
+    clear_session().unwrap();
+}
+
+/// Another device sets its own password at the same moment: this one doesn't replace it.
+#[tokio::test]
+async fn a_password_change_overwrites_no_other() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    const OTHER: &str = "from another device";
+    for (case, lost) in [
+        ("after this one", Change::ThenAnother(OTHER)),
+        ("instead of this one", Change::LostToAnother(OTHER)),
+    ] {
+        let relay = before_a_change(Relay {
+            changes: vec![lost],
+            ..Default::default()
+        });
+        assert_eq!(
+            change(Some(PASSWORD)).await,
+            Err("The current password is wrong.".to_string()),
+            "{case}"
+        );
+        assert_counts(&relay, OTHER, case);
+    }
     clear_session().unwrap();
 }

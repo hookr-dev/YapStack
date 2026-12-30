@@ -1370,10 +1370,8 @@ async fn change_password_requires_reauth_or_fresh_recovery_and_keeps_salt() {
     )
     .await;
     assert_eq!(resp.status(), StatusCode::OK);
-    let rec_access = body_json(resp).await["access_token"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let recovered = body_json(resp).await;
+    let rec_access = recovered["access_token"].as_str().unwrap().to_string();
     let newer_auth = client_auth_key("newer horse battery staple", &salt_enc);
     let body2 = json!({ "auth_key": newer_auth, "wrapped_vault_key_password": new_wrap });
     // Still PENDING (before the A7 roster re-bootstrap) → 403 even with the fresh waiver.
@@ -1442,6 +1440,18 @@ async fn change_password_requires_reauth_or_fresh_recovery_and_keeps_salt() {
     let resp = put_auth(&app, "/auth/password", &rec_access, body2.clone()).await;
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "expired waiver");
     backdate(&pool, ws, rec_client, "1 minute").await;
+    // The app renews its sign-in first. The waiver belongs to the device, so it is still there.
+    let resp = post(
+        &app,
+        "/auth/refresh",
+        json!({ "refresh_token": recovered["refresh_token"] }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let rec_access = body_json(resp).await["access_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let resp = put_auth(&app, "/auth/password", &rec_access, body2.clone()).await;
     assert_eq!(
         resp.status(),
