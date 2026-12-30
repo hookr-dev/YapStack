@@ -2408,8 +2408,11 @@ pub fn audio_retry_failed_uploads(app: tauri::AppHandle) -> Result<u32, String> 
     if enabled_session()?.is_none() {
         return Ok(0);
     }
-    let db_path = live_db_path(&app)?;
-    let conn = ad_hoc_conn(&db_path)?;
+    retry_uploads(&live_db_path(&app)?)
+}
+
+fn retry_uploads(db_path: &Path) -> Result<u32, String> {
+    let conn = ad_hoc_conn(db_path)?;
     let n = yapstack_sync::audio::retry_failed(&conn).map_err(|e| e.to_string())?;
     UPLOAD_WAKES.retry();
     Ok(n as u32)
@@ -5320,6 +5323,10 @@ mod tests {
             token: &'static str,
             /// Set for renewed tokens that say when they run out, instead of `token`.
             renewals: Option<Renewals>,
+            /// Everything it is asked fails with a 503.
+            away: bool,
+            /// Its answer about a recording.
+            recordings: (&'static str, serde_json::Value),
         }
 
         /// The first `refused` renewed tokens are refused once a push or pull has used them
@@ -5389,6 +5396,9 @@ mod tests {
                 if self.signed_out {
                     return ("401 Unauthorized", json!({}));
                 }
+                if self.away {
+                    return ("503 Service Unavailable", json!({}));
+                }
                 if refused {
                     return ("403 Forbidden", json!({ "code": "forbidden" }));
                 }
@@ -5430,6 +5440,7 @@ mod tests {
                         "contiguous": true,
                         "per_client": [],
                     }),
+                    "/audio/presign" => return self.recordings.clone(),
                     _ => return ("404 Not Found", json!({})),
                 };
                 ("200 OK", body)
@@ -5501,6 +5512,7 @@ mod tests {
         struct Device {
             session: Session,
             drain: DrainHandle,
+            path: PathBuf,
             _dir: tempfile::TempDir,
         }
 
@@ -5589,7 +5601,7 @@ mod tests {
             let drain = spawn_drain(
                 |_| {},
                 None,
-                path,
+                path.clone(),
                 session.server_url.clone(),
                 session.bearer.clone(),
                 [1; 32],
@@ -5601,6 +5613,7 @@ mod tests {
             Device {
                 session,
                 drain,
+                path,
                 _dir: dir,
             }
         }
@@ -5641,6 +5654,8 @@ mod tests {
                 open_streams: 0,
                 token: "access",
                 renewals: None,
+                away: false,
+                recordings: ("404 Not Found", serde_json::json!({})),
             }
         }
 
@@ -5685,6 +5700,116 @@ mod tests {
 
             this.drain.stop();
             clear_session().unwrap();
+        }
+
+        const AWAY: &str = "503 Service Unavailable";
+
+        fn asked_about_recordings(relay: &Relay) -> usize {
+            relay
+                .asked
+                .iter()
+                .filter(|p| *p == "/audio/presign")
+                .count()
+        }
+
+        /// A device whose upload has just failed for the first time, so it pauses for 8 s.
+        async fn pausing() -> (Device, Shared, Instant) {
+            use_test_store();
+            // Also forgets what an earlier test left.
+            UPLOAD_WAKES.apply(&mut yapstack_sync::audio::Uploader::default());
+            let mut away = relay();
+            away.recordings.0 = AWAY;
+            let (url, relay) = serve(away);
+            let this = start(url);
+            cycle_until(&relay, "asked", |r| asked_about_recordings(r) == 1).await;
+            let paused = Instant::now();
+            for _ in 0..50 {
+                drain_wake().notify_one();
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(asked_about_recordings(&relay.lock().unwrap()), 1);
+            (this, relay, paused)
+        }
+
+        /// The real sync loop and uploader: what ends a pause does so well before its 8 s.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn the_uploader_hears_from_the_sync_loop_from_retry_and_from_signing_out() {
+            let _slot = SESSION_SLOT.lock().await;
+            let (mut this, relay, mut paused) = pausing().await;
+            let soon = Duration::from_secs(7);
+
+            {
+                let mut relay = relay.lock().unwrap();
+                relay.away = true;
+                relay.asked.clear();
+            }
+            cycle_until(&relay, "missed", |r| {
+                r.asked.iter().filter(|p| *p == "/sync/pull").count() > 1
+            })
+            .await;
+            assert_eq!(asked_about_recordings(&relay.lock().unwrap()), 0);
+            relay.lock().unwrap().away = false;
+            cycle_until(&relay, "asked again", |r| asked_about_recordings(r) == 1).await;
+            assert!(paused.elapsed() < soon, "{:?}", paused.elapsed());
+
+            // Retry during a pause, and then for one that is marked failed.
+            for (answer, asked) in [("507 Insufficient Storage", 2), (AWAY, 3)] {
+                paused = Instant::now();
+                relay.lock().unwrap().recordings.0 = answer;
+                let failed = retry_uploads(&this.path).unwrap();
+                assert_eq!(failed, u32::from(asked == 3));
+                cycle_until(&relay, "retried", |r| asked_about_recordings(r) == asked).await;
+                assert!(paused.elapsed() < soon, "{:?}", paused.elapsed());
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+
+            let kept = this.path.with_file_name("audio-upload-tmp");
+            let files = || std::fs::read_dir(&kept).unwrap().count();
+            assert_eq!(files(), 1);
+            let stopping = Instant::now();
+            this.drain.stop();
+            assert!(stopping.elapsed() < Duration::from_secs(4));
+            assert_eq!(files(), 0);
+        }
+
+        /// The sync loop renews the sign-in. The uploader takes the new token at its next try.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn an_upload_after_a_failure_uses_the_renewed_sign_in() {
+            let _slot = SESSION_SLOT.lock().await;
+            let (_this, relay, _) = pausing().await;
+            {
+                let mut relay = relay.lock().unwrap();
+                relay.token = "renewed";
+                relay.recordings = (
+                    "200 OK",
+                    serde_json::json!({ "already_exists": true, "object_key": "", "content_length": 0 }),
+                );
+            }
+            cycle_until(&relay, "renewed", |_| {
+                load_session().unwrap().unwrap().bearer == "renewed"
+            })
+            .await;
+            UPLOAD_WAKES.retry();
+            let started = Instant::now();
+            while AUDIO_LANE.get().uploaded_total == 0 {
+                assert!(started.elapsed() < Duration::from_secs(5), "never uploaded");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn nothing_is_uploaded_once_the_sign_in_has_ended() {
+            let _slot = SESSION_SLOT.lock().await;
+            let (_this, relay, _) = pausing().await;
+            relay.lock().unwrap().signed_out = true;
+            cycle_until(&relay, "ended", |_| {
+                DRAIN_HEALTH.get() == DrainHealth::AuthExpired
+            })
+            .await;
+            relay.lock().unwrap().asked.clear();
+            UPLOAD_WAKES.retry();
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            assert_eq!(asked_about_recordings(&relay.lock().unwrap()), 0);
         }
 
         fn renewals(relay: &Shared) -> usize {
