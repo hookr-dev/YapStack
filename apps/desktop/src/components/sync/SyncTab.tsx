@@ -128,7 +128,7 @@ export function SyncTab() {
     syncCommands
       .pairedQuestion()
       .then((q) => live && setPairedWaiting(!!q))
-      .catch(() => live && setPairedWaiting(false));
+      .catch(() => {}); // not known, so what the page says stays
     return () => {
       live = false;
     };
@@ -352,7 +352,10 @@ function stageOf(status: SyncStatus | null, devices: KnownDevices): SyncStage {
 
 /** The saved sign-in couldn't be read, so "signed out" below may be wrong. */
 function StatusCheckFailed({ reason, onRetry }: { reason: string; onRetry: () => Promise<void> }) {
-  const retry = useAttempt(onRetry);
+  const retry = useAttempt(async () => {
+    await syncCommands.tryStorageAgain();
+    await onRetry();
+  });
   return (
     <SettingsSection id="sync">
       <div role="alert">

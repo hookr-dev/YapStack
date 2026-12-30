@@ -12,7 +12,7 @@ use base64::Engine as _;
 use uuid::Uuid;
 use yapstack_common::auth::{DevicesResponse, TokenResponse};
 
-use crate::cache::{load_session, update_session};
+use crate::cache::{load_session, update_session, STORAGE_UNREADABLE};
 use crate::relay::*;
 use crate::secrets::SessionStore;
 use crate::types::{same_account, Session};
@@ -172,6 +172,11 @@ async fn renew_once(
     let refresh_token = session.refresh_token.clone().ok_or_else(|| {
         RefreshFailure::Rejected("no refresh token on this session — sign in again".to_string())
     })?;
+    // The answer has to be saved, so don't spend the refresh token if the store is unreadable.
+    if let Err(e) = app.store.load_session_from_store() {
+        tracing::warn!("sync: the sign-in isn't renewed, because it couldn't be saved: {e}");
+        return Err(RefreshFailure::Transient(STORAGE_UNREADABLE.to_string()));
+    }
     let url = format!("{}/auth/refresh", base_url(&session.server_url));
     let resp = post_refresh(&url, refresh_token.clone(), app.timeout).await?;
     let received = since_boot();
@@ -292,7 +297,6 @@ mod tests {
 
     use super::*;
     use crate::cache::tests::{empty_cache, known_device, Flaky};
-    use crate::cache::STORAGE_UNREADABLE;
     use crate::test_support::sample_session;
     use crate::B64;
 
@@ -444,7 +448,10 @@ mod tests {
     #[test]
     fn storage_that_cannot_be_read_is_not_a_refused_sign_in() {
         let _turn = empty_cache();
-        let (app, sent) = signed_in(|_, _| tokens("new", "r2"));
+        let (app, sent) = signed_in(|app, asked| {
+            app.store.session_fails.store(asked == 1, Ordering::Relaxed);
+            tokens("new", "r2")
+        });
         let before = app.store.load_session_from_store().unwrap().unwrap();
         run(async {
             // Never read yet.
@@ -456,10 +463,19 @@ mod tests {
             assert_eq!(devices.err().unwrap(), STORAGE_UNREADABLE);
             assert_eq!(sent.lock().unwrap().len(), 0);
 
-            // In memory, but the new tokens can't be merged into what is saved.
+            // In memory, but the new tokens couldn't be merged into what is saved.
             app.store.session_fails.store(false, Ordering::Relaxed);
             load_session(&app.store).unwrap().unwrap();
             app.store.session_fails.store(true, Ordering::Relaxed);
+            assert_eq!(passing(refresh_access_token(app).await), STORAGE_UNREADABLE);
+            assert_eq!(
+                sent.lock().unwrap().len(),
+                0,
+                "the refresh token isn't spent"
+            );
+
+            // It can't be read any more once the answer is there.
+            app.store.session_fails.store(false, Ordering::Relaxed);
             passing(refresh_access_token(app).await);
             app.store.session_fails.store(false, Ordering::Relaxed);
             assert_eq!(saved(app), ("old".into(), Some("r1".into())));

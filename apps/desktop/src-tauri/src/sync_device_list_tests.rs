@@ -1987,3 +1987,36 @@ fn the_list_read_never_holds_up_the_sync_loop() {
     assert!(watch.reading());
     clear_session().unwrap();
 }
+
+/// One Deny when a sign-in starts: it says so, and the next click asks again and works.
+#[tokio::test]
+async fn a_sign_in_refused_once_can_be_started_again() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let known = list(7, &[1, 2]);
+    let (url, _relay) = serve(Relay {
+        list: Some(known.clone()),
+        ..Default::default()
+    });
+    signed_in(&url, &known);
+    let begin = || async {
+        let begun = sync_login_begin(url.clone(), EMAIL.into()).await;
+        begun.map(|b| b.salt_mismatch)
+    };
+    let click = || storage_gate::before_command("sync_login_begin");
+
+    click();
+    REFUSE_READS.store(true, Ordering::SeqCst);
+    let denied = begin().await;
+    REFUSE_READS.store(false, Ordering::SeqCst);
+    let not_asked = begin().await;
+    click();
+    let again = begin().await;
+    let finished = sync_login_finish(PASSWORD.into()).await;
+    clear_session().unwrap();
+
+    let unreadable = Err(cache::STORAGE_UNREADABLE.to_string());
+    assert_eq!(denied, unreadable);
+    assert_eq!(not_asked, unreadable);
+    assert_eq!(again, Ok(false));
+    finished.map(|_| ()).unwrap();
+}

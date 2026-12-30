@@ -253,10 +253,14 @@ pub(super) enum StageRefused {
     Stop(String),
 }
 
-/// The question to ask, if a record is staged and not yet confirmed.
-pub(super) fn staged_question() -> Option<StagedQuestionDto> {
-    let r = load_staged().ok().flatten().filter(|r| !r.confirmed)?;
-    Some(StagedQuestionDto {
+/// The question to ask, if a record is staged and not yet confirmed. The error is
+/// [`STORAGE_UNREADABLE`]: a question may be waiting. A damaged record has none.
+pub(super) fn staged_question() -> Result<Option<StagedQuestionDto>, String> {
+    let staged = match load_staged() {
+        Err(e) if e == STORAGE_UNREADABLE => return Err(e),
+        staged => staged.ok().flatten(),
+    };
+    Ok(staged.filter(|r| !r.confirmed).map(|r| StagedQuestionDto {
         number: r.number.clone(),
         name: r.name.clone(),
         email: r.session.email.clone(),
@@ -264,7 +268,7 @@ pub(super) fn staged_question() -> Option<StagedQuestionDto> {
             .map(|a| a.shown().to_string())
             .unwrap_or_default(),
         server_url: r.session.server_url.clone(),
-    })
+    }))
 }
 
 /// A sign-in to end at the relay. Erased on drop.

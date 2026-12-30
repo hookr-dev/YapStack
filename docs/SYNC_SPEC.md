@@ -347,6 +347,19 @@ saved, deleted or ended at the relay because of it, and the next call reads agai
 sees "Couldn't read this device's password storage. Try again." An entry that was read but is
 damaged counts as missing, and the next sign-in replaces it. Signing out, and answering No to the
 question after pairing, work all the same, but the relay may then not be told.
+`sync_paired_question` gives this error too, because a question may be waiting: a screen that
+shows one keeps it, and one that opens offers Try again before anything else.
+
+**Nobody is asked over and over.** On a Mac, reading or writing an entry can bring up a system
+prompt. Only one at a time may do that, and Deny or Cancel is final: the storage isn't used again
+until the person does something in sync, such as Try again, signing in or turning sync off. Until
+then the status shows the error above. Which commands count as the person is decided in one place
+(`sync_storage_gate.rs`), and a new one does unless it is listed as the app's own. An error that
+means no prompt could be shown, and any error on Windows, passes by itself: later reads try again
+without a prompt, and the start of sync does so after 5 seconds, then after twice as long each time
+up to 10 minutes, unless sync was started or stopped meanwhile. The status poll shows a prompt only
+to renew the sign-in. Tokens that couldn't be saved aren't renewed. Sync that can't be saved as off
+stays on.
 
 ### 5.2 Signup (first device)
 
