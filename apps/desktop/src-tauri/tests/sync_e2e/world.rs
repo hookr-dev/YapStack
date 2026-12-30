@@ -129,7 +129,8 @@ impl World {
         self.remember_keys(dev)
     }
 
-    fn remember_keys(&mut self, dev: Dev) -> Result<(), String> {
+    /// So that [`World::nothing_readable`] looks for them.
+    pub fn remember_keys(&mut self, dev: Dev) -> Result<(), String> {
         use base64::Engine as _;
         for (name, entry, field) in [
             ("a vault key", "session-v1", "vault_key_b64"),

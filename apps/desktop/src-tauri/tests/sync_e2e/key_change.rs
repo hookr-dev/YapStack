@@ -1,0 +1,366 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The account's key changes while the real app runs (CRYPTO_SPEC §16, build step 6).
+//!
+//! **The app can't follow a change yet**, so [`WAITING`] isn't part of a normal run: name a
+//! scenario, or `key-change` for all of them. Once the app follows, move them to
+//! `scenarios::ALL`. No app can change the key before step 7, so a test client does it.
+
+use std::time::Duration;
+
+use serde_json::json;
+use yapstack_sync_client::test_support::proxy::{At, Proxy};
+use yapstack_sync_client::test_support::test_device::TestDevice;
+
+use crate::scenarios::{has, uploaded, Scenario, LATER, SOON};
+use crate::world::{ensure, text, wav, workspace, Account, Dev, Report, World, QUIET};
+
+pub const WAITING: &[(&str, Scenario)] = &[
+    ("key-change-online", online),
+    ("key-change-offline", offline),
+    ("key-change-lost-answer", lost_answer),
+    ("key-change-recording", recording),
+    ("key-change-list-fetch", list_fetch),
+    ("key-change-waiting-device", waiting_device),
+    ("key-change-turning-on", turning_on),
+    ("key-change-removed-device", removed_device),
+    ("key-change-killed", killed),
+    ("key-change-relay-restored", relay_restored),
+];
+
+/// The test client, an approved device of the account.
+struct Client {
+    device: TestDevice,
+    runtime: tokio::runtime::Runtime,
+}
+
+impl Client {
+    fn join(w: &mut World, relay: &str, approver: Dev, account: &Account) -> Result<Self, String> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        // The relay limits the sign-ins of this computer, as in `World::call_throttled`.
+        let mut tries = 0;
+        let device = loop {
+            let sign_in = TestDevice::sign_in(relay, &account.email, &account.password);
+            match runtime.block_on(sign_in) {
+                Err(e) if e.starts_with("relay error 429") && tries < 30 => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_secs(5));
+                }
+                other => break other?,
+            }
+        };
+        let fingerprint = device.fingerprint()?;
+        let listed = json!(fingerprint);
+        w.wait("the approver sees the test client", QUIET, |w| {
+            Ok(crate::world::entries(&w.on(approver).status()?)
+                .iter()
+                .any(|d| d["fingerprint"] == listed))
+        })?;
+        w.on(approver)
+            .call("sync_approve_device", json!({ "fingerprint": fingerprint }))?;
+        Ok(Self { device, runtime })
+    }
+
+    fn change_key(&mut self) -> Result<(), String> {
+        self.runtime.block_on(self.device.change_key()).map(|_| ())
+    }
+}
+
+/// Two devices of the app that are in sync, and the test client.
+struct Setup {
+    relay: String,
+    account: Account,
+    a: Dev,
+    b: Dev,
+    /// In front of `b`.
+    proxy: Proxy,
+    client: Client,
+}
+
+fn setup(w: &mut World) -> Result<Setup, String> {
+    let relay = w.own()?.url.clone();
+    let mut account = w.account(&relay);
+    let a = w.first_device("first", &mut account)?;
+    let proxy = Proxy::start(&relay)?;
+    let b = w.device("second")?;
+    let behind_proxy = Account {
+        url: proxy.url.clone(),
+        ..account.clone()
+    };
+    w.join(b, a, &behind_proxy)?;
+    let client = Client::join(w, &relay, a, &account)?;
+    w.write_note(a, "before the change")?;
+    w.settle(&relay, &account, &[a, b], SOON)?;
+    Ok(Setup {
+        relay,
+        account,
+        a,
+        b,
+        proxy,
+        client,
+    })
+}
+
+impl Setup {
+    /// Wait until these devices are on the client's key, then until nothing is left to do.
+    fn on_the_new_key(&self, w: &mut World, devs: &[Dev]) -> Result<(), String> {
+        let session = &self.client.device.session;
+        for &dev in devs {
+            w.wait("the device has the new key", LATER, |w| {
+                let now = w.on(dev).status()?["vaultKeyEpoch"] == json!(session.epoch);
+                Ok(now
+                    && w.on(dev).credential("session-v1", "vault_key_b64")?
+                        == session.vault_key_b64)
+            })?;
+            w.remember_keys(dev)?;
+        }
+        w.settle(&self.relay, &self.account, devs, LATER)?;
+        w.nothing_readable(&self.relay)
+    }
+
+    fn all_have(&self, w: &mut World, r: &mut Report, notes: &[(String, &str)]) {
+        for dev in [self.a, self.b] {
+            for (session, title) in notes {
+                r.check(has(w, dev, session, title), &format!("{title}: on both"));
+            }
+        }
+    }
+}
+
+/// Both devices are in use. Nobody notices anything.
+fn online(w: &mut World, r: &mut Report) -> Result<(), String> {
+    let mut s = setup(w)?;
+    let mut notes = Vec::new();
+    for title in ["after one change", "after two changes"] {
+        s.client.change_key()?;
+        notes.push((w.write_note(s.a, title)?, title));
+        s.on_the_new_key(w, &[s.a, s.b])?;
+    }
+    s.all_have(w, r, &notes);
+    // One that joins now reads what was sealed under every key.
+    let c = w.device("third")?;
+    w.join(c, s.a, &s.account)?;
+    s.on_the_new_key(w, &[s.a, s.b, c])?;
+    for (session, title) in &notes {
+        r.check(
+            has(w, c, session, title),
+            &format!("{title}: on a new device"),
+        );
+    }
+    Ok(())
+}
+
+/// Three changes while a device is off, with notes it hasn't sent.
+fn offline(w: &mut World, r: &mut Report) -> Result<(), String> {
+    let mut s = setup(w)?;
+    s.proxy.set_away(true);
+    let unsent = w.write_note(s.b, "not sent yet")?;
+    w.wait("the note is sealed to be sent", SOON, |w| {
+        Ok(w.on(s.b).status()?["pendingEntries"].as_u64() > Some(0))
+    })?;
+    w.on(s.b).kill();
+    s.proxy.set_away(false);
+    let mut notes = vec![(unsent, "not sent yet")];
+    for _ in 0..3 {
+        s.client.change_key()?;
+    }
+    notes.push((w.write_note(s.a, "meanwhile")?, "meanwhile"));
+    s.on_the_new_key(w, &[s.a])?;
+    w.on(s.b).launch()?;
+    s.on_the_new_key(w, &[s.a, s.b])?;
+    s.all_have(w, r, &notes);
+    Ok(())
+}
+
+/// A push arrives, its answer is lost, and the key changes before the next one.
+fn lost_answer(w: &mut World, r: &mut Report) -> Result<(), String> {
+    let mut s = setup(w)?;
+    let held = s.proxy.hold("POST /sync/push", At::Answer);
+    let note = (w.write_note(s.b, "sent twice")?, "sent twice");
+    held.wait(SOON)?;
+    w.on(s.b).kill();
+    s.client.change_key()?;
+    drop(held);
+    w.on(s.b).launch()?;
+    s.on_the_new_key(w, &[s.a, s.b])?;
+    s.all_have(w, r, &[note]);
+    Ok(())
+}
+
+/// The key changes while a recording is on its way up, and after another is there.
+fn recording(w: &mut World, r: &mut Report) -> Result<(), String> {
+    let mut s = setup(w)?;
+    let (early, late) = (wav(11, 20)?, wav(12, 20)?);
+    let (_, early_part) = w.record(s.b, "before the change", &early)?;
+    uploaded(w, s.b, &s.relay, &early_part)?;
+    let held = s.proxy.hold("POST /audio/presign", At::Request);
+    let (_, late_part) = w.record(s.b, "during the change", &late)?;
+    held.wait(SOON)?;
+    s.client.change_key()?;
+    drop(held);
+    s.on_the_new_key(w, &[s.a, s.b])?;
+    let failed = w.on(s.b).status()?["audioUploadFailed"].clone();
+    r.check(
+        ensure(failed == json!(0), || failed.to_string()),
+        "no recording is marked as failed",
+    );
+    uploaded(w, s.b, &s.relay, &late_part)?;
+    for (part, audio) in [(&early_part, &early), (&late_part, &late)] {
+        let played = w.play(s.a, part, SOON)?;
+        r.check(
+            ensure(played.as_ref() == Ok(audio), || {
+                format!("{:?}", played.err())
+            }),
+            "it plays the same bytes on the other device",
+        );
+    }
+    Ok(())
+}
+
+/// The key changes while a list from before is on its way.
+fn list_fetch(w: &mut World, r: &mut Report) -> Result<(), String> {
+    let mut s = setup(w)?;
+    let held = s.proxy.hold("GET /devices/roster", At::Answer);
+    // The app also asks for the list by itself, but only every 15 minutes.
+    w.on(s.b).kill();
+    w.on(s.b).launch()?;
+    held.wait(LATER)?;
+    s.client.change_key()?;
+    drop(held);
+    let refused = w.wait("a refused list", QUIET, |w| {
+        Ok(w.on(s.b).status()?["lastError"]
+            .as_str()
+            .is_some_and(|e| e.contains("doesn't fit this account's key")))
+    });
+    r.check(
+        ensure(refused.is_err(), || "it said the list doesn't fit".into()),
+        "the older list isn't called wrong",
+    );
+    s.on_the_new_key(w, &[s.a, s.b])
+}
+
+/// The key changes while a device waits for approval, which ends its sign-in.
+fn waiting_device(w: &mut World, r: &mut Report) -> Result<(), String> {
+    let mut s = setup(w)?;
+    let c = w.device("third")?;
+    w.sign_in(c, &s.account)?;
+    s.client.change_key()?;
+    s.on_the_new_key(w, &[s.a, s.b])?;
+    w.join(c, s.a, &s.account)?;
+    s.on_the_new_key(w, &[s.a, s.b, c])?;
+    let approved = w.on(c).status()?["vaultKeyEpoch"].clone();
+    r.check(
+        ensure(approved == json!(1), || approved.to_string()),
+        "it joins with the new key",
+    );
+    Ok(())
+}
+
+/// The key changes between the approval of a device and turning sync on there.
+fn turning_on(w: &mut World, r: &mut Report) -> Result<(), String> {
+    let mut s = setup(w)?;
+    let c = w.device("third")?;
+    let note = w.write_note(c, "already there")?;
+    w.sign_in(c, &s.account)?;
+    w.approve(c, s.a)?;
+    s.client.change_key()?;
+    w.enable(c)?;
+    s.on_the_new_key(w, &[s.a, s.b, c])?;
+    r.check(has(w, s.a, &note, "already there"), "its note arrives");
+    Ok(())
+}
+
+/// A device is removed and the key changes. It learns nothing new.
+fn removed_device(w: &mut World, r: &mut Report) -> Result<(), String> {
+    let mut s = setup(w)?;
+    let old_key = w.on(s.b).credential("session-v1", "vault_key_b64")?;
+    let fingerprint = text(&w.on(s.b).status()?, "deviceFingerprint")?;
+    w.call_throttled(
+        s.a,
+        "sync_remove_device",
+        json!({ "fingerprint": fingerprint, "password": s.account.password }),
+    )?;
+    s.client.change_key()?;
+    let secret = w.write_note(s.a, "not for the removed one")?;
+    s.on_the_new_key(w, &[s.a])?;
+    std::thread::sleep(QUIET);
+    let found = w.note(s.b, &secret)?;
+    r.check(
+        ensure(found.is_none(), || format!("{found:?}")),
+        "the removed device doesn't get the note",
+    );
+    // Signed out by the removal, or with the key it had.
+    let key = w.on(s.b).credential("session-v1", "vault_key_b64");
+    r.check(
+        ensure(key.is_err() || key == Ok(old_key), || "another key".into()),
+        "nor the new key",
+    );
+    Ok(())
+}
+
+/// A device is killed at many moments of following a change. It always comes back.
+fn killed(w: &mut World, r: &mut Report) -> Result<(), String> {
+    let mut s = setup(w)?;
+    let mut notes = Vec::new();
+    for round in 0..12 {
+        let answered = s.proxy.hold("GET /account/keys", At::Answer);
+        notes.push(w.write_note(s.b, "around a kill")?);
+        s.client.change_key()?;
+        answered.wait(LATER)?;
+        drop(answered);
+        std::thread::sleep(Duration::from_millis(round * 5));
+        w.on(s.b).kill();
+        w.on(s.b).launch()?;
+        s.on_the_new_key(w, &[s.a, s.b])
+            .map_err(|e| format!("killed {} ms after the answer: {e}", round * 5))?;
+    }
+    for note in &notes {
+        r.check(has(w, s.a, note, "around a kill"), "its note arrives");
+    }
+    Ok(())
+}
+
+/// The relay is restored from before a change. Until step 7 the devices stop, keep every key
+/// and send nothing (§16.12, step 6).
+fn relay_restored(w: &mut World, r: &mut Report) -> Result<(), String> {
+    let mut s = setup(w)?;
+    let backup = w.own()?.back_up()?;
+    s.client.change_key()?;
+    let note = w.write_note(s.a, "after the change")?;
+    s.on_the_new_key(w, &[s.a, s.b])?;
+    w.own()?.restore(&backup)?;
+    let count = format!(
+        "SELECT count(*) FROM changesets WHERE workspace_id = {}",
+        workspace(&s.account)
+    );
+    let before = w.own()?.number(&count)?;
+    w.write_note(s.a, "written after the restore")?;
+    for dev in [s.a, s.b] {
+        w.wait("the device says that it stopped", LATER, |w| {
+            Ok(w.on(dev).status()?["lastError"]
+                .as_str()
+                .is_some_and(|e| e.contains("newer YapStack")))
+        })?;
+    }
+    std::thread::sleep(QUIET);
+    let after = w.own()?.number(&count)?;
+    r.check(
+        ensure(after == before, || format!("{before}, then {after}")),
+        "nothing is sent",
+    );
+    for dev in [s.a, s.b] {
+        w.on(dev).kill();
+        w.on(dev).launch()?;
+        let key = w.on(dev).credential("session-v1", "vault_key_b64")?;
+        r.check(
+            ensure(key == s.client.device.session.vault_key_b64, || {
+                "another key".into()
+            }),
+            "it keeps the newer key, also over a restart",
+        );
+        r.check(has(w, dev, &note, "after the change"), "and its notes");
+    }
+    Ok(())
+}

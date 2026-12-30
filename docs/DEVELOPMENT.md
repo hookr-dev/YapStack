@@ -383,6 +383,12 @@ Add `-- recording` to run only the scenarios with that word in their name; they 
 - **After a failure** the devices' folders and logs are kept; the test prints where.
 - **A wait that runs out on a busy machine proves nothing.** Run that scenario again by itself.
 
+**Changing the account's key.** The `key-change-*` scenarios (`key_change.rs`) wait for the app to follow a key change (CRYPTO_SPEC §16.12, step 6), so they run only when named. What the shared client and the sync engine do can be tested already, against any relay on this machine with `login_per_minute` raised (each test signs up and in several times):
+
+```bash
+YAPSTACK_E2E_RELAY=http://localhost:8080 cargo test -p yapstack-sync-client --features test-support --test key_change_relay -- --ignored
+```
+
 To add a scenario, write a function in `scenarios.rs` and list it in `ALL`. To use another command, add it to `call` in `src/sync/e2e.rs`.
 
 ## Models Directory

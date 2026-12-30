@@ -6,6 +6,7 @@
 //! because the app keeps its sync state in process-wide statics.
 
 mod device;
+mod key_change;
 mod relay;
 mod scenarios;
 mod world;
@@ -53,7 +54,9 @@ fn run(address: &str, wanted: &[String]) -> Result<bool, String> {
     println!("isolation: a device that opens a path outside its folder is killed");
 
     let mut reports = Vec::new();
-    for (name, scenario) in scenarios::ALL {
+    // Those the app can't pass yet run only when they are asked for by name.
+    let waiting = key_change::WAITING.iter().filter(|_| !wanted.is_empty());
+    for (name, scenario) in scenarios::ALL.iter().chain(waiting) {
         if !wanted.is_empty() && !wanted.iter().any(|w| name.contains(w.as_str())) {
             continue;
         }
