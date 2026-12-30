@@ -16,16 +16,27 @@ use yapstack_sync_client::test_support::test_device::TestDevice;
 use crate::scenarios::{has, uploaded, Scenario, LATER, SOON};
 use crate::world::{ensure, text, wav, workspace, Account, Dev, Report, World, QUIET};
 
+/// What each one waits for, besides the level argument. "Sign-in" is the part of step 6 where a
+/// sign-in takes the account's earlier keys, "following" the one where the sync lanes change keys.
 pub const WAITING: &[(&str, Scenario)] = &[
+    // Following. Its last device joins after two changes, so sign-in too.
     ("key-change-online", online),
+    // Following, and sealing what is unsent again.
     ("key-change-offline", offline),
     ("key-change-lost-answer", lost_answer),
+    // Following in the audio lane, which has its own copy of the key.
     ("key-change-recording", recording),
+    // Following. Until then a list from before the change is called wrong.
     ("key-change-list-fetch", list_fetch),
+    // Following, and sign-in: the waiting device signs in again after the change.
     ("key-change-waiting-device", waiting_device),
+    // Following when the lanes start.
     ("key-change-turning-on", turning_on),
+    // Following: the device that stays has to get the new key.
     ("key-change-removed-device", removed_device),
+    // Following.
     ("key-change-killed", killed),
+    // Following, and the sentence for a relay that went back to an earlier key.
     ("key-change-relay-restored", relay_restored),
 ];
 
