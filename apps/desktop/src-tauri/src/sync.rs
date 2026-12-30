@@ -6175,6 +6175,27 @@ mod tests {
             assert!(stopped);
         }
 
+        /// "Turn on sync" can prepare the library for minutes. Turned off meanwhile, sync stays off.
+        #[tokio::test]
+        async fn sync_turned_off_while_it_is_being_turned_on_stays_off() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            reset_cache_for_test();
+            store_session(&session_with("http://127.0.0.1:9".to_string())).unwrap();
+            let runtime = SyncRuntimeState::default();
+            let stops_seen = runtime.lock().unwrap().stops;
+            let session = turn_off(&runtime).unwrap();
+            let mut started = false;
+            let told = start_unless_stopped::<()>(&runtime, stops_seen, || {
+                started = true;
+                Err("started".to_string())
+            });
+            clear_session().unwrap();
+            assert!(!session.sync_enabled);
+            assert!(!started);
+            assert_eq!(told, Err(STOPPED_MEANWHILE.to_string()));
+        }
+
         /// The person refused at launch and then signed in or did something else in sync, which
         /// got its answer. Sync starts without Try again.
         #[cfg(unix)]

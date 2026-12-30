@@ -143,7 +143,10 @@ export function RecoveryCodeRow({ recovery }: { recovery: RecoveryCodeState }) {
   const { status, stop, unsettled, sent } = recovery;
   const [open, setOpen] = useState<"replace" | "settle" | null>(null);
   const button = useRef<HTMLButtonElement>(null);
-  const retry = useAttempt(recovery.refresh);
+  const retry = useAttempt(async () => {
+    await syncCommands.tryStorageAgain();
+    await recovery.refresh();
+  });
 
   // The row can go while the dialog is open, when this device is removed from the account.
   const { hold } = recovery;
