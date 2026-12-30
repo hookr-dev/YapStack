@@ -760,12 +760,14 @@ fn memory_behind_the_file_catches_up() {
     assert_eq!(store.writes.get(), 0);
 }
 
+type Save = fn(&Store) -> Result<(), String>;
+
 /// Otherwise a renewal beside a key change can put the sign-in from before it back in memory.
 #[test]
 fn memory_is_updated_before_another_save_can_start() {
     let renew = |store: &Store| update_session(store, |s| s.bearer = "renewed".into()).map(|_| ());
     let replace = |store: &Store| store_session(store, &store.saved());
-    let saves: [fn(&Store) -> Result<(), String>; 2] = [renew, replace];
+    let saves: [Save; 2] = [renew, replace];
     for save in saves {
         let Setup {
             store,
