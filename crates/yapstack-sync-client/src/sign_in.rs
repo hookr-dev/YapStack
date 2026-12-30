@@ -34,18 +34,18 @@ use crate::types::*;
 use crate::B64;
 
 #[derive(Clone)]
-pub struct PendingLogin {
-    pub server_url: String,
-    pub email: String,
-    pub salt_enc: Vec<u8>,
+struct PendingLogin {
+    server_url: String,
+    email: String,
+    salt_enc: Vec<u8>,
     /// A10 proof-of-possession nonce from `login/begin` — 32 bytes, valid 5 minutes.
-    pub nonce: Vec<u8>,
+    nonce: Vec<u8>,
     /// When the nonce was issued (local clock), so a stale one is refreshed transparently.
-    pub issued_at: Instant,
+    issued_at: Instant,
 }
 
 /// Decode the relay's A10 login nonce, failing closed when it is absent or malformed.
-pub fn decode_login_nonce(nonce_b64: Option<&str>) -> Result<Vec<u8>, String> {
+fn decode_login_nonce(nonce_b64: Option<&str>) -> Result<Vec<u8>, String> {
     let Some(n) = nonce_b64 else {
         return Err(
             "This relay didn't issue a sign-in challenge. It is older than this app — \
@@ -63,10 +63,10 @@ pub fn decode_login_nonce(nonce_b64: Option<&str>) -> Result<Vec<u8>, String> {
 }
 
 /// Nonces are valid for 5 minutes relay-side; refresh ours before it gets close.
-pub const LOGIN_NONCE_MAX_AGE: Duration = Duration::from_secs(4 * 60);
+const LOGIN_NONCE_MAX_AGE: Duration = Duration::from_secs(4 * 60);
 
 /// A10 proof of possession: `(nonce_b64, proof_b64)` for a login/recover request.
-pub fn login_pop(
+fn login_pop(
     nonce: &[u8],
     dev_seed: &[u8; 32],
     client_id: Uuid,
@@ -86,7 +86,7 @@ pub fn login_pop(
 /// Re-run `login/begin` for a pending login to obtain a fresh nonce. The served salt MUST
 /// equal the one the pending login stretched under (C3 hard-stop otherwise — a changed salt
 /// mid-login is a substitution, not a refresh).
-pub async fn refresh_login_nonce(pending: &PendingLogin) -> Result<Vec<u8>, String> {
+async fn refresh_login_nonce(pending: &PendingLogin) -> Result<Vec<u8>, String> {
     let url = format!("{}/auth/login/begin", pending.server_url);
     let resp: LoginBeginResponse =
         send_json(reqwest::Client::new().post(&url).json(&LoginBeginRequest {
@@ -106,7 +106,7 @@ pub async fn refresh_login_nonce(pending: &PendingLogin) -> Result<Vec<u8>, Stri
     decode_login_nonce(resp.nonce.as_deref())
 }
 
-pub fn pending_login_cell() -> &'static Mutex<Option<PendingLogin>> {
+fn pending_login_cell() -> &'static Mutex<Option<PendingLogin>> {
     static CELL: OnceLock<Mutex<Option<PendingLogin>>> = OnceLock::new();
     CELL.get_or_init(|| Mutex::new(None))
 }
@@ -114,7 +114,7 @@ pub fn pending_login_cell() -> &'static Mutex<Option<PendingLogin>> {
 /// A relay ties this install to one account. Say so, instead of the refusal it sends for a
 /// second one. Creating an account can also get a bare 500 for that, which only means it when
 /// this install has had an account before.
-pub fn explain_second_account(error: String, creating: bool, had_account: bool) -> String {
+fn explain_second_account(error: String, creating: bool, had_account: bool) -> String {
     if error.contains("already enrolled under a different account") {
         "This device already has another account on this Relay. Sign in to that one, or use \
          another Relay."
@@ -608,7 +608,7 @@ pub async fn recover(
 }
 
 /// What to say to someone who waits, when the sign-in couldn't be renewed.
-fn not_renewed(failure: RefreshFailure) -> String {
+pub fn not_renewed(failure: RefreshFailure) -> String {
     match failure {
         RefreshFailure::Rejected(_) => SIGN_IN_EXPIRED.to_string(),
         RefreshFailure::Transient(e) if e == STORAGE_UNREADABLE => e,
