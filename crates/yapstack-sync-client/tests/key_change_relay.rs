@@ -9,13 +9,14 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use base64::Engine as _;
 use tempfile::TempDir;
 use uuid::Uuid;
 use yapstack_common::sync::{KEY_EPOCH_HEADER, SYNC_CAPABILITY_HEADER};
 use yapstack_crypto::fingerprint::DeviceFingerprint;
 use yapstack_sync::crypto::ChangesetCipher;
 use yapstack_sync::outbox::{self, DrainReport};
-use yapstack_sync::transport::HttpTransport;
+use yapstack_sync::transport::{HttpTransport, SyncTransport};
 use yapstack_sync::{CrsqlDb, CRSQLITE_ENGINE_VERSION, SYNC_SCHEMA_VERSION};
 use yapstack_sync_client::cache::cred_cache;
 use yapstack_sync_client::key_follow::{
@@ -23,10 +24,12 @@ use yapstack_sync_client::key_follow::{
 };
 use yapstack_sync_client::secrets::{SecretStore, SessionStore};
 use yapstack_sync_client::session_file::*;
+use yapstack_sync_client::status::expire_session_terminally;
 use yapstack_sync_client::test_support::proxy::{At, Proxy};
 use yapstack_sync_client::test_support::test_device::TestDevice;
 use yapstack_sync_client::test_support::MemoryStore;
 use yapstack_sync_client::types::Session;
+use yapstack_sync_client::B64;
 
 const PASSWORD: &str = "correct horse battery staple";
 const SOON: Duration = Duration::from_secs(20);
@@ -153,14 +156,7 @@ impl Computer {
         let s = self.session();
         self.proxy
             .set_header(KEY_EPOCH_HEADER, &s.epoch.to_string());
-        let mut cipher = ChangesetCipher::new(
-            s.vault_key().unwrap(),
-            s.epoch,
-            s.tenant_id,
-            SYNC_SCHEMA_VERSION,
-            CRSQLITE_ENGINE_VERSION,
-        )
-        .with_older_keys(s.keyring().unwrap());
+        let mut cipher = current_key_only(&s).with_older_keys(s.keyring().unwrap());
         if every_key {
             cipher = cipher.with_every_key();
         }
@@ -183,9 +179,39 @@ impl Computer {
             Ok(_) => false,
             Err(e) => panic!("{e:?}"),
         };
+        let before = self.relay().completeness().await.unwrap();
         let report = self.exchange(true).await;
         assert!(report.first_transport_error().is_none(), "{report:?}");
+        self.sent_under_its_key_alone(before.max_changeset_seq)
+            .await;
         changed
+    }
+
+    fn relay(&self) -> HttpTransport {
+        let s = self.session();
+        HttpTransport::new(&s.server_url, &s.bearer)
+    }
+
+    /// What the relay got since `seq` opens without any earlier key. The computers hold them all,
+    /// so none of them would notice.
+    async fn sent_under_its_key_alone(&self, mut seq: i64) {
+        let cipher = current_key_only(&self.session());
+        loop {
+            let page = self.relay().pull(seq, 100).await.unwrap();
+            for c in &page.changes {
+                let sealed = B64.decode(&c.ciphertext).unwrap();
+                let opened = cipher.decrypt(c.client_id, c.client_seq, &sealed);
+                assert!(opened.is_ok(), "{} isn't under the new key", c.client_seq);
+                seq = c.changeset_seq;
+            }
+            if !page.has_more {
+                return;
+            }
+        }
+    }
+
+    fn unreadable(&self) -> u64 {
+        outbox::crypto_quarantine_pending(self.db.conn()).unwrap()
     }
 
     /// Its key and every earlier one, newest first.
@@ -195,6 +221,16 @@ impl Computer {
         let earlier = earlier.newest_first().map(|(epoch, _)| epoch);
         std::iter::once(s.epoch).chain(earlier).collect()
     }
+}
+
+fn current_key_only(s: &Session) -> ChangesetCipher {
+    ChangesetCipher::new(
+        s.vault_key().unwrap(),
+        s.epoch,
+        s.tenant_id,
+        SYNC_SCHEMA_VERSION,
+        CRSQLITE_ENGINE_VERSION,
+    )
 }
 
 fn same_key(a: &Session, b: &Session) -> bool {
@@ -379,7 +415,6 @@ async fn a_removed_computer_gets_no_new_key() {
 #[tokio::test]
 #[ignore = "needs a relay"]
 async fn a_change_that_brings_back_a_removed_device_is_refused() {
-    use base64::Engine as _;
     let mut account = Account::new().await;
     let (a, back) = (account.computer().await, account.computer().await);
     let list = account.client.current_list().await.unwrap();
@@ -388,11 +423,7 @@ async fn a_change_that_brings_back_a_removed_device_is_refused() {
         .iter()
         .find(|d| d.client_id == back.session().client_id)
         .unwrap();
-    let key = yapstack_sync_client::B64
-        .decode(&listed.ed25519_pub)
-        .unwrap()
-        .try_into()
-        .unwrap();
+    let key = B64.decode(&listed.ed25519_pub).unwrap().try_into().unwrap();
     a.lists.lock().unwrap().removed = RemovedDevices::These(vec![DeviceFingerprint::of(&key)]);
     let before = a.session();
     account.client.change_key().await.unwrap();
@@ -425,4 +456,79 @@ async fn a_computer_that_cant_follow_holds_the_change_up_and_loses_nothing() {
     old.exchange(false).await;
     account.client.change_key().await.unwrap();
     assert!(a.cycle().await);
+}
+
+/// The key changes during a first download, so newer notes arrive before their key.
+#[tokio::test]
+#[ignore = "needs a relay"]
+async fn notes_that_arrive_before_their_key_come_back_by_themselves() {
+    let mut account = Account::new().await;
+    let a = account.computer().await;
+    for n in 0..3 {
+        a.write(&format!("before {n}"));
+        a.cycle().await;
+    }
+    let url = account.client.session.server_url.clone();
+    let device = TestDevice::sign_in(&url, &account.email, PASSWORD)
+        .await
+        .unwrap();
+    account.client.approve(&device.session).await.unwrap();
+    let new = Computer::new(&device.session);
+
+    let held = new.proxy.hold("GET /sync/pull", At::Request);
+    let client = &mut account.client;
+    let (report, ()) = tokio::join!(new.exchange(false), async {
+        let held = tokio::task::spawn_blocking(move || {
+            held.wait(SOON).unwrap();
+            held
+        })
+        .await
+        .unwrap();
+        client.change_key().await.unwrap();
+        for n in 0..2 {
+            a.write(&format!("after {n}"));
+            a.cycle().await;
+        }
+        drop(held);
+    });
+    assert_eq!(report.crypto_quarantined, 2, "{report:?}");
+    assert_eq!((new.notes().len(), new.unreadable()), (3, 2));
+
+    assert!(new.cycle().await);
+    assert_eq!((new.notes(), new.unreadable()), (a.notes(), 0));
+}
+
+/// A sign-in runs out after 30 days without the app. Here it ends as the app ends it then.
+#[tokio::test]
+#[ignore = "needs a relay"]
+async fn unsent_notes_survive_a_sign_in_that_ran_out_and_two_changes() {
+    let mut account = Account::new().await;
+    let (a, b) = (account.computer().await, account.computer().await);
+    b.write("unsent");
+    b.proxy.lose("POST /sync/push", At::Request);
+    assert!(b.exchange(false).await.push_error.is_some());
+    *cred_cache().write().unwrap() = Default::default();
+    expire_session_terminally(&b.store);
+    assert!(b.session().refresh_token.is_none());
+
+    for _ in 0..2 {
+        account.client.change_key().await.unwrap();
+        a.write("meanwhile");
+        a.cycle().await;
+    }
+    assert_eq!(b.follow().await.err(), Some(FollowError::Unauthorized));
+    b.write("written before signing in");
+
+    // Still approved, so it needs no other device.
+    let again = TestDevice::sign_in_again(&b.session(), PASSWORD)
+        .await
+        .unwrap();
+    b.store.store_session_to_store(&again.session).unwrap();
+    assert_eq!(b.epochs(), [2, 1, 0]);
+    assert!(!b.cycle().await, "the sign-in brought the key");
+    assert_eq!(b.waiting_to_be_sent(), 0);
+    a.cycle().await;
+    b.cycle().await;
+    assert_eq!(a.notes(), b.notes());
+    assert_eq!(a.notes().len(), 4);
 }

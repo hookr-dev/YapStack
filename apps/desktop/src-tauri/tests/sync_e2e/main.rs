@@ -46,7 +46,13 @@ fn main() -> ExitCode {
     }
 }
 
-/// Run every scenario whose name contains one of `wanted` (all of them if it's empty).
+/// Whether to run a scenario: all of them if nothing is `wanted`, else those whose name contains
+/// one of the words. One the app can't pass yet needs a word that starts with `key-change`.
+fn chosen(name: &str, waits: bool, wanted: &[String]) -> bool {
+    let asked = |w: &String| name.contains(w.as_str()) && (!waits || w.starts_with("key-change"));
+    (wanted.is_empty() && !waits) || wanted.iter().any(asked)
+}
+
 fn run(address: &str, wanted: &[String]) -> Result<bool, String> {
     let mut world = World::new(address)?;
     println!("devices are in {}", world.folder().display());
@@ -54,10 +60,10 @@ fn run(address: &str, wanted: &[String]) -> Result<bool, String> {
     println!("isolation: a device that opens a path outside its folder is killed");
 
     let mut reports = Vec::new();
-    // Those the app can't pass yet run only when they are asked for by name.
-    let waiting = key_change::WAITING.iter().filter(|_| !wanted.is_empty());
-    for (name, scenario) in scenarios::ALL.iter().chain(waiting) {
-        if !wanted.is_empty() && !wanted.iter().any(|w| name.contains(w.as_str())) {
+    let all = scenarios::ALL.iter().map(|s| (s, false));
+    let waiting = key_change::WAITING.iter().map(|s| (s, true));
+    for ((name, scenario), waits) in all.chain(waiting) {
+        if !chosen(name, waits, wanted) {
             continue;
         }
         println!("\n== {name}");

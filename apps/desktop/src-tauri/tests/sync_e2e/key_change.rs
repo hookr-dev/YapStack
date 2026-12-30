@@ -40,6 +40,13 @@ pub const WAITING: &[(&str, Scenario)] = &[
     ("key-change-relay-restored", relay_restored),
 ];
 
+/// Level 2 says that the app follows a key change (CRYPTO_SPEC §16.11), so no build may claim it
+/// while a scenario still waits here. This breaks the build, which CI does.
+const _: () = assert!(
+    yapstack_sync::SYNC_CAPABILITY_LEVEL < 2 || WAITING.is_empty(),
+    "move the key-change scenarios to scenarios::ALL before the app claims level 2"
+);
+
 /// The test client, an approved device of the account.
 struct Client {
     device: TestDevice,
@@ -76,8 +83,17 @@ impl Client {
         Ok(Self { device, runtime })
     }
 
+    /// The relay allows 10 a minute.
     fn change_key(&mut self) -> Result<(), String> {
-        self.runtime.block_on(self.device.change_key()).map(|_| ())
+        for _ in 0..30 {
+            match self.runtime.block_on(self.device.change_key()) {
+                Err(e) if e.starts_with("relay error 429") => {
+                    std::thread::sleep(Duration::from_secs(5));
+                }
+                other => return other.map(|_| ()),
+            }
+        }
+        Err("the relay still limits key changes".to_string())
     }
 }
 

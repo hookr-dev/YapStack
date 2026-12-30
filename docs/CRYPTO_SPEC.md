@@ -2787,7 +2787,8 @@ The old `client_seq` can't be reused: the first push may have arrived with its a
 other bytes under that number are a `conflict`. If both copies arrive, the merge gives the same
 result.
 
-**Quarantined changes** are retried when a key is added.
+**Quarantined changes** are retried when a key is added. (Built: the engine does it in every cycle
+whose keys are others than at the last try, before it pulls, so no caller has to.)
 
 **A relay restored from before a rotation** has the old wraps, the old code and the removed device
 again. The device stops and asks for the password **in place**. The app MUST NOT ask the user to
@@ -2919,9 +2920,18 @@ place of the trust-model test of §15.13.
    device's key (§16.2). Otherwise, and when the relay's epoch is lower than the device's (§16.9),
    sync stops, keeps every key, sends nothing and says that this computer needs a newer YapStack.
    This covers only a device that is still signed in. On a signed-out one the restore prompt of
-   §7.4 stays as it is: signing out has already deleted that device's keys.
-7. Desktop: Remove rotates, and Change the key. **First, someone checks §16.4 against Thormarker's
-   paper**: that it covers this construction, and that its result carries over to `Npsk0`.
+   §7.4 stays as it is: signing out has already deleted that device's keys. It also stays on a
+   signed-in device at epoch 0 that holds no earlier key, and only there: it has no newer key to
+   lose.
+   **Level 2 may be claimed only when these end-to-end scenarios pass** (`key_change.rs` of
+   `sync_e2e`; the build fails otherwise while one still waits): `key-change-online`, `-offline`,
+   `-lost-answer`, `-recording`, `-list-fetch`, `-waiting-device`, `-turning-on`,
+   `-removed-device`, `-killed` and `-relay-restored`.
+7. Desktop: Remove rotates, and Change the key. Before any app can change a key, `hold` (§16.2,
+   §16.8) MUST also cover accepting a restore on a signed-out device: after step 6 alone it goes on
+   under the earlier key, which a removed device may know.
+   **First, someone checks §16.4 against Thormarker's paper**: that it covers this construction,
+   and that its result carries over to `Npsk0`.
 
 The iPhone app joins after step 7, at level 2 from its first version.
 

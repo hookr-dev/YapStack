@@ -141,7 +141,21 @@ impl TestDevice {
 
     /// With the password, at any epoch. It then waits for [`Self::approve`].
     pub async fn sign_in(url: &str, email: &str, password: &str) -> Result<Self> {
-        let mut s = signed_out(url, email);
+        Self::finish_sign_in(signed_out(url, email), password).await
+    }
+
+    /// The device of `was` signs in again with the password and keeps only its identity, as after
+    /// a sign-in that ran out. Its keys are those the relay's answer opens.
+    pub async fn sign_in_again(was: &Session, password: &str) -> Result<Self> {
+        let mut s = signed_out(&was.server_url, &was.email);
+        s.client_id = was.client_id;
+        s.device_sk_b64.clone_from(&was.device_sk_b64);
+        Self::finish_sign_in(s, password).await
+    }
+
+    async fn finish_sign_in(mut s: Session, password: &str) -> Result<Self> {
+        let (url, email) = (s.server_url.clone(), s.email.clone());
+        let (url, email) = (url.as_str(), email.as_str());
         let begun: LoginBeginResponse =
             send_json(post(url, "/auth/login/begin", "").json(&LoginBeginRequest {
                 email: email.into(),

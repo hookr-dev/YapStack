@@ -343,6 +343,7 @@ fn quarantine_undecryptable(
             detail,
         ],
     )?;
+    state::delete_meta(conn, K_QUARANTINE_TRIED_WITH)?;
     Ok(())
 }
 
@@ -416,6 +417,30 @@ pub fn retry_crypto_quarantine(
         }
     }
     Ok(report)
+}
+
+/// The keys all the unreadable changes were last tried with ([`ChangesetCipher::key_names`]).
+/// Gone when another one arrives.
+const K_QUARANTINE_TRIED_WITH: &str = "crypto_quarantine_tried_with";
+
+/// Try the unreadable changes again if the keys are others than at the last try (CRYPTO_SPEC
+/// §16.9): a change can arrive before the device follows the key change it was sealed after.
+/// Every cycle does this, because where a key is added no library is open.
+fn retry_quarantine_with_new_keys(
+    conn: &Connection,
+    cipher: &ChangesetCipher,
+    report: &mut DrainReport,
+) -> Result<(), SyncError> {
+    if crypto_quarantine_pending(conn)? == 0 {
+        return Ok(());
+    }
+    let keys = cipher.key_names();
+    if state::get_meta(conn, K_QUARANTINE_TRIED_WITH)?.as_deref() == Some(&keys) {
+        return Ok(());
+    }
+    // Recorded last: after a stop in between, trying again changes nothing.
+    report.applied += retry_crypto_quarantine(conn, cipher)?.recovered;
+    state::set_meta(conn, K_QUARANTINE_TRIED_WITH, &keys)
 }
 
 /// Split `rows` into bounded chunks (each ≤ [`CHUNK_ROWS`] rows AND ≤
@@ -1374,6 +1399,7 @@ async fn pull_direction<T: SyncTransport + ?Sized>(
     report: &mut DrainReport,
     on_progress: &mut dyn FnMut(Progress),
 ) -> Result<(), SyncError> {
+    retry_quarantine_with_new_keys(conn, cipher, report)?;
     let mut merged_since_pause = 0usize;
     let mut recovery_tip = None;
     loop {
