@@ -9,12 +9,19 @@ use rusqlite::Connection;
 
 /// The app's own connections to its library, which have to let go of the file while turning on
 /// sync replaces it.
+///
+/// Everything the app writes to the library has to take
+/// `yapstack_common::write_turnstile::WriteTurnstile::process()` first. That turn is what keeps
+/// writes out while the file is replaced.
 pub trait LibraryHost {
     /// Folds the `-wal` into the file and closes every connection. If that can't be done
-    /// completely, it is an `Err` and the library stays open. Until [`Self::reopen`], reads fail
-    /// in a way the app tries again; writes wait, because the caller holds the write turn.
+    /// completely, it must be an `Err`, and the library stays open: after `Ok` the caller deletes
+    /// the `-wal`, and any write still in it is lost. Until [`Self::reopen`], reads fail in a way
+    /// the app tries again; writes wait, because the caller holds the write turn.
     fn close_for_swap(&self) -> rusqlite::Result<()>;
-    /// Opens whatever file is at the library's path now.
+    /// Opens whatever file is at the library's path now. The library may still be open. The
+    /// caller holds the write turn and the guard of [`Self::pause_renumbering`], so this must take
+    /// neither: the turn can't be taken twice, and waiting for it here would never end.
     fn reopen(&self) -> rusqlite::Result<()>;
     /// Closes every connection without saving the `-wal`: the file is about to be thrown away.
     fn discard_pool(&self);

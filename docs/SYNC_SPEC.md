@@ -58,7 +58,7 @@
 | Audio backup: new recordings and dictations upload in the background; the existing library backfills | Shipped | Audio lane, §7 |
 | Play audio recorded elsewhere: fetch on demand with progress, cancel, disk precheck | Shipped | `audio_prepare_part`, §7.4 |
 | See status everywhere: settings status line, sidebar glyph, device list, toasts | Shipped | §10 |
-| See and retry **unreadable** (undecryptable) peer changes | Shipped | `UnreadableChangesWarning`, `sync_retry_crypto_quarantine` |
+| See and retry **unreadable** (undecryptable) peer changes; retried by themselves when the device gets another key (§6.4) | Shipped | `UnreadableChangesWarning`, `sync_retry_crypto_quarantine` |
 | Clear downloaded (fetched) audio | Shipped | `audio_cache_clear` |
 | Sign out (keeps the account anchor so re-sign-in is not TOFU); change server (= sign out) | Shipped | `sync_sign_out` |
 | Forget an account on this device (the saved salt no longer stops a sign-in; the anchor stays, marked forgotten, for a sign-in to the same tenant or salt) | Shipped, on the "Stopped for your safety" screen, behind "The server was set up again" and an explanation | `sync_forget_account` |
@@ -122,8 +122,8 @@ apps/desktop/src/…              React front end
   components/sync/RecoveryCode.tsx  the recovery code's row, notices and replacement dialog
   components/SyncStatusGlyph.tsx  sidebar glyph + app-wide poll + approval toast
   stores/appStore.ts              syncConfig (persisted, no secrets), syncStatus, relayConn, sync://applied refresh
-apps/desktop/src-tauri/src/sync.rs   desktop integration: credential store, ceremonies, cutover, drain lanes, commands
-crates/yapstack-sync-client       shared by the apps: session type and its sealed file, device identity, turning sync on (cutover, recovery, account binding), relay requests, renewing the sign-in, sync status and wake-ups, probe, version check, key wrapping, device-list checks
+apps/desktop/src-tauri/src/sync.rs   desktop integration: credential store, ceremonies, audio uploads, what the shared cutover and loop need from the app, commands
+crates/yapstack-sync-client       shared by the apps: session type and its sealed file, device identity, turning sync on (cutover, recovery, account binding), relay requests, renewing the sign-in, the sync loop, sync status and wake-ups, probe, version check, key wrapping, device-list checks
 crates/yapstack-sync              engine: library conversion, CRR schema migration, outbox, quarantine, cascade/uniqueness, audio queue + fetch, transport
 crates/yapstack-crypto            RustCrypto implementation of CRYPTO_SPEC (+ KATs)
 crates/yapstack-common            wire DTOs shared by client and relay (auth.rs, sync.rs)
@@ -188,7 +188,7 @@ that fails stops the open, as in an unsynced phone library.
 | `_yapstack_held_rows` | keys of local rows with a value too big to push (§6.3) |
 | `_yapstack_pending_changes` | schema-gap quarantine (decrypted rows for tables that aren't a CRR here yet, or for unknown columns; clock intact) |
 | `_yapstack_crypto_quarantine` | undecryptable pulled changesets (ciphertext, durable, retryable), keyed by `changeset_seq` plus the author's `(client_id, client_seq)` |
-| `_yapstack_relay_checkpoints` | one per hour: a `changeset_seq`, the change found there, and the local `db_version` through which the relay then held everything (§6.4.1) |
+| `_yapstack_relay_checkpoints` | one per hour: a `changeset_seq`, the change found there and its hash, and the local `db_version` through which the relay then held everything (§6.4.1) |
 | `_yapstack_unreturned_acks` | this device's acknowledged changes the pull hasn't returned yet |
 | `_yapstack_relay_seen` | hashes of the rows the relay delivered during a recovery; empty otherwise |
 | `_yapstack_audio_upload_queue` | audio upload state machine per part |
@@ -345,8 +345,8 @@ refresh token the drain rotated meanwhile.
 **A failed read is never "signed out" or "no device".** It is an error: nothing is made,
 saved, deleted or ended at the relay because of it, and the next call reads again. The person
 sees "Couldn't read this device's password storage. Try again." An entry that was read but is
-damaged counts as missing, and the next sign-in replaces it. Signing out works all the same,
-but the relay may then not be told.
+damaged counts as missing, and the next sign-in replaces it. Signing out, and answering No to the
+question after pairing, work all the same, but the relay may then not be told.
 
 ### 5.2 Signup (first device)
 
@@ -793,7 +793,11 @@ including its own echoes (idempotent; this is how a restored database re-acquire
 own history), one transaction per changeset with cooperative yields and a real pause
 every 32 merges so UI writers can take the lock. A changeset that fails to decrypt or
 decode is stored in the crypto quarantine and the watermark **advances past it**
-(§11.3 as amended: durable, surfaced, retryable, never wedging). A row goes to the
+(§11.3 as amended: durable, surfaced, retryable, never wedging). On a device with earlier keys, a
+cycle whose keys are others than at the last try goes through that quarantine again before it
+pulls, one change at a time and with the same pauses; how far it got survives a restart. A change
+that then opens but can't be merged is skipped, rides back as `pull_error`, and is tried alone in
+every cycle until it merges. A row goes to the
 schema quarantine when its table isn't a CRR locally (absent, or present but not yet
 converted), **sentinel rows included**, or when its column is unknown; readiness is
 checked once per table per changeset. Any other failure to apply a row still fails the
@@ -823,11 +827,13 @@ cursor says nothing about it once the relay has grown past the old tip. The clie
 itself (`relay_history.rs`); the relay takes no part.
 
 - **Detection.** With the cursor it stores the **anchor**: the `(client_id, client_seq)` of the
-  change it found there. It asks the relay for that change again before applying each page, on
-  the first cycle of a connection and after the relay was out of reach. Every 5 minutes while
-  idle it compares the tip and the author's tail from `GET /sync/completeness` first, and
-  downloads the change only if those don't settle it. Its own acknowledged changes must also be
-  back once the pull has drained.
+  change it found there and the SHA-256 of its ciphertext (`pull_anchor_hash`). It asks the relay
+  for that change again before applying each page, on the first cycle of a connection and after
+  the relay was out of reach. Every 5 minutes while idle it compares the tip and the author's
+  tail from `GET /sync/completeness` first, and downloads the change only if those don't settle
+  it. That compares numbers, not the hash: a device that slept through a restore, with as many new
+  changes since as were lost, notices only at the next change, restart or network error. Its own
+  acknowledged changes must also be back once the pull has drained.
 - **Libraries from an older build** have no anchor, and may have synced across a restore.
   Nothing local can rule that out: the acknowledged numbers in the outbox say nothing about
   changes the device only pulled. So the first sync after the update runs one recovery from the
@@ -843,7 +849,18 @@ itself (`relay_history.rs`); the relay takes no part.
   this device's own writes again, which doesn't find another device's rows. If a recovery staged
   any of the dropped entries, the recovery runs again from the start.
 - **Why the anchor is exact.** What is sent back always gets a new `client_seq`, so an old
-  identity can't reappear at its old number with different changes before it.
+  identity reappears at its old number with different changes before it in two cases only:
+  - The sender's library was restored along with the relay, and gives the old numbers to new
+    changes. The hash differs.
+  - A push whose answer was lost is sent again after the restore, with the same bytes. The relay
+    acknowledges it as new at or behind the cursor, which can't happen otherwise, so the device
+    drops its anchor and recovers. Two cases stay unnoticed, with no error: that answer is lost
+    too, or another device had pulled the push before the restore. That device finds it at its old
+    place and misses the change that now comes before it.
+
+  Checkpoints keep the hash too. An anchor saved by a build without hashes is compared by identity
+  alone, and gets its hash at that check. A checkpoint without one is not used. The first
+  sync after the update saves a new one; a relay restored to before that is pulled from the start.
 - **Audio.** Uploaded parts go to `recheck`: a presign for the hash they were uploaded under
   restores the relay's record, and only a blob missing from storage is uploaded again.
 - **Limits.** A changeset in the crypto quarantine that the relay lost can't be sent back: this
@@ -1484,9 +1501,9 @@ onboarding completes.
 | I-NT2 | The full secondary-index set of a freshly migrated non-CRR DB equals the set after cutover plus migrations; a `SyncIndex` migration never stales CRR triggers and refuses every UNIQUE index (§4.3) | `r3_migration::crr_migration_preserves_secondary_indexes`, `db_service` tests `cutover_keeps_the_fresh_index_set`, `v18_restores_the_fresh_index_set_on_a_db_cut_over_without_indexes`, `sync_index_*` |
 | I29 | A row of a post-cutover table never reaches a relay whose floor is below its level: an unlisted table is level 1, capture and push never mix levels, nothing above 0 is sent before this connection has proof the relay enforces the gate, and a cached refusal only withholds (§9.3) | `schema::a_table_outside_the_cutover_set_needs_at_least_table_readiness`, `outbox::never_synced_device_holds_rows_of_a_post_cutover_table_until_the_floor_rises`, `an_accepted_raise_that_leaves_the_floor_below_proves_nothing`, `an_unreachable_relay_forgets_the_gate_proof`, `captured_levels_cut_batches_and_the_ungated_prefix_acks`, `a_relay_without_the_capability_gate_never_receives_a_gated_batch`, `the_gate_proof_is_per_connection_so_a_respawn_proves_it_again`, `a_blocked_raise_backs_off_until_the_relay_or_the_roster_changes`, `the_backoff_runs_from_when_the_refusal_arrived`, `a_pull_showing_the_floor_raised_ends_the_backoff`, `a_persisted_floor_never_authorizes_a_gated_push`, `restored_outbox_keeps_entry_levels_and_stays_held`, `restored_relay_below_the_old_floor_refuses_again`, `sync.rs` `account_switch_recaptures_gated_rows_at_their_level_and_starts_the_floor_from_nothing` |
 | I30 | A `CreateSyncTable` migration is recorded once it applies, or after a failure once its table and each of its indexes are present (on a CRR DB the table a CRR with current triggers); a run cut short reruns, one that isn't recorded is reported in lane status until that same check passes, the drain heal converts a table a run created but didn't convert, and converting never leaves `foreign_keys` changed (§4.3) | `db_service` tests `create_sync_table_*` (incl. `…refuses_an_index_name_another_table_has`), `a_failed_create_sync_table_*`, `every_create_sync_table_migration_is_crr_compatible`; `schema::ensure_crr_*`, `ensure_sync_tables_crr_*`; `sync.rs` `drain_heal_*`, `drain_connection_prep_converts_unconverted_sync_tables`; `SyncTab.test.tsx` ("a synced table whose setup didn't finish…"). Run in CI by "Rust sync feature (macos-latest)" |
-| I31 | A write that reported success while sync was being turned on is in the library afterwards, whether the cutover finished or rolled back; one that arrives during the swap waits and is never refused; a row left behind in the old file, an edit included, rolls the cutover back (§6.1) | `sync.rs` unit tests `a_row_added_while_the_cutover_copies_is_kept`, `an_edit_made_while_the_cutover_copies_is_kept`, `every_kind_of_write_made_while_the_cutover_copies_is_kept`, `a_swap_that_can_neither_finish_nor_go_back_is_recovered_at_the_next_launch`, `the_swap_waits_for_another_program_to_let_go`, `a_restore_that_fails_at_launch_is_tried_again_at_the_next`, `a_backup_that_cannot_be_moved_aside_is_never_replaced`, `a_second_cutover_waits_for_the_first_and_finds_it_done`, `an_edit_undone_while_the_cutover_copies_is_kept`, `writes_made_during_the_swap_wait_and_land_in_the_new_library`, `writes_made_during_a_swap_that_fails_land_in_the_original_library`, `the_cutover_rolls_back_when_the_old_file_changed_after_the_catch_up` |
+| I31 | A write that reported success while sync was being turned on is in the library afterwards, whether the cutover finished or rolled back; one that arrives during the swap waits and is never refused; a row left behind in the old file, an edit included, rolls the cutover back (§6.1) | `sync.rs` unit tests `a_row_added_while_the_cutover_copies_is_kept`, `an_edit_made_while_the_cutover_copies_is_kept`, `every_kind_of_write_made_while_the_cutover_copies_is_kept`, `a_swap_that_can_neither_finish_nor_go_back_is_recovered_at_the_next_launch`, `the_swap_waits_for_another_program_to_let_go`, `a_backup_that_cannot_be_moved_aside_is_never_replaced`, `a_second_cutover_waits_for_the_first_and_finds_it_done`, `an_edit_undone_while_the_cutover_copies_is_kept`, `writes_made_during_the_swap_wait_and_land_in_the_new_library`, `writes_made_during_a_swap_that_fails_land_in_the_original_library`, `the_cutover_rolls_back_when_the_old_file_changed_after_the_catch_up`; `yapstack-sync-client` unit test `a_restore_that_fails_at_launch_is_tried_again_at_the_next` |
 | I32 | A relay restored from a backup loses no change that a syncing device still has, and no device skips a change stored at a reused number (§6.4.1) | `relay_restore::*`, `audio_queue::uploads_are_checked_again_after_a_relay_restore` |
-| I34 | Signing out or turning sync off wins over an enable that is still running: no lane starts and the old session isn't written again (§6.1) | `sync.rs` `stopping_sync_*`, `turning_sync_on_again_ends_the_old_drain_first` |
+| I34 | Signing out or turning sync off wins over an enable that is still running: no lane starts and the old session isn't written again (§6.1) | `yapstack-sync-client` unit tests `stopping_sync_*`, `turning_sync_on_again_ends_the_old_drain_first` |
 | I35 | Only an active device declines, and only a waiting one; decline against approve has one winner and the row agrees with the roster; a declined device loses its sign-ins, is told why, and can ask again or recover, and a late decline doesn't touch the new request; `declined_at` never outlives `revoked` (§5.4) | `decline_flow.rs`, `rls_nonowner_flow::declining_a_device_works_and_isolates_under_app_role` |
 
 ---
