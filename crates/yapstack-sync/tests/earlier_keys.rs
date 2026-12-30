@@ -389,13 +389,26 @@ async fn a_change_that_cant_be_merged_holds_up_no_other_and_is_reported_until_it
         }
         assert_eq!(crypto_quarantine_pending(db.conn()).unwrap(), 2);
     }
-    // By hand it is the same.
-    assert!(retry_crypto_quarantine(db.conn(), &followed).is_err());
-    assert_eq!(crypto_quarantine_pending(db.conn()).unwrap(), 2);
 
     db.conn().execute_batch("DROP TRIGGER refuse;").unwrap();
     assert_eq!(sync(&db, &followed, &relay).await.applied, 2);
     assert_eq!(crypto_quarantine_pending(db.conn()).unwrap(), 0);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_retry_by_hand_tries_the_others_too_and_then_reports_the_failure() {
+    let relay = MockRelay::new();
+    let db = library();
+    for name in ["refused", "after"] {
+        sent(&relay, CURRENT, name).await;
+    }
+    sync(&db, &only(FIRST), &relay).await;
+    let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON kv WHEN NEW.id='refused' \
+                  BEGIN SELECT RAISE(ABORT,'not taken'); END;";
+    db.conn().execute_batch(refuse).unwrap();
+    assert!(retry_crypto_quarantine(db.conn(), &only(CURRENT)).is_err());
+    assert!(has(&db, "after") && !has(&db, "refused"));
+    assert_eq!(crypto_quarantine_pending(db.conn()).unwrap(), 1);
 }
 
 /// While one change can't be merged, a cycle tries that one and not the others.
