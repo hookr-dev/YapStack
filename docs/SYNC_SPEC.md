@@ -761,7 +761,8 @@ deleted. An entry over the limit left by an older build is taken out of the outb
 row held the same way. `(client_id, client_seq)` is the idempotency key; the relay returns dense
 commit-ordered `changeset_seq`s and rejects a reused `client_seq` with **different**
 content (counter regression after a restore) with 409, on which the client reseeds its
-counter from the relay's per-client tail. An acked entry is deleted in the transaction that notes its
+counter from the relay's per-client tail. After a key change, entries still under an earlier key
+are sealed again first (CRYPTO_SPEC §16.9). An acked entry is deleted in the transaction that notes its
 place on the relay (`_yapstack_unreturned_acks`), and entries that earlier versions kept are
 deleted a few at a time. Nothing needs one after its ack: relay recovery (§6.4.1), a reseed and a
 new relay all read the rows from the library and send them under new `client_seq`s, and the
@@ -825,7 +826,8 @@ itself (`relay_history.rs`); the relay takes no part.
 - **Recovery.** Binary-search the checkpoints for the newest one the relay still has (else the
   start), move the cursor there and pull. Rows that arrive are merged as usual and their hashes
   noted. At the tip, every row changed here since that checkpoint that did not arrive, **from any
-  author**, is staged for push; so are rows waiting for an app update. Progress is on disk, so a
+  author**, is staged for push; so are rows waiting for an app update. Both are read about 16 MiB at a
+  time. Progress is on disk, so a
   cut-short recovery continues. Nothing that the relay still has is sent again, except by two
   devices that recover at the same moment.
 - **Staged entries that are dropped unsent.** A reseed (§6.3) drops the unsent entries and reads

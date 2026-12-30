@@ -200,21 +200,6 @@ pub fn read_local_changes_since(
     )
 }
 
-/// Read every author's changes newer than `since_db_version`, except local writes above
-/// `captured_through`, which the outbox hasn't captured yet.
-pub(crate) fn read_settled_changes_since(
-    conn: &Connection,
-    since_db_version: i64,
-    captured_through: i64,
-) -> Result<Vec<ChangeRow>, SyncError> {
-    Ok(read_changes(
-        conn,
-        "db_version > ?1 AND (site_id <> crsql_site_id() OR db_version <= ?2)",
-        [since_db_version, captured_through],
-    )?
-    .rows)
-}
-
 /// This device's changes to one row.
 pub(crate) fn read_own_row(
     conn: &Connection,
@@ -276,11 +261,34 @@ struct Range {
 /// its own: a change made in between has a higher version, so the last piece returns it.
 pub(crate) struct LocalChanges {
     left: VecDeque<Range>,
+    which: Which,
+}
+
+#[derive(Clone, Copy)]
+enum Which {
+    /// This device's.
+    Own,
+    /// Everyone's, this device's only through that `db_version`.
+    Settled(i64),
 }
 
 impl LocalChanges {
     /// Start after every change at or below `db_version`.
     pub(crate) fn after(conn: &Connection, db_version: i64) -> Result<Self, SyncError> {
+        Self::start(conn, db_version, Which::Own)
+    }
+
+    /// Read every device's changes after `db_version`, this device's only through
+    /// `captured_through`.
+    pub(crate) fn settled(
+        conn: &Connection,
+        db_version: i64,
+        captured_through: i64,
+    ) -> Result<Self, SyncError> {
+        Self::start(conn, db_version, Which::Settled(captured_through))
+    }
+
+    fn start(conn: &Connection, db_version: i64, which: Which) -> Result<Self, SyncError> {
         let clocks: Vec<String> = crate::schema::crr_tables(conn)?
             .iter()
             .map(|t| format!("SELECT db_version, seq FROM \"{t}__crsql_clock\""))
@@ -329,7 +337,7 @@ impl LocalChanges {
             after: (at, -1),
             through: (i64::MAX, i64::MAX),
         });
-        Ok(Self { left })
+        Ok(Self { left, which })
     }
 
     pub(crate) fn finished(&self) -> bool {
@@ -342,15 +350,19 @@ impl LocalChanges {
         conn: &Connection,
         max_bytes: usize,
     ) -> Result<Vec<ChangeRow>, SyncError> {
+        let (whose, own_through) = match self.which {
+            Which::Own => ("site_id = crsql_site_id() AND db_version <= ?5", i64::MAX),
+            Which::Settled(v) => ("(site_id <> crsql_site_id() OR db_version <= ?5)", v),
+        };
         let mut stmt = conn.prepare(&format!(
-            "SELECT {CHANGE_COLUMNS} WHERE site_id = crsql_site_id() \
+            "SELECT {CHANGE_COLUMNS} WHERE {whose} \
              AND db_version > ?1 AND db_version <= ?2 AND seq > ?3 AND seq <= ?4 \
              ORDER BY db_version, seq"
         ))?;
         let mut rows: Vec<ChangeRow> = Vec::new();
         let mut bytes = 0;
         while let Some(Range { after, through }) = self.left.pop_front() {
-            let mut found = stmt.query([after.0, through.0, after.1, through.1])?;
+            let mut found = stmt.query([after.0, through.0, after.1, through.1, own_through])?;
             while let Some(r) = found.next()? {
                 let row = change_row(r)?;
                 let last = rows.last().map(|r| (r.db_version, r.seq));

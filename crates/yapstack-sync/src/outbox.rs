@@ -1332,6 +1332,8 @@ async fn push_direction<T: SyncTransport + ?Sized>(
     if !state::seq_reconciled(conn)? {
         reconcile_seq_counter(conn, client_id, transport).await?;
     }
+    ensure_outbox_table(conn)?;
+    crate::reseal::reseal_unsent(conn, cipher, client_id)?;
     enqueue_local(conn, cipher, client_id, schema_version, engine_version)?;
     push_outbox_reporting(
         conn,
@@ -1519,16 +1521,42 @@ fn resend_missing(
     engine_version: i32,
 ) -> Result<(), SyncError> {
     ensure_outbox_table(conn)?;
-    let rows = {
-        let rows = relay_history::rows_to_resend(conn)?;
-        let _turn = WriteTurnstile::process().acquire();
-        held::hold_back(conn, rows)?
-    };
+    let mut missing = relay_history::MissingRows::new(conn)?;
+    let (mut total, mut first) = (0, true);
+    while let Some(rows) = missing.next(conn, CAPTURE_READ_BYTES)? {
+        if std::mem::take(&mut first) && !missing.finished() {
+            held::hold_ahead(conn, WriteTurnstile::process())?;
+        }
+        let rows = {
+            let _turn = WriteTurnstile::process().acquire();
+            held::hold_back(conn, rows)?
+        };
+        total += rows.len();
+        stage_missing(
+            conn,
+            cipher,
+            client_id,
+            schema_version,
+            engine_version,
+            rows,
+        )?;
+    }
     tracing::info!(
         target: "yapstack::sync",
-        rows = rows.len(),
+        rows = total,
         "relay recovery: sending back the changes the relay was missing"
     );
+    relay_history::finish_recovery(conn)
+}
+
+fn stage_missing(
+    conn: &Connection,
+    cipher: &ChangesetCipher,
+    client_id: uuid::Uuid,
+    schema_version: i32,
+    engine_version: i32,
+    rows: Vec<ChangeRow>,
+) -> Result<(), SyncError> {
     for chunk in plan_capture_chunks(rows) {
         let _turn = WriteTurnstile::process().acquire();
         let tx =
@@ -1544,7 +1572,7 @@ fn resend_missing(
         relay_history::note_resent(&tx, seq)?;
         tx.commit()?;
     }
-    relay_history::finish_recovery(conn)
+    Ok(())
 }
 
 /// Base64-decode, decrypt, and decode one pulled changeset. On failure returns a SHORT,
