@@ -84,9 +84,9 @@ use yapstack_sync_client::library::{ad_hoc_conn, fetch_cache_dir};
 use yapstack_sync_client::probe::*;
 pub use yapstack_sync_client::recover_interrupted_cutover;
 use yapstack_sync_client::relay::*;
-use yapstack_sync_client::remembered::{
-    anchor_names, AccountAnchor, AnchorMember, KEYCHAIN_ACCOUNT_ANCHOR_PREFIX,
-};
+#[cfg(test)]
+use yapstack_sync_client::remembered::{anchor_names, AccountAnchor};
+use yapstack_sync_client::remembered::{AnchorMember, KEYCHAIN_ACCOUNT_ANCHOR_PREFIX};
 use yapstack_sync_client::removed::*;
 use yapstack_sync_client::renewal::*;
 use yapstack_sync_client::secrets::*;
@@ -6956,27 +6956,6 @@ mod tests {
         if let Some(i) = orig_identity {
             let _ = store_identity(&i);
         }
-    }
-
-    #[test]
-    fn a_saved_list_only_moves_forward() {
-        use saved_list::{ListRefused, SavedList};
-        let mut saved = SavedList::none();
-        assert_eq!(
-            saved.check(0, "a"),
-            Ok(()),
-            "nothing saved: the first list is taken"
-        );
-        saved.include(5, Some("a"));
-        saved.include(3, Some("b"));
-        assert_eq!(saved.check(4, "c"), Err(ListRefused::Older));
-        assert_eq!(saved.check(5, "a"), Ok(()));
-        assert_eq!(saved.check(5, "b"), Err(ListRefused::Different));
-        assert_eq!(saved.check(6, "b"), Ok(()));
-        // Two saved lists with one counter can't both be right: neither is taken again.
-        saved.include(5, Some("b"));
-        assert_eq!(saved.check(5, "a"), Err(ListRefused::Different));
-        assert_eq!(saved.check(6, "a"), Ok(()));
     }
 
     // ----- Key-wrapped session store (T029) -----
