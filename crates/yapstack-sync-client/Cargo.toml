@@ -21,6 +21,8 @@ yapstack-sync = { path = "../yapstack-sync" }
 base64 = { workspace = true }
 chrono = { workspace = true }
 data-encoding = "2"
+# Reads anchors that earlier versions saved under the Unicode form of a host.
+idna = "1"
 rand = { workspace = true }
 # The version the desktop and yapstack-sync use, so that a connection is one type.
 rusqlite = { version = "0.32", features = ["bundled"] }

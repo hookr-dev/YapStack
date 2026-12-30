@@ -21,6 +21,8 @@ use yapstack_common::auth::{
     PasswordCheckRequest, PasswordCheckResponse, RecoveryCodeInfo, ReplaceRecoveryCodeRequest,
 };
 use yapstack_crypto::recovery::ReplaceClaim;
+use yapstack_sync_client::recovery_record::{CodeId, Known, Record};
+pub use yapstack_sync_client::recovery_record::{LastRecoveryCode, RecoveryCodeNotice};
 use zeroize::Zeroizing;
 
 const SEND_TRIES: usize = 3;
@@ -90,36 +92,6 @@ pub struct RecoveryCodeStatusDto {
     pub notice: Option<RecoveryCodeNotice>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub enum LastRecoveryCode {
-    /// It was never sent to the relay, so it isn't active.
-    NeverSent,
-    /// It, or one shown here before it, was sent, and no answer settled it. Keep them and the one
-    /// before them. While `waiting`, trying again settles it. Otherwise making another code does.
-    Unconfirmed,
-}
-
-/// Something to tell the person until they dismiss it with `sync_dismiss_recovery_code_notice`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, specta::Type)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum RecoveryCodeNotice {
-    /// Another device replaced the code. `device` is `None` when it isn't on the list any more.
-    ChangedElsewhere {
-        device: Option<String>,
-        version: u32,
-    },
-    /// The relay has an earlier code again, for example after it was restored from a backup.
-    WentBack { version: u32 },
-    /// The last code shown here is the active one, though its confirmation never arrived.
-    LastCodeActive { version: u32 },
-    /// The last code shown here is not active. One shown here before it is: it was sent, and its
-    /// confirmation never arrived. Codes from before that one no longer work.
-    EarlierCodeActive { version: u32 },
-    /// The last code shown here is not active, and won't be.
-    LastCodeNotActive { version: u32 },
-}
-
 /// A new code, not active yet. Has no `Debug`: it is the code.
 #[derive(Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -153,165 +125,26 @@ pub enum RecoveryCodeOutcome {
     Unknown { why: RecoveryCodeStop },
 }
 
-// ----- What is remembered -----
-
-const RECORD_PREFIX: &str = "recovery-code-v1:";
-
-/// Names one recovery code without saying anything about it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct CodeId {
-    version: u64,
-    wrap_hash: String,
-}
-
-impl CodeId {
-    fn of(info: &RecoveryCodeInfo) -> Self {
-        Self {
-            version: info.version,
-            wrap_hash: info.wrap_hash.clone(),
-        }
-    }
-}
-
-/// The code that counts, as far as the person knows.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-enum Known {
-    /// The one from sign-up.
-    #[default]
-    First,
-    /// Whichever counts when this device, new to the account, first asks.
-    Joined,
-    Code(CodeId),
-}
-
-/// What this device remembers about the account's recovery codes. Never a code.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct Record {
-    known: Known,
-    /// The last code shown here, until the person knows what became of it.
-    shown: Option<CodeId>,
-    /// Codes that may be active. Written before the request goes out, so nothing that happens
-    /// later can lose one.
-    sent: Vec<CodeId>,
-    /// What the relay had when it was last asked for a notice.
-    told: Option<CodeId>,
-}
-
-impl Record {
-    /// Whether a code that was sent may still become active: always without an answer from the
-    /// relay (`now`), and otherwise while its version isn't taken.
-    fn unsettled(&self, now: Option<&CodeId>) -> bool {
-        self.sent
-            .iter()
-            .any(|c| now.is_none_or(|now| c.version > now.version))
-    }
-
-    fn never_sent(&self) -> bool {
-        self.shown.as_ref().is_some_and(|c| !self.sent.contains(c))
-    }
-
-    fn last_code(&self, now: Option<&CodeId>) -> Option<LastRecoveryCode> {
-        if self.unsettled(now) {
-            Some(LastRecoveryCode::Unconfirmed)
-        } else {
-            self.never_sent().then_some(LastRecoveryCode::NeverSent)
-        }
-    }
-
-    fn notice(&self, now: &CodeId, waiting: bool) -> Option<RecoveryCodeNotice> {
-        let version = u32::try_from(now.version).unwrap_or(u32::MAX);
-        if self.sent.contains(now) {
-            return if self.shown.as_ref() == Some(now) {
-                Some(RecoveryCodeNotice::LastCodeActive { version })
-            } else if self.unsettled(Some(now)) {
-                None
-            } else {
-                Some(RecoveryCodeNotice::EarlierCodeActive { version })
-            };
-        }
-        let changed = RecoveryCodeNotice::ChangedElsewhere {
-            device: None,
-            version,
-        };
-        match &self.known {
-            Known::Code(known) if now.version < known.version => {
-                Some(RecoveryCodeNotice::WentBack { version })
-            }
-            Known::Code(known) if now != known => Some(changed),
-            Known::First if now.version > 0 => Some(changed),
-            _ if self.shown.is_some() && !waiting && !self.unsettled(Some(now)) => {
-                Some(RecoveryCodeNotice::LastCodeNotActive { version })
-            }
-            _ => None,
-        }
-    }
-
-    fn joined(&mut self, now: &CodeId) {
-        if self.known == Known::Joined {
-            self.known = Known::Code(now.clone());
-        }
-    }
-
-    /// The person knows that `now` counts. What that settles is done with.
-    fn learned(&mut self, now: CodeId) {
-        self.sent.retain(|c| c.version > now.version);
-        self.known = Known::Code(now);
-        self.told = None;
-    }
-
-    /// The last code shown is dropped, so the one `before` it is the last one again, unless the
-    /// person learned meanwhile what became of it.
-    fn put_back(&mut self, before: Option<&CodeId>) {
-        let known = match &self.known {
-            Known::Code(known) => known.version,
-            Known::First | Known::Joined => 0,
-        };
-        self.shown = before
-            .filter(|c| self.sent.contains(c) || c.version > known)
-            .cloned();
-    }
-}
-
-fn entry(s: &Session) -> String {
-    account_entry(RECORD_PREFIX, &s.server_url, &s.email)
-}
+// ----- What is remembered: the shared functions on this app's store -----
 
 fn record(s: &Session) -> Result<Record, String> {
-    store_get(&entry(s))?.map_or(Ok(Record::default()), |json| {
-        serde_json::from_str(&json).map_err(|e| e.to_string())
-    })
+    recovery_record::record(&DesktopStore, s)
 }
 
 fn change<T>(s: &Session, f: impl FnOnce(&mut Record) -> T) -> Result<T, String> {
-    static CHANGE: Mutex<()> = Mutex::new(());
-    let _one = CHANGE.lock().unwrap_or_else(|e| e.into_inner());
-    let before = record(s)?;
-    let mut after = before.clone();
-    let out = f(&mut after);
-    if after != before {
-        let json = serde_json::to_string(&after).map_err(|e| e.to_string())?;
-        store_set(&entry(s), &json)?;
-    }
-    Ok(out)
+    recovery_record::change(&DesktopStore, s, f)
 }
 
-/// [`change`] once the outcome is known. A record that stays behind claims less, not more.
 fn settle(s: &Session, f: impl FnOnce(&mut Record)) {
-    if let Err(e) = change(s, f) {
-        tracing::warn!("recovery code: couldn't update the record: {e}");
-    }
+    recovery_record::settle(&DesktopStore, s, f)
 }
 
-/// This device is new to the account: whatever code counts now is not news to it, and what is
-/// stored for this address and email belongs to another account. The code is asked for later,
-/// because a device that waits for approval can't ask yet.
 pub(super) fn note_joined(s: &Session) {
-    settle(s, |r| {
-        *r = Record {
-            known: Known::Joined,
-            ..Record::default()
-        }
-    });
+    recovery_record::note_joined(&DesktopStore, s)
+}
+
+pub(super) fn forget_recovery_code_notices(server_url: &str, email: &str) -> Result<(), String> {
+    recovery_record::forget_recovery_code_notices(&DesktopStore, server_url, email)
 }
 
 #[cfg(test)]
@@ -327,15 +160,6 @@ pub(super) async fn remember_after_joining(s: &Session) {
     if let Ok(info) = info(s).await {
         settle(s, |r| r.joined(&CodeId::of(&info)));
     }
-}
-
-/// Part of forgetting an account on this device.
-pub(super) fn forget_recovery_code_notices(server_url: &str, email: &str) -> Result<(), String> {
-    let name = account_entry(RECORD_PREFIX, server_url, email);
-    if store_get(&name)?.is_none() {
-        return Ok(());
-    }
-    store_delete(&name, DELETE_REASON_OVERWRITE)
 }
 
 /// A code that was shown: the request that makes it the account's. The code itself is not kept.
