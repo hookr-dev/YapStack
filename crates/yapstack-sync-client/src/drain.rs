@@ -30,6 +30,23 @@ use crate::version::*;
 use crate::wake::*;
 
 /// What the sync loop needs from the app.
+///
+/// A phone runs this loop too, and there an app is suspended, locked and restarted far more
+/// often. What an app has to keep to:
+/// - **One process renews the sign-in.** The lock around a renewal and the saved sign-in in memory
+///   are one per process. A second process, such as a keyboard, could send the same refresh token
+///   again and end the sign-in.
+/// - **A locked store is not a sign-out.** While the system's secret store can't be read, the
+///   [`SessionStore`] returns an `Err`, never `Ok(None)`.
+/// - **Before the first cycle nothing is known.** The published status starts as healthy with
+///   nothing pending. "Up to date" is only true once `DrainProgress::last_success` is set.
+/// - **Say "catching up" after being suspended.** The loop notices a sleep only by an idle wait
+///   that took too long. Suspended in the middle of a cycle, it doesn't
+///   ([`DRAIN_IDLE_SINCE_MS`] is 0 then), so the app has to.
+/// - **Ask for the device list when the app opens.** A removal isn't saved while the sign-in still
+///   works, and the wait of `removed_recheck` counts only the time the device is awake.
+/// - **Stop the loop while the app is in the background and not syncing** ([`stop_sync`]). Its
+///   thread for local writes wakes up every second, which costs battery.
 pub struct DrainHost<S: 'static, F: 'static, R, W> {
     pub renewal: &'static RenewalHost<S, F>,
     /// The app's version, which the relay's minimum is compared with.
@@ -46,8 +63,8 @@ pub struct DrainHost<S: 'static, F: 'static, R, W> {
 
 // ----- Dedicated single-thread drain runtime (deliverable A) -----
 
-/// Handle to the running drain thread. Dropping/`stop`-ing sets the shutdown
-/// flag; the thread exits at the next cycle boundary.
+/// Handle to the running drain thread. [`Self::stop`] sets the shutdown flag, the thread exits at
+/// the next cycle boundary, and `stop` waits for that. Dropping the handle stops nothing.
 pub struct DrainHandle {
     shutdown: Arc<AtomicBool>,
     join: Option<std::thread::JoinHandle<()>>,
@@ -102,8 +119,8 @@ pub struct SyncRuntime {
     pub stops: u64,
 }
 
-/// Managed Tauri state. Whoever starts or stops sync holds the lock until the session says the
-/// same, so the two can't cross.
+/// Shared by everything in the app that starts or stops sync. Whoever does so holds the lock until
+/// the session says the same, so the two can't cross.
 pub type SyncRuntimeState = Arc<Mutex<SyncRuntime>>;
 
 /// Stop every lane, then record it (`record` writes the session) before anything can start
@@ -341,8 +358,8 @@ fn spawn_sse_subscriber(
     Ok((shutdown, join))
 }
 
-/// Payload for [`SYNC_APPLIED_EVENT`]. Counts only — no row content, table names are the
-/// coarse hint the frontend already refreshes wholesale (no fine-grained invalidation v1).
+/// What the app is told when changes from other devices came in, so that it refreshes what it
+/// shows. Counts only: no row content, and not which tables.
 #[derive(Clone, Serialize, PartialEq, Eq, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncAppliedEvent {
@@ -354,9 +371,9 @@ pub struct SyncAppliedEvent {
     pub replayed: usize,
 }
 
-/// The [`SYNC_APPLIED_EVENT`] payload for a drain cycle, or `None` when nothing peer-visible
+/// The [`SyncAppliedEvent`] for a drain cycle, or `None` when nothing peer-visible
 /// was merged. Extracted from the drain loop so the "emit iff `applied > 0`" decision is
-/// unit-testable without a running Tauri app (item 2). A purely quarantine/replay cycle
+/// unit-testable without a running app (item 2). A purely quarantine/replay cycle
 /// changes no currently-visible rows, so it does NOT trigger a refresh.
 pub fn applied_event_for(report: &outbox::DrainReport) -> Option<SyncAppliedEvent> {
     (report.applied > 0).then_some(SyncAppliedEvent {
@@ -366,7 +383,7 @@ pub fn applied_event_for(report: &outbox::DrainReport) -> Option<SyncAppliedEven
     })
 }
 
-/// Minimum wall-clock gap between MID-CYCLE [`SYNC_APPLIED_EVENT`] emissions.
+/// Minimum wall-clock gap between MID-CYCLE [`SyncAppliedEvent`]s.
 const APPLIED_PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Mid-cycle progress reporter for `drain_once_with_progress`. A catch-up merges the WHOLE
@@ -444,8 +461,8 @@ pub fn cycle_progress<'a>(
 /// that applied or replayed changes we run `cascade_gc` + `enforce_uniqueness`
 /// (the drain itself only replays quarantine; the merge-time invariants are the
 /// desktop's responsibility per the T010 handoff).
-// The drain is parameterised by the full session tuple plus the AppHandle it emits
-// `sync://applied` on; grouping these into a struct would not aid clarity here.
+// The drain is parameterised by the full session tuple plus what it needs from the app; grouping
+// these into a struct would not aid clarity here.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_drain(
     app: DrainHost<

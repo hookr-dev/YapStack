@@ -239,8 +239,8 @@ impl CapabilityResets {
         self.raise_backoff.store(true, Ordering::Release);
     }
 
-    #[cfg(test)]
-    pub(crate) fn pending(&self) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn pending(&self) -> bool {
         self.raise_backoff.load(Ordering::Acquire)
     }
 

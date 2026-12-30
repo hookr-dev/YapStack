@@ -10,7 +10,7 @@ use std::{sync::OnceLock, time::Instant};
 
 use base64::Engine as _;
 use uuid::Uuid;
-use yapstack_common::auth::{DevicesResponse, TokenResponse};
+use yapstack_common::auth::{ChangePasswordRequest, DevicesResponse, TokenResponse};
 
 use crate::cache::{load_session, update_session, STORAGE_UNREADABLE};
 use crate::relay::*;
@@ -261,6 +261,82 @@ pub fn keeps_sync_on(
 /// The relay won't renew the sign-in. The status shows it as the `auth_expired` phase.
 pub const SIGN_IN_EXPIRED: &str = "Your sign-in expired. Sign in again.";
 
+/// Renews the sign-in `began` belongs to. If the person signed out or in elsewhere meanwhile, that
+/// sign-in has ended here.
+async fn renew_same(
+    app: &RenewalHost<impl SessionStore, impl Fn(&Session, &str)>,
+    began: &Session,
+) -> Result<(String, Lifetime), RefreshFailure> {
+    let _one_at_a_time = RENEWING.lock().await;
+    let renewed = renew(app).await;
+    let same = |s: Session| same_account(&s, began) && s.server_url == began.server_url;
+    if !load_session(&app.store)
+        .map_err(RefreshFailure::Transient)?
+        .is_some_and(same)
+    {
+        return Err(RefreshFailure::Rejected("signed out meanwhile".to_string()));
+    }
+    renewed
+}
+
+/// `PUT /auth/password`, in at most three requests.
+///
+/// Without a reply the same change is sent once more. If the relay had stored the first, the old
+/// password no longer counts and the second is refused like a wrong one. So after a refusal the
+/// change is sent with the new password as the current one: accepted, it already counted.
+/// All of them carry the same new password and wrapped key, so it doesn't matter which one the
+/// relay stores, or when.
+///
+/// A 401 can also be about the sign-in, which may run out or end while this waits for replies. So
+/// it is renewed first, and again if the access token ran out. `NotAuthorized` is only said if
+/// each refused token was in date and the sign-in can still be renewed afterwards. A renewal that
+/// fails is the error.
+pub async fn change_password_renewing(
+    app: &RenewalHost<impl SessionStore, impl Fn(&Session, &str)>,
+    session: &Session,
+    change: &ChangePasswordRequest,
+) -> Result<PasswordChange, RefreshFailure> {
+    let (mut bearer, mut lifetime) = renew_same(app, session).await?;
+    let mut said = put_password(session, &bearer, change, app.timeout).await;
+    let unclear = match &said {
+        PasswordChange::NoReply => true,
+        // Any 5xx may come from a proxy in front of the relay, which got no reply itself.
+        PasswordChange::Refused(status, _) => status.is_server_error(),
+        PasswordChange::NotAuthorized => lifetime.ran_out(),
+        PasswordChange::Done => false,
+    };
+    if unclear {
+        if lifetime.ran_out() {
+            (bearer, lifetime) = renew_same(app, session).await?;
+        }
+        said = put_password(session, &bearer, change, app.timeout).await;
+    }
+    if !matches!(said, PasswordChange::NotAuthorized) {
+        return Ok(said);
+    }
+    let mut in_date = !lifetime.ran_out();
+    if !in_date {
+        (bearer, lifetime) = renew_same(app, session).await?;
+    }
+    let again = ChangePasswordRequest {
+        current_auth_key: Some(change.auth_key.clone()),
+        ..change.clone()
+    };
+    let said = put_password(session, &bearer, &again, app.timeout).await;
+    match said {
+        PasswordChange::Done => tracing::info!("sync: the new password already counted"),
+        PasswordChange::NotAuthorized => {
+            in_date &= !lifetime.ran_out();
+            renew_same(app, session).await?;
+            if !in_date {
+                return Ok(PasswordChange::NoReply);
+            }
+        }
+        _ => {}
+    }
+    Ok(said)
+}
+
 /// [`http_get_devices`], renewing the sign-in if it expired. That happens every 15 minutes, so
 /// only a refused renewal, or a refusal after it, is worth showing.
 pub async fn devices_renewing(
@@ -484,6 +560,19 @@ mod tests {
             assert_eq!(refresh_access_token(app).await.unwrap(), "new");
             assert_eq!(saved(app), ("new".into(), Some("r2".into())));
             assert_eq!(*sent.lock().unwrap(), ["r1", "r1"]);
+        });
+    }
+
+    #[test]
+    fn a_device_entry_that_cannot_be_read_does_not_stop_a_renewal() {
+        let _turn = empty_cache();
+        let (app, sent) = signed_in(|_, _| tokens("new", "r2"));
+        let session = app.store.load_session_from_store().unwrap().unwrap();
+        app.store.secrets_fail.store(true, Ordering::Relaxed);
+        run(async {
+            assert!(devices_renewing(app, &session).await.is_ok());
+            assert!(devices_renewing(app, &session).await.is_ok());
+            assert_eq!(*sent.lock().unwrap(), ["r1"], "renewed once");
         });
     }
 

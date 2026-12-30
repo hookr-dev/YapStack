@@ -783,8 +783,9 @@ async syncRecover(serverUrl: string, email: string, recoveryCode: string) : Prom
  * every known device's C3 salt baseline stays valid), re-wraps the vault key under the
  * new master key, and uploads the new second-hash input + wrap. `current_password` is
  * required for re-authentication except within 15 minutes of a recovery-code sign-in
- * (the forgotten-password case). Nothing changes locally: the salt, vault key and
- * tokens are all unchanged. NEVER sends the password / master_key / vault_key.
+ * (the forgotten-password case). Nothing changes locally except a renewed sign-in: the
+ * salt and vault key stay. A lost reply or an ended sign-in is sorted out
+ * by `change_password_renewing`. NEVER sends the password / master_key / vault_key.
  */
 async syncChangePassword(currentPassword: string | null, newPassword: string) : Promise<Result<null, string>> {
     try {

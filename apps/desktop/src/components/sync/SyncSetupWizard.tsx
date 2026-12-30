@@ -686,9 +686,26 @@ function AccountStep({
       }
     });
   const newPwValid = newPw.length >= 8 && newPw === newPw2;
+  const closed = useRef(false);
+  useEffect(() => {
+    closed.current = false;
+    return () => {
+      closed.current = true;
+    };
+  }, []);
   const setNewPassword = () =>
     run("Couldn't change your password", async () => {
-      await syncCommands.changePassword(null, newPw);
+      try {
+        await syncCommands.changePassword(null, newPw);
+      } catch (e) {
+        // With setup closed, only a message can say that the old password still counts.
+        if (closed.current) {
+          toast.error("Couldn't change your password", {
+            description: describeSyncError(errorText(e)).reason,
+          });
+        }
+        throw e;
+      }
       toast.success("Password changed.");
       if (recoveredStatus) await onSignedIn(recoveredStatus);
     });
@@ -744,6 +761,7 @@ function AccountStep({
             </Label>
             <Input
               id="wizard-set-password"
+              readOnly={busy}
               autoFocus
               type="password"
               autoComplete="new-password"
@@ -758,11 +776,12 @@ function AccountStep({
             </Label>
             <Input
               id="wizard-set-password-2"
+              readOnly={busy}
               type="password"
               autoComplete="new-password"
               value={newPw2}
               onChange={(e) => setNewPw2(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && newPwValid && setNewPassword()}
+              onKeyDown={(e) => e.key === "Enter" && newPwValid && !busy && setNewPassword()}
               className="h-9"
             />
             {newPw && newPw.length < 8 && (

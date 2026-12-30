@@ -62,15 +62,19 @@ pub enum RecoveryCodeStop {
 }
 
 impl RecoveryCodeStop {
-    fn failed(message: impl Into<String>) -> Self {
+    pub(super) fn failed(message: impl Into<String>) -> Self {
         Self::Failed {
             message: message.into(),
         }
     }
 
     /// The same request can work later with the code that was shown.
-    fn can_retry(&self) -> bool {
-        matches!(self, Self::Unreachable | Self::TooManyTries)
+    pub(super) fn can_retry(&self) -> bool {
+        match self {
+            Self::Unreachable | Self::TooManyTries => true,
+            Self::Failed { message } => message == cache::STORAGE_UNREADABLE,
+            _ => false,
+        }
     }
 }
 
@@ -334,9 +338,12 @@ fn current(began: &Session) -> Result<Session, RecoveryCodeStop> {
         .ok_or(RecoveryCodeStop::SignedOut)
 }
 
-async fn renew(s: &Session) -> Result<String, RecoveryCodeStop> {
+pub(super) async fn renew(s: &Session) -> Result<String, RecoveryCodeStop> {
     refresh_access_token().await.map_err(|e| match e {
         RefreshFailure::Rejected(_) => RecoveryCodeStop::SignedOut,
+        RefreshFailure::Transient(e) if e == cache::STORAGE_UNREADABLE => {
+            RecoveryCodeStop::failed(e)
+        }
         RefreshFailure::Network(_) | RefreshFailure::Transient(_) => RecoveryCodeStop::Unreachable,
     })?;
     Ok(current(s)?.bearer)

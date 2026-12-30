@@ -429,6 +429,13 @@ transparently (re-checking the salt), and retries a 401 once before reporting
   carry the verified membership forward, hard-fail on any pubkey substitution, sign
   `counter + 1` at the current epoch, `PUT /devices/roster` with `active_devices`;
   retry once on 409.
+- **No reply to an upload of the device list** (approving, removing, a recovery sign-in) doesn't
+  say whether the relay stored it. No answer within 30 seconds and any 5xx count as no reply,
+  because a proxy in front of the relay sends those too. The device reads the
+  list again. If it is the one it signed, with the same signature over the same bytes, the
+  upload worked. If it is still the list it built on, the same upload is sent once more; the
+  relay takes a counter only once. Otherwise another device changed the list, and the command
+  fails with the error of the upload.
 - The waiting device notices it is listed as approved (`isSelfApproved`) on its next poll
   and advances.
 
@@ -508,8 +515,15 @@ families**, and the calling device's other sign-ins, keeping only the one that m
 change — a device enrolled with the leaked password loses relay access, and every
 legitimate device shows "Sign in again" and re-authenticates with the new password (its
 vault key and local data are untouched). Nothing changes on the calling device. The
-client refreshes its token once on a 401 before attributing the failure to the
-credential, and maps 403 to "approve this device first". Offered in the wizard
+client renews its sign-in first, so a 401 is about the credential, and maps 403 to
+"approve this device first". Without a reply it sends the same change once more. After a
+401 it sends the change with the new password as the current one: accepted, the first had
+been stored and only its reply was lost. All of them carry the same `auth_key` and wrap, so
+what is stored fits together in any order, and there are at most three per attempt. An
+access token that ran out meanwhile is renewed, and "wrong password" is said only after the
+sign-in was renewed once more: one that ended says "Sign in again". The same entries can be
+sent again later. If a device signed in with the new password in between, that
+signs it out once more. Offered in the wizard
 immediately after a recovery sign-in ("Set a new password", skippable) and from the
 Account row ("Change password", asks for the current password).
 
