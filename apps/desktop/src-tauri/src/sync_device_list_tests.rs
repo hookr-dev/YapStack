@@ -31,6 +31,8 @@ struct Relay {
     tenant: Option<u128>,
     /// The vault key the account has, if not `KEY`.
     vault_key: Option<[u8; 32]>,
+    /// The answer to `GET /account/keys`. With one, a list under another key is refused.
+    keys: Option<serde_json::Value>,
     /// `GET /sync/info` lists `decline: 1`.
     declines: bool,
     /// Devices whose request was declined, by id. Listed as `revoked` with `declined: true`.
@@ -303,7 +305,7 @@ impl Relay {
             let (device_list, signature, _) = sign_roster_for_upload(roster, &vault_key).unwrap();
             serde_json::json!({
                 "device_list": device_list, "signature": signature,
-                "counter": roster.counter, "vault_key_epoch": 0,
+                "counter": roster.counter, "vault_key_epoch": roster.vault_key_epoch,
             })
         };
         let ok = |json| Some(("200 OK", json));
@@ -328,6 +330,12 @@ impl Relay {
         } else if request.starts_with("PUT /devices/roster") {
             let sent: serde_json::Value = serde_json::from_str(body).unwrap();
             let stored: SignedRoster = serde_json::from_value(sent["device_list"].clone()).unwrap();
+            if self.keys.is_some() && sent["signature"] != signed(&stored)["signature"] {
+                return Some((
+                    "409 Conflict",
+                    serde_json::json!({ "code": "key_epoch_stale" }),
+                ));
+            }
             self.uploaded.push(stored.counter);
             let accepted = ok(serde_json::json!({
                 "counter": stored.counter, "vault_key_epoch": 0,
@@ -408,6 +416,8 @@ impl Relay {
                 }))
                 .collect();
             ok(serde_json::json!({ "devices": devices }))
+        } else if request.starts_with("GET /account/keys") && self.keys.is_some() {
+            ok(self.keys.clone().unwrap())
         } else if request.starts_with("PUT /auth/password") {
             self.answer_change(bearer, serde_json::from_str(body).unwrap())
         } else if request.starts_with("GET /sync/info") {
@@ -597,7 +607,7 @@ fn another_command_saves(roster: SignedRoster) -> Option<Hook> {
             s.bearer = "renewed meanwhile".into();
         })
         .unwrap();
-        persist_account_anchor(&s).unwrap();
+        yapstack_sync_client::saved_list::store_anchor(&DesktopStore, &s, Some(&roster)).unwrap();
     }))
 }
 
@@ -1462,6 +1472,82 @@ async fn a_device_approved_again_is_asked_about_once() {
 // ----- The vault key the saved list was signed with (CRYPTO_SPEC §16.2) -----
 
 const OTHER_KEY: [u8; 32] = [8; 32];
+
+/// Another device changed the account's key while this one had the list open: before it is read,
+/// and between reading it and the upload.
+#[tokio::test]
+async fn approving_and_removing_go_on_under_the_accounts_new_key() {
+    use yapstack_crypto::rotation::{seal_envelope, Keyring, Recipient};
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let public = ed25519_dalek::SigningKey::from_bytes(&[1; 32]).verifying_key();
+    let with_own_key = |mut list: SignedRoster| {
+        list.devices[0].ed25519_pub = B64.encode(public.to_bytes());
+        list
+    };
+    let tenant = Uuid::from_u128(77);
+    let mut changed = with_own_key(list(6, &[1, 2]));
+    changed.vault_key_epoch = 1;
+    let (device_list, signature, _) = sign_roster_for_upload(&changed, &OTHER_KEY).unwrap();
+    let me = Recipient {
+        client_id: Uuid::from_u128(1).as_bytes(),
+        public_key: &public.to_bytes(),
+    };
+    let envelope = seal_envelope(tenant.as_bytes(), 0, &KEY, &OTHER_KEY, &me).unwrap();
+    let mut earlier = Keyring::new();
+    earlier.add(0, &KEY);
+    let earlier = earlier.seal(&OTHER_KEY, tenant.as_bytes(), 1).unwrap();
+    let keys = serde_json::json!({
+        "vault_key_epoch": 1, "device_list": device_list, "signature": signature,
+        "wrapped_keyring": B64.encode(earlier),
+        "envelopes": [{ "from_epoch": 0, "to_epoch": 1, "envelope": B64.encode(envelope) }],
+    });
+
+    for command in ["approve", "remove"] {
+        for meanwhile in [false, true] {
+            let before = with_own_key(list(5, &[1, 2]));
+            let (url, relay) = serve(Relay {
+                list: Some(before.clone()),
+                devices: vec![(1, "active"), (2, "active"), (3, "pending")],
+                ..Default::default()
+            });
+            signed_in(&url, &before);
+            let change = {
+                let (relay, changed, keys) = (relay.clone(), changed.clone(), keys.clone());
+                move || {
+                    let mut relay = relay.lock().unwrap();
+                    (relay.list, relay.vault_key) = (Some(changed.clone()), Some(OTHER_KEY));
+                    relay.keys = Some(keys.clone());
+                }
+            };
+            if meanwhile {
+                // The hook runs with the relay locked, so the change waits for its answer.
+                let hook = move || {
+                    std::thread::spawn(change.clone());
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                };
+                relay.lock().unwrap().meanwhile = Some(Box::new(hook));
+            } else {
+                change();
+            }
+            match command {
+                "approve" => sync_approve_device(device_fingerprint(3)).await,
+                _ => sync_remove_device(device_fingerprint(2), PASSWORD.into()).await,
+            }
+            .unwrap();
+            let case = format!("{command}, meanwhile: {meanwhile}");
+            let now = served(&relay);
+            assert_eq!((now.counter, now.vault_key_epoch), (7, 1), "{case}");
+            let expected = if command == "approve" { 3 } else { 1 };
+            assert_eq!(now.devices.len(), expected, "{case}");
+            assert_eq!(relay.lock().unwrap().uploaded, [7], "{case}");
+            let s = load_session().unwrap().unwrap();
+            assert_eq!((s.epoch, s.vault_key().unwrap()), (1, OTHER_KEY), "{case}");
+            assert!(s.keyring_b64.is_some(), "{case}");
+            assert_eq!(saved_key(&url), (key_of(&OTHER_KEY), 1), "{case}");
+            clear_session().unwrap();
+        }
+    }
+}
 
 fn key_of(vault_key: &[u8; 32]) -> Option<String> {
     Some(B64.encode(roster_verifying_pub(vault_key)))

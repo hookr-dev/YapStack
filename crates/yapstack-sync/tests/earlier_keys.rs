@@ -24,6 +24,8 @@ const SECOND_AGAIN: (u32, [u8; 32]) = (1, [0x22; 32]);
 const CURRENT: (u32, [u8; 32]) = (2, [0x30; 32]);
 /// The current epoch and another key.
 const UNKNOWN: (u32, [u8; 32]) = (2, [0x3f; 32]);
+/// Earlier than the current key, with the same number, as after a relay restore.
+const SAME_NUMBER: (u32, [u8; 32]) = (2, [0x31; 32]);
 /// Earlier than the current key, with a higher number, as after a relay restore.
 const HIGHER: (u32, [u8; 32]) = (3, [0x40; 32]);
 
@@ -181,11 +183,9 @@ fn a_changed_blob_opens_under_no_key() {
 async fn a_recording_under_an_earlier_key_plays() {
     let dir = tempfile::tempdir().unwrap();
     let relay = MockRelay::new();
-    let older = keyring(&[FIRST, SECOND, SECOND_AGAIN]);
-    for (i, (epoch, key)) in [FIRST, SECOND, SECOND_AGAIN, CURRENT, UNKNOWN]
-        .into_iter()
-        .enumerate()
-    {
+    let earlier = [FIRST, SECOND, SECOND_AGAIN, SAME_NUMBER, HIGHER];
+    let older = keyring(&earlier);
+    for (i, (epoch, key)) in earlier.into_iter().chain([CURRENT, UNKNOWN]).enumerate() {
         let part = Uuid::from_u128(100 + i as u128);
         let id = AudioIdentity {
             tenant_id: *TENANT.as_bytes(),

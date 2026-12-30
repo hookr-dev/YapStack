@@ -683,8 +683,8 @@ pub(super) async fn start_trusted_at(address: RelayAddress) -> Result<TrustedPai
                 .to_string(),
         );
     }
-    let (vault_key, _) = shared_secrets(&session)?;
-    let roster = reanchor_roster(&mut session, &vault_key).await?;
+    shared_secrets(&session)?;
+    let roster = reanchor_roster(&mut session).await?;
     if !lists_self(&roster, &session)? {
         return Err(
             "This device isn't on your signed device list, so it can't add others.".to_string(),
@@ -1034,7 +1034,6 @@ async fn enrol(
     let mut session = load_session()
         .map_err(PairStop)?
         .ok_or_else(|| PairStop::new(SIGN_IN_EXPIRED))?;
-    let vault_key = Zeroizing::new(session.vault_key().map_err(PairStop)?);
     let seed: Zeroizing<[u8; 32]> = Zeroizing::new(
         B64.decode(session.device_sk_b64.as_bytes())
             .ok()
@@ -1048,9 +1047,8 @@ async fn enrol(
     let mut tries = 0;
     loop {
         tries += 1;
-        let base = reanchor_roster(&mut session, &vault_key)
-            .await
-            .map_err(PairStop)?;
+        let base = reanchor_roster(&mut session).await.map_err(PairStop)?;
+        let vault_key = Zeroizing::new(session.vault_key().map_err(PairStop)?);
         if !lists_self(&base, &session).map_err(PairStop)? {
             return Err(PairStop::new(
                 "This device isn't on your signed device list any more, so it can't add others.",

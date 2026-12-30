@@ -20,6 +20,8 @@ use yapstack_common::auth::{
     SignupRequest, TokenResponse,
 };
 use yapstack_crypto::roster::{RosterDeviceEntry, SignedRoster};
+use yapstack_crypto::rotation::{seal_vault_key, VaultWrap};
+use zeroize::Zeroizing;
 
 use crate::cache::*;
 use crate::device_list::*;
@@ -143,6 +145,10 @@ pub async fn sign_up(
     req: SignupArgs,
     after: impl FnOnce(),
 ) -> Result<SignupResultDto, String> {
+    // It would replace the saved keys.
+    if load_session(store)?.is_some() {
+        return Err("Sign out first.".to_string());
+    }
     let server_url = base_url(&req.server_url);
 
     // §2.3 client stretch → auth/master split.
@@ -369,16 +375,20 @@ pub async fn login_finish(
         break sent.json().await.map_err(|e| e.to_string())?;
     };
 
-    let wrapped_pw = B64
-        .decode(resp.wrapped_vault_key_password.as_bytes())
-        .map_err(|_| "wrapped_vault_key_password: invalid base64".to_string())?;
-    let vault_key = unwrap_vault_key(&master_key, &wrapped_pw, WRAP_VAULT_PW_DOMAIN)?;
-
     // §7.5 step 2: verify the roster with the vault-derived key we just unwrapped.
-    let (roster, roster_fp) = verify_roster_signed(
+    let (vault_key, roster, roster_fp) = open_served_vault_key(
+        VaultWrap::Password,
+        &master_key,
+        &resp.wrapped_vault_key_password,
+        resp.tenant_id,
         resp.device_list.as_ref(),
         resp.signature.as_deref(),
+    )?;
+    let earlier = open_served_keyring(
         &vault_key,
+        resp.wrapped_keyring.as_deref(),
+        resp.tenant_id,
+        roster.vault_key_epoch,
     )?;
     let first_list = check_roster_names_account(&roster, resp.tenant_id)?;
     let (epoch, counter) = (roster.vault_key_epoch, roster.counter);
@@ -388,10 +398,10 @@ pub async fn login_finish(
         .decode(resp.salt_enc.as_bytes())
         .map_err(|_| "relay salt_enc: invalid base64".to_string())?;
     let device_fingerprint = sha256_fingerprint(&dev_pub);
-    let session = Session {
+    let mut session = Session {
         server_url: pending.server_url,
         email: pending.email,
-        vault_key_b64: B64.encode(vault_key),
+        vault_key_b64: B64.encode(*vault_key),
         epoch,
         tenant_id: resp.tenant_id,
         bearer: resp.access_token,
@@ -412,9 +422,9 @@ pub async fn login_finish(
         roster_fingerprint: Some(roster_fp),
         keyring_b64: None,
     };
+    session.set_keyring(&earlier);
     // Compared with what this install saved for the account, and saved with its anchor.
-    store_signed_in(store, &session, &roster, first_list, after)?;
-    Ok(session)
+    store_signed_in(store, &session, &roster, first_list, after)
 }
 
 /// Recover access with the base32 recovery code (§6.2) when the password is lost:
@@ -476,14 +486,19 @@ pub async fn recover(
         .await
         .map_err(|e| explain_second_account(e, false, true))?;
 
-    let wrapped_rec = B64
-        .decode(resp.wrapped_vault_key_recovery.as_bytes())
-        .map_err(|_| "wrapped_vault_key_recovery: invalid base64".to_string())?;
-    let vault_key = unwrap_vault_key(&recovery_key, &wrapped_rec, WRAP_VAULT_REC_DOMAIN)?;
-    let (prev_roster, prev_fp) = verify_roster_signed(
+    let (vault_key, prev_roster, prev_fp) = open_served_vault_key(
+        VaultWrap::Recovery,
+        &recovery_key,
+        &resp.wrapped_vault_key_recovery,
+        resp.tenant_id,
         resp.device_list.as_ref(),
         resp.signature.as_deref(),
+    )?;
+    let earlier = open_served_keyring(
         &vault_key,
+        resp.wrapped_keyring.as_deref(),
+        resp.tenant_id,
+        prev_roster.vault_key_epoch,
     )?;
     let first_list = check_roster_names_account(&prev_roster, resp.tenant_id)?;
     let epoch = prev_roster.vault_key_epoch;
@@ -495,7 +510,7 @@ pub async fn recover(
     let mut session = Session {
         server_url,
         email,
-        vault_key_b64: B64.encode(vault_key),
+        vault_key_b64: B64.encode(*vault_key),
         epoch,
         tenant_id: resp.tenant_id,
         bearer: resp.access_token,
@@ -519,7 +534,8 @@ pub async fn recover(
     // self-admission below cannot complete (an older relay that enrols nothing, a
     // concurrent approval) the user is signed in and the honest state shows — pending
     // (wizard approval step) or "not enrolled" (`sync_enable`).
-    store_signed_in(&app.store, &session, &prev_roster, first_list, after)?;
+    session.set_keyring(&earlier);
+    session = store_signed_in(&app.store, &session, &prev_roster, first_list, after)?;
 
     // A7 recovery re-bootstrap: if this device is not a roster member, admit it ourselves.
     // The verified membership is carried forward verbatim (no eviction), this device is
@@ -624,15 +640,16 @@ pub fn not_renewed(failure: RefreshFailure) -> String {
 /// every known device's C3 salt baseline stays valid), re-wraps the vault key under the
 /// new master key, and uploads the new second-hash input + wrap. `current_password` is
 /// required for re-authentication except within 15 minutes of a recovery-code sign-in
-/// (the forgotten-password case). Nothing changes locally except a renewed sign-in: the
-/// salt and vault key stay. A lost reply or an ended sign-in is sorted out
+/// (the forgotten-password case). Nothing changes locally except a renewed sign-in, and a new
+/// account key if another device changed that: then the password is changed under the new one.
+/// The salt stays. A lost reply or an ended sign-in is sorted out
 /// by `change_password_renewing`. NEVER sends the password / master_key / vault_key.
 pub async fn change_password(
     app: &RenewalHost<impl SessionStore, impl Fn(&Session, &str)>,
     current_password: Option<String>,
     new_password: String,
 ) -> Result<(), String> {
-    let session = load_session(&app.store)?.ok_or_else(|| "Sign in first.".to_string())?;
+    let mut session = load_session(&app.store)?.ok_or_else(|| "Sign in first.".to_string())?;
     let salt_b64 = session
         .salt_enc_b64
         .clone()
@@ -640,7 +657,6 @@ pub async fn change_password(
     let salt_enc = B64
         .decode(salt_b64.as_bytes())
         .map_err(|_| "corrupt cached salt".to_string())?;
-    let vault_key = session.vault_key()?;
 
     let stretch = yapstack_crypto::kdf::client_stretch(new_password.as_bytes(), &salt_enc)
         .map_err(|e| e.to_string())?;
@@ -649,7 +665,6 @@ pub async fn change_password(
         .as_slice()
         .try_into()
         .map_err(|_| "master_key length".to_string())?;
-    let wrapped_pw = wrap_vault_key(&master_key, &vault_key, WRAP_VAULT_PW_DOMAIN)?;
 
     let current_auth_key = match current_password {
         Some(cur) => {
@@ -662,15 +677,34 @@ pub async fn change_password(
     };
 
     let recovered = current_auth_key.is_none();
-    let change = ChangePasswordRequest {
-        current_auth_key,
-        auth_key: B64.encode(auth_key),
-        wrapped_vault_key_password: B64.encode(&wrapped_pw),
-        vault_key_epoch: session.epoch,
+    let change = |s: &Session| -> Result<ChangePasswordRequest, String> {
+        let vault_key = Zeroizing::new(s.vault_key()?);
+        let wrapped_pw = seal_vault_key(
+            VaultWrap::Password,
+            &master_key,
+            &vault_key,
+            s.tenant_id.as_bytes(),
+            s.epoch,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(ChangePasswordRequest {
+            current_auth_key: current_auth_key.clone(),
+            auth_key: B64.encode(&auth_key),
+            wrapped_vault_key_password: B64.encode(wrapped_pw),
+            vault_key_epoch: s.epoch,
+        })
     };
-    let said = change_password_renewing(app, &session, &change)
+    let mut said = change_password_renewing(app, &session, &change(&session)?)
         .await
         .map_err(not_renewed)?;
+    // The account's key was changed on another device. The refused change did nothing.
+    if matches!(&said, PasswordChange::Refused(status, body) if is_key_epoch_stale(*status, body))
+        && follow_for_command(&app.store, &mut session).await?
+    {
+        said = change_password_renewing(app, &session, &change(&session)?)
+            .await
+            .map_err(not_renewed)?;
+    }
     match said {
         PasswordChange::Done => Ok(()),
         PasswordChange::NoReply => Err(UNREACHABLE.to_string()),
@@ -700,6 +734,9 @@ mod tests {
 
     use serde_json::{json, Value};
 
+    use yapstack_common::auth::{AccountKeysResponse, VaultKeyEnvelope};
+    use yapstack_crypto::rotation::open_vault_key;
+
     use super::*;
     use crate::cache::tests::{empty_cache, Flaky};
     use crate::remembered::anchor_account_name;
@@ -719,6 +756,11 @@ mod tests {
         asking: Option<(Uuid, String)>,
         /// Uploads of a device list are answered with this instead of being stored.
         refuses_lists: Option<&'static str>,
+        /// The epoch of the account's key, and what `GET /account/keys` says.
+        epoch: u32,
+        keys: Option<AccountKeysResponse>,
+        /// The password changes it was asked for.
+        passwords: Vec<ChangePasswordRequest>,
         /// Everything it was sent.
         heard: String,
     }
@@ -747,6 +789,9 @@ mod tests {
             }
             let account = self.account.as_ref().unwrap();
             signed_in["salt_enc"] = json!(account.salt_enc);
+            if let Some(keys) = &self.keys {
+                signed_in["wrapped_keyring"] = json!(keys.wrapped_keyring);
+            }
             match route {
                 "POST /auth/login/begin" => (
                     "200 OK",
@@ -770,6 +815,23 @@ mod tests {
                         "added_at": "",
                     });
                     ("200 OK", json!({ "devices": [device] }))
+                }
+                "POST /auth/refresh" => ("200 OK", signed_in),
+                "PUT /auth/password" => {
+                    let asked: ChangePasswordRequest = serde_json::from_value(body).unwrap();
+                    let stale = asked.vault_key_epoch != self.epoch;
+                    self.passwords.push(asked);
+                    if stale {
+                        let why = json!({
+                            "code": "key_epoch_stale", "message": "",
+                            "vault_key_epoch": self.epoch,
+                        });
+                        return ("409 Conflict", why);
+                    }
+                    ("200 OK", json!({}))
+                }
+                _ if route.starts_with("GET /account/keys") && self.keys.is_some() => {
+                    ("200 OK", json!(self.keys))
                 }
                 "PUT /devices/roster" => {
                     if let Some(refusal) = self.refuses_lists {
@@ -889,7 +951,12 @@ mod tests {
         let before = stored(&store, &url);
         assert!(before.0.is_some() && before.1.is_some());
         let again = run(sign_up(&store, name, account(&url), || told += 1));
+        assert_eq!(again.err().unwrap(), "Sign out first.");
+        let elsewhere = Flaky::default();
+        let session = std::mem::take(&mut *cred_cache().write().unwrap());
+        let again = run(sign_up(&elsewhere, name, account(&url), || told += 1));
         assert!(again.err().unwrap().starts_with("relay error 409"));
+        *cred_cache().write().unwrap() = session;
         let wrong = run(sign_in(&store, &url, "another", || told += 1));
         assert_eq!(wrong.err().unwrap(), "That password is wrong.");
         assert_eq!((told, stored(&store, &url)), (1, before));
@@ -956,6 +1023,159 @@ mod tests {
         let wrong = run(recover(&app, name, url.clone(), EMAIL.into(), code, after));
         assert!(wrong.err().unwrap().starts_with("relay error 401"));
         assert_eq!(stored(&app.store, &url), (None, None));
+    }
+
+    const NEW_KEY: [u8; 32] = [77; 32];
+
+    /// Another device changes the account's key. Only the wrap for `password` is made anew.
+    fn change_key(relay: &Mutex<Relay>, s: &Session, password: &str) {
+        let tenant = TENANT.as_bytes();
+        let mut relay = relay.lock().unwrap();
+        let mut list: SignedRoster = serde_json::from_value(relay.list.clone()).unwrap();
+        (list.counter, list.tenant_id, list.vault_key_epoch) = (list.counter + 1, TENANT, 1);
+        let (device_list, signature, _) = sign_roster_for_upload(&list, &NEW_KEY).unwrap();
+        let old = s.vault_key().unwrap();
+        let mut earlier = yapstack_crypto::rotation::Keyring::new();
+        earlier.add(0, &old);
+        let seed: [u8; 32] = B64.decode(&s.device_sk_b64).unwrap().try_into().unwrap();
+        let me = yapstack_crypto::rotation::Recipient {
+            client_id: s.client_id.as_bytes(),
+            public_key: &SigningKey::from_bytes(&seed).verifying_key().to_bytes(),
+        };
+        let envelope =
+            yapstack_crypto::rotation::seal_envelope(tenant, 0, &old, &NEW_KEY, &me).unwrap();
+        relay.keys = Some(AccountKeysResponse {
+            vault_key_epoch: 1,
+            device_list: device_list.clone(),
+            signature: signature.clone(),
+            wrapped_keyring: Some(B64.encode(earlier.seal(&NEW_KEY, tenant, 1).unwrap())),
+            envelopes: vec![VaultKeyEnvelope {
+                from_epoch: 0,
+                to_epoch: 1,
+                envelope: B64.encode(envelope),
+            }],
+        });
+        (relay.list, relay.signature, relay.epoch) = (device_list, signature, 1);
+        let account = relay.account.as_mut().unwrap();
+        let (_, master) = password_keys(password, &account.salt_enc);
+        let wrap = seal_vault_key(VaultWrap::Password, &master, &NEW_KEY, tenant, 1).unwrap();
+        account.wrapped_vault_key_password = B64.encode(wrap);
+    }
+
+    fn password_keys(password: &str, salt_b64: &str) -> (String, [u8; 32]) {
+        let salt = B64.decode(salt_b64).unwrap();
+        let stretched = yapstack_crypto::kdf::client_stretch(password.as_bytes(), &salt).unwrap();
+        let (auth, master) = yapstack_crypto::kdf::split_keys(&stretched);
+        (B64.encode(auth), master.try_into().unwrap())
+    }
+
+    #[test]
+    fn a_password_is_changed_under_the_accounts_new_key() {
+        let _turn = empty_cache();
+        let (url, relay) = relay();
+        let app = RenewalHost {
+            store: Flaky::default(),
+            timeout: Duration::from_secs(5),
+            on_refused: |_: &Session, _: &str| {},
+        };
+        run(sign_up(&app.store, name, account(&url), || {})).unwrap();
+        let before = app.store.load_session_from_store().unwrap().unwrap();
+        let old = before.vault_key().unwrap();
+        change_key(&relay, &before, PASSWORD);
+
+        for asked in [2, 1] {
+            let change = change_password(&app, Some(PASSWORD.into()), "a new one".into());
+            run(change).unwrap();
+            let now = app.store.load_session_from_store().unwrap().unwrap();
+            assert_eq!((now.epoch, now.vault_key().unwrap()), (1, NEW_KEY));
+            let passwords = std::mem::take(&mut relay.lock().unwrap().passwords);
+            assert_eq!(
+                passwords.len(),
+                asked,
+                "sent again once, and only if needed"
+            );
+            for sent in &passwords {
+                let salt = before.salt_enc_b64.as_deref().unwrap();
+                let (auth_key, master) = password_keys("a new one", salt);
+                assert_eq!(sent.auth_key, auth_key);
+                let wrap = B64.decode(&sent.wrapped_vault_key_password).unwrap();
+                let (tenant, epoch) = (TENANT.as_bytes(), sent.vault_key_epoch);
+                let kind = VaultWrap::Password;
+                let key = open_vault_key(kind, &master, &wrap, tenant, epoch).unwrap();
+                assert_eq!(*key, if epoch == 0 { old } else { NEW_KEY });
+            }
+            assert_eq!(passwords.last().unwrap().vault_key_epoch, 1);
+        }
+
+        // A change this device can't follow is said as before, and nothing is sent again.
+        {
+            let mut relay = relay.lock().unwrap();
+            relay.epoch = 3;
+            relay.keys.as_mut().unwrap().vault_key_epoch = 3;
+        }
+        let change = change_password(&app, Some(PASSWORD.into()), "a new one".into());
+        let told = run(change).unwrap_err();
+        assert!(told.starts_with("relay error 409"), "{told}");
+        assert_eq!(relay.lock().unwrap().passwords.len(), 1);
+        let now = app.store.load_session_from_store().unwrap().unwrap();
+        assert_eq!(now.vault_key().unwrap(), NEW_KEY);
+    }
+
+    /// Both ways to sign in open the new wrap and bring the earlier keys, or change nothing.
+    #[test]
+    fn signing_in_after_a_key_change_brings_every_key() {
+        let _turn = empty_cache();
+        let (url, relay) = relay();
+        let store = Flaky::default();
+        let made = run(sign_up(&store, name, account(&url), || {})).unwrap();
+        let before = store.load_session_from_store().unwrap().unwrap();
+        change_key(&relay, &before, PASSWORD);
+        {
+            let code = data_encoding::BASE32_NOPAD
+                .decode(made.recovery_code.replace(['-', ' '], "").as_bytes())
+                .unwrap();
+            let code: [u8; 20] = code.try_into().unwrap();
+            let (recovery_key, _) = yapstack_crypto::kdf::recovery_split(&code);
+            let (kind, tenant) = (VaultWrap::Recovery, TENANT.as_bytes());
+            let wrap = seal_vault_key(kind, &recovery_key, &NEW_KEY, tenant, 1).unwrap();
+            let mut relay = relay.lock().unwrap();
+            let account = relay.account.as_mut().unwrap();
+            account.wrapped_vault_key_recovery = B64.encode(wrap);
+        }
+        let keys = |s: &Session| {
+            let earlier = s.keyring().unwrap();
+            let earlier: Vec<_> = earlier.newest_first().map(|(e, k)| (e, *k)).collect();
+            (s.epoch, s.vault_key().unwrap(), earlier)
+        };
+        let every_key = (1, NEW_KEY, vec![(0, before.vault_key().unwrap())]);
+
+        let served = relay.lock().unwrap().keys.clone().unwrap();
+        let saved = stored(&store, &url);
+        relay.lock().unwrap().keys.as_mut().unwrap().wrapped_keyring = None;
+        let told = run(sign_in(&store, &url, PASSWORD, || {})).err().unwrap();
+        assert_eq!(told, crate::keys::EARLIER_KEYS_UNREADABLE);
+        assert_eq!(stored(&store, &url), saved);
+
+        relay.lock().unwrap().keys = Some(served);
+        let session = run(sign_in(&store, &url, PASSWORD, || {})).unwrap();
+        assert_eq!(keys(&session), every_key);
+        let on_disk = store.load_session_from_store().unwrap().unwrap();
+        assert_eq!(keys(&on_disk), every_key);
+
+        *cred_cache().write().unwrap() = CredCacheInner::default();
+        let app = RenewalHost {
+            store: Flaky::default(),
+            timeout: Duration::from_secs(5),
+            on_refused: |_: &Session, _: &str| {},
+        };
+        let code = made.recovery_code;
+        let session = run(recover(&app, name, url, EMAIL.into(), code, || {})).unwrap();
+        assert_eq!(keys(&session), every_key);
+        // It added itself to the list, under the new key.
+        let relay = relay.lock().unwrap();
+        let list = Some(&relay.list);
+        let (list, _) = verify_roster_signed(list, Some(&relay.signature), &NEW_KEY).unwrap();
+        assert_eq!((list.vault_key_epoch, list.devices.len()), (1, 2));
     }
 
     #[test]

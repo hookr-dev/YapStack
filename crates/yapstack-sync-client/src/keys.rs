@@ -6,10 +6,10 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 use uuid::Uuid;
 use yapstack_crypto::roster::SignedRoster;
-use yapstack_crypto::rotation::{open_vault_key, VaultWrap};
+use yapstack_crypto::rotation::{open_vault_key, Keyring, VaultWrap};
 use zeroize::Zeroizing;
 
-use crate::device_list::{check_roster_names_account, verify_roster_signed};
+use crate::device_list::{check_roster_names_account, verify_roster_signed, NO_SIGNED_LIST};
 use crate::B64;
 
 /// AAD domain for the password-wrapped vault key (CRYPTO_SPEC §4.2).
@@ -64,9 +64,12 @@ pub fn open_served_vault_key(
     wrapping_key: &[u8; 32],
     wrap_b64: &str,
     tenant_id: Uuid,
-    device_list: &serde_json::Value,
-    signature_b64: &str,
+    device_list: Option<&serde_json::Value>,
+    signature_b64: Option<&str>,
 ) -> Result<(Zeroizing<[u8; 32]>, SignedRoster, String), String> {
+    let (Some(device_list), Some(signature_b64)) = (device_list, signature_b64) else {
+        return Err(NO_SIGNED_LIST.to_string());
+    };
     // Not checked yet: only its epoch is used before its signature is.
     let named: SignedRoster = serde_json::from_value(device_list.clone())
         .map_err(|e| format!("malformed roster JSON: {e}"))?;
@@ -77,6 +80,33 @@ pub fn open_served_vault_key(
     let (list, fingerprint) = verify_roster_signed(Some(device_list), Some(signature_b64), &key)?;
     check_roster_names_account(&list, tenant_id)?;
     Ok((key, list, fingerprint))
+}
+
+/// The account's earlier keys are missing from a sign-in, or don't open under its key.
+pub const EARLIER_KEYS_UNREADABLE: &str = "Your account's earlier keys on the Relay can't be \
+     opened. Nothing was changed. Ask whoever runs the Relay.";
+
+/// The earlier keys that come with a sign-in or recovery (§16.3). An account at epoch 0 has none.
+///
+/// # Errors
+/// [`EARLIER_KEYS_UNREADABLE`].
+pub fn open_served_keyring(
+    vault_key: &[u8; 32],
+    wrapped_b64: Option<&str>,
+    tenant_id: Uuid,
+    epoch: u32,
+) -> Result<Keyring, String> {
+    let Some(b64) = wrapped_b64 else {
+        return if epoch == 0 {
+            Ok(Keyring::new())
+        } else {
+            Err(EARLIER_KEYS_UNREADABLE.to_string())
+        };
+    };
+    B64.decode(b64)
+        .ok()
+        .and_then(|wrapped| Keyring::open(vault_key, &wrapped, tenant_id.as_bytes(), epoch).ok())
+        .ok_or_else(|| EARLIER_KEYS_UNREADABLE.to_string())
 }
 
 #[cfg(test)]
@@ -104,8 +134,11 @@ mod tests {
             (VaultWrap::Recovery, WRAP_VAULT_REC_DOMAIN),
         ] {
             let open = |wrap: &[u8], (list, signature, _): (serde_json::Value, String, String)| {
-                open_served_vault_key(kind, &root, &B64.encode(wrap), tenant, &list, &signature)
-                    .map(|(key, list, _)| (*key, list.vault_key_epoch))
+                {
+                    let (list, signature) = (Some(&list), Some(signature.as_str()));
+                    open_served_vault_key(kind, &root, &B64.encode(wrap), tenant, list, signature)
+                }
+                .map(|(key, list, _)| (*key, list.vault_key_epoch))
             };
             let old = wrap_vault_key(&root, &key, v1).unwrap();
             let new = seal_vault_key(kind, &root, &key, tenant.as_bytes(), 1).unwrap();
@@ -120,6 +153,24 @@ mod tests {
             let zero = seal_vault_key(kind, &root, &key, tenant.as_bytes(), 0).unwrap();
             assert_eq!(unwrap_vault_key(&root, &zero, v1), Ok(key));
         }
+    }
+
+    #[test]
+    fn earlier_keys_are_whole_or_an_error() {
+        let (key, tenant) = ([2u8; 32], Uuid::from_u128(7));
+        let mut keyring = Keyring::new();
+        keyring.add(0, &[1; 32]);
+        let sealed = keyring.seal(&key, tenant.as_bytes(), 1).unwrap();
+        let open = |wrapped: Option<&str>, epoch| {
+            open_served_keyring(&key, wrapped, tenant, epoch).map(|k| k.newest_first().count())
+        };
+        assert_eq!(open(None, 0), Ok(0));
+        assert_eq!(open(Some(&B64.encode(&sealed)), 1), Ok(1));
+        let bad = || Err(EARLIER_KEYS_UNREADABLE.to_string());
+        assert_eq!(open(None, 1), bad());
+        assert_eq!(open(Some("?"), 1), bad());
+        assert_eq!(open(Some(&B64.encode(&sealed)), 2), bad());
+        assert_eq!(open(Some(&B64.encode(&sealed[1..])), 1), bad());
     }
 
     #[test]

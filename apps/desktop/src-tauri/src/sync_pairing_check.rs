@@ -15,6 +15,7 @@ use super::pairing::{
 };
 use super::*;
 use subtle::ConstantTimeEq;
+use yapstack_crypto::rotation::{open_vault_key, VaultWrap};
 use zeroize::Zeroizing;
 
 /// The saved enrolled set: a SHA-256 digest of the system's domain state, in hex.
@@ -187,9 +188,14 @@ pub(super) fn check_password_wrap(
     keys: &PasswordKeys,
     wrap: &[u8],
 ) -> Result<OwnerChecked, PasswordRefused> {
-    let opened = unwrap_vault_key(&keys.master_key, wrap, WRAP_VAULT_PW_DOMAIN)
-        .map(Zeroizing::new)
-        .map_err(|_| PasswordRefused::Wrong)?;
+    let opened = open_vault_key(
+        VaultWrap::Password,
+        &keys.master_key,
+        wrap,
+        session.tenant_id.as_bytes(),
+        session.epoch,
+    )
+    .map_err(|_| PasswordRefused::Wrong)?;
     let held = session
         .vault_key()
         .map(Zeroizing::new)

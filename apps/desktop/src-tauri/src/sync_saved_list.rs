@@ -77,11 +77,12 @@ pub(super) fn load_account_anchor(
         .transpose()
 }
 
-pub(super) async fn reanchor_roster(
-    session: &mut Session,
-    vault_key: &[u8; 32],
-) -> Result<SignedRoster, String> {
-    saved_list::reanchor_roster(&DesktopStore, session, vault_key).await
+pub(super) async fn reanchor_roster(session: &mut Session) -> Result<SignedRoster, String> {
+    saved_list::reanchor_roster(&DesktopStore, session).await
+}
+
+pub(super) async fn reanchor_following(session: &mut Session) -> Result<SignedRoster, String> {
+    saved_list::reanchor_following(&DesktopStore, session).await
 }
 
 pub(super) fn save_uploaded_list(
@@ -107,6 +108,7 @@ pub(super) fn store_signed_in(
     first_list: bool,
 ) -> Result<(), String> {
     saved_list::store_signed_in(&DesktopStore, session, roster, first_list, after_sign_in)
+        .map(|_| ())
 }
 
 pub(super) fn check_paired_account_locked(

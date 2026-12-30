@@ -6,6 +6,7 @@ use super::super::pairing_check::platform::{FakeReader, READER};
 use super::super::recovery_code::*;
 use super::*;
 use yapstack_crypto::recovery::ReplaceClaim;
+use yapstack_crypto::rotation::{open_vault_key, seal_vault_key, Keyring, VaultWrap};
 
 const PASSWORD: &str = "correct horse battery staple";
 const SET: &[u8] = b"enrolled set one";
@@ -31,6 +32,8 @@ pub(super) struct Codes {
     /// The relay is too old: `/sync/info` doesn't list it, and the routes are 404.
     old: bool,
     version: u64,
+    /// The epoch of the account's key, `KEY`.
+    epoch: u32,
     by: Option<Uuid>,
     /// The current wrap and `recovery_auth_key`.
     wrap: Vec<u8>,
@@ -72,6 +75,7 @@ impl Codes {
         Self {
             old: false,
             version: 0,
+            epoch: 0,
             by: None,
             wrap: wrap_vault_key(&key, &KEY, WRAP_VAULT_REC_DOMAIN).unwrap(),
             auth: auth.to_vec(),
@@ -93,8 +97,11 @@ impl Codes {
             .try_into()
             .unwrap();
         let (key, auth) = recovery_key_and_auth(&code);
-        (self.auth == auth)
-            .then(|| unwrap_vault_key(&key, &self.wrap, WRAP_VAULT_REC_DOMAIN).unwrap())
+        (self.auth == auth).then(|| {
+            let tenant = Uuid::from_u128(TENANT);
+            let kind = VaultWrap::Recovery;
+            *open_vault_key(kind, &key, &self.wrap, tenant.as_bytes(), self.epoch).unwrap()
+        })
     }
 
     /// Another device replaces the code.
@@ -118,13 +125,13 @@ impl Codes {
             tenant_id: Uuid::from_u128(TENANT).as_bytes(),
             client_id: device.as_bytes(),
             version,
-            vault_key_epoch: 0,
+            vault_key_epoch: self.epoch,
             wrapped_vault_key_recovery: &wrap,
             recovery_auth_key: &auth,
         }
         .verify(&public_key(&T_SEED), &bytes("proof").try_into().unwrap())
         .expect("a proof by this device's key");
-        assert_eq!(v["vault_key_epoch"], 0);
+        assert_eq!(v["vault_key_epoch"], self.epoch);
         let again = version == self.version && wrap == self.wrap && auth == self.auth;
         if !again {
             if version != self.version + 1 {
@@ -339,6 +346,38 @@ async fn the_new_code_replaces_the_old_one_only_when_it_is_activated() {
     assert_eq!(activate().await, unknown(Stop::NoCode));
     codes(&relay, |c| assert_eq!(c.recovers(&code), Some(KEY)));
     assert_eq!(notice().await, None);
+}
+
+#[tokio::test]
+async fn after_a_key_change_the_password_is_checked_and_the_code_made_for_that_key() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let mut made_before = Codes::new();
+    made_before.epoch = 1;
+    let relay = device_with(made_before);
+    update_session(|s| {
+        s.epoch = 1;
+        let mut earlier = Keyring::new();
+        earlier.add(0, &[1; 32]);
+        s.set_keyring(&earlier);
+    })
+    .unwrap();
+    {
+        let mut list = first_list();
+        (list.counter, list.vault_key_epoch) = (list.counter + 2, 1);
+        relay.lock().unwrap().list = Some(signed(&list));
+    }
+    // The relay still has the password wrap of the key before.
+    assert_eq!(refused(Some(PASSWORD)).await, Stop::WrongPassword);
+
+    let stretch = yapstack_crypto::kdf::client_stretch(PASSWORD.as_bytes(), &SALT).unwrap();
+    let (_, master) = yapstack_crypto::kdf::split_keys(&stretch);
+    let master: [u8; 32] = master.try_into().unwrap();
+    let tenant = Uuid::from_u128(TENANT);
+    let wrap = seal_vault_key(VaultWrap::Password, &master, &KEY, tenant.as_bytes(), 1).unwrap();
+    codes(&relay, |c| c.password.1 = wrap);
+    let code = new_code().await;
+    assert_eq!(activate().await, RecoveryCodeOutcome::Active);
+    codes(&relay, |c| assert_eq!(c.recovers(&code), Some(KEY)));
 }
 
 /// PD1: a fingerprint only with the saved enrolled set, otherwise the account password.

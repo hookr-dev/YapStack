@@ -312,8 +312,7 @@ pub(super) async fn read_list() -> Result<(), String> {
     let Some(mut session) = load_session()? else {
         return Ok(());
     };
-    let vault_key = session.vault_key()?;
-    reanchor_roster(&mut session, &vault_key).await?;
+    reanchor_roster(&mut session).await?;
     recovery_code::remember_after_joining(&session).await;
     Ok(())
 }
