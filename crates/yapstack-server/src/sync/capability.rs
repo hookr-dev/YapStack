@@ -13,6 +13,10 @@
 //!   batch whose declared level is above the floor;
 //! * `PUT /sync/capability` takes it `FOR UPDATE`, then reads `devices`.
 //!
+//! Two more things raise it, to [`KEY_ROTATION_CAPABILITY`]: a vault-key rotation, and a device
+//! list that admits a phone (CRYPTO_SPEC §16.6). Both take the user row first and the list row
+//! after it.
+//!
 //! So a pull that passed the old check has either finished its read before a raise
 //! commits, or waits and re-checks after it. Lock order is always this row first, then the
 //! caller's `devices` row or `tenant_seq` (push only), so there is no cycle.
@@ -24,7 +28,7 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 use yapstack_common::sync::{
     CapabilityBlocker, RaiseSyncCapabilityRequest, SyncCapabilityBlocked, SyncCapabilityLevels,
-    CAPABILITY_WINDOW_DAYS, SYNC_CAPABILITY_HEADER,
+    CAPABILITY_WINDOW_DAYS, KEY_ROTATION_CAPABILITY, SYNC_CAPABILITY_HEADER,
 };
 
 use crate::db;
@@ -186,6 +190,114 @@ pub fn admit_publication(levels: SyncCapabilityLevels, content_level: i32) -> Re
     Ok(())
 }
 
+/// Refuse an app below a floor of [`KEY_ROTATION_CAPABILITY`] or more: it would call the
+/// account's device list forged, or could do nothing with its key (CRYPTO_SPEC §16.6). A lower
+/// floor refuses nobody here, because older apps send no level on these routes.
+///
+/// A plain read. A rotation raises the floor and changes the list in one commit, so a caller that
+/// reads the list calls this **after** it, or holds the user row.
+///
+/// # Errors
+/// [`AppError::UpdateRequired`]; [`AppError::BadRequest`] for a level that isn't a number; a DB
+/// error otherwise.
+pub async fn require_level(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant: Uuid,
+    headers: &HeaderMap,
+) -> Result<(), AppError> {
+    let floor: Option<(i32, i32)> = sqlx::query_as(
+        "SELECT required_sync_capability, requested_sync_capability \
+         FROM tenant_sync_capability \
+         WHERE workspace_id = $1 AND required_sync_capability >= $2",
+    )
+    .bind(tenant)
+    .bind(KEY_ROTATION_CAPABILITY)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some((required, requested)) = floor {
+        if header_level(headers, SYNC_CAPABILITY_HEADER)? < required {
+            return Err(AppError::UpdateRequired(SyncCapabilityLevels {
+                required_sync_capability: required,
+                requested_sync_capability: requested,
+            }));
+        }
+    }
+    Ok(())
+}
+
+/// Raise the floor to [`KEY_ROTATION_CAPABILITY`], if every active device seen within
+/// [`CAPABILITY_WINDOW_DAYS`] reports it (CRYPTO_SPEC §16.6). The caller counts by the level it
+/// sends now, also while it isn't active yet, and is told to update itself: apps up to alpha.15
+/// take any 409 on a device list for a list that changed, and send it again. Waiting and removed
+/// devices hold nothing up. A refusal changes nothing, `requested_sync_capability` included.
+///
+/// `levels` come from [`lock_floor`] with [`FloorLock::Update`] in this transaction, so no pull
+/// can change a level meanwhile.
+///
+/// # Errors
+/// [`AppError::UpdateRequired`] if the caller has to update; [`AppError::CapabilityBlocked`] with
+/// the other devices that have to; a DB error otherwise.
+pub async fn raise_for_key_rotation(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant: Uuid,
+    caller: Uuid,
+    caller_level: i32,
+    levels: SyncCapabilityLevels,
+) -> Result<(), AppError> {
+    if caller_level < KEY_ROTATION_CAPABILITY {
+        return Err(AppError::UpdateRequired(SyncCapabilityLevels {
+            required_sync_capability: KEY_ROTATION_CAPABILITY.max(levels.required_sync_capability),
+            ..levels
+        }));
+    }
+    let blockers: Vec<BlockerRow> = sqlx::query_as(
+        "SELECT client_id, label, platform, sync_capability, capability_seen_at \
+         FROM devices \
+         WHERE workspace_id = $1 AND client_id <> $2 AND status = 'active' \
+           AND sync_capability < $3 \
+           AND capability_seen_at > now() - make_interval(days => $4) \
+         ORDER BY capability_seen_at DESC",
+    )
+    .bind(tenant)
+    .bind(caller)
+    .bind(KEY_ROTATION_CAPABILITY)
+    .bind(CAPABILITY_WINDOW_DAYS)
+    .fetch_all(&mut **tx)
+    .await?;
+    if !blockers.is_empty() {
+        return Err(blocked(blockers, levels));
+    }
+    sqlx::query(
+        "UPDATE tenant_sync_capability \
+         SET required_sync_capability = GREATEST(required_sync_capability, $2) \
+         WHERE workspace_id = $1",
+    )
+    .bind(tenant)
+    .bind(KEY_ROTATION_CAPABILITY)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+fn blocked(blockers: Vec<BlockerRow>, levels: SyncCapabilityLevels) -> AppError {
+    AppError::CapabilityBlocked(Box::new(SyncCapabilityBlocked {
+        code: "sync_capability_blocked".into(),
+        message: "other devices need to update YapStack first".into(),
+        required_sync_capability: levels.required_sync_capability,
+        requested_sync_capability: levels.requested_sync_capability,
+        blockers: blockers
+            .into_iter()
+            .map(|b| CapabilityBlocker {
+                client_id: b.client_id,
+                label: b.label,
+                platform: b.platform,
+                sync_capability: b.sync_capability,
+                capability_seen_at: b.capability_seen_at.to_rfc3339(),
+            })
+            .collect(),
+    }))
+}
+
 #[derive(sqlx::FromRow)]
 struct BlockerRow {
     client_id: Uuid,
@@ -275,22 +387,11 @@ pub async fn raise(
     .await?;
     tx.commit().await?;
 
-    Err(AppError::CapabilityBlocked(Box::new(
-        SyncCapabilityBlocked {
-            code: "sync_capability_blocked".into(),
-            message: "other devices need to update YapStack first".into(),
+    Err(blocked(
+        blockers,
+        SyncCapabilityLevels {
             required_sync_capability: required,
             requested_sync_capability: requested,
-            blockers: blockers
-                .into_iter()
-                .map(|b| CapabilityBlocker {
-                    client_id: b.client_id,
-                    label: b.label,
-                    platform: b.platform,
-                    sync_capability: b.sync_capability,
-                    capability_seen_at: b.capability_seen_at.to_rfc3339(),
-                })
-                .collect(),
         },
-    )))
+    ))
 }

@@ -23,6 +23,7 @@
 //! integrity/availability, not a confidentiality control.
 
 use axum::extract::State;
+use axum::http::HeaderMap;
 use axum::Json;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
@@ -32,6 +33,7 @@ use yapstack_common::auth::{
     DeclineDeviceRequest, DeviceInfo, PairedDeviceInfo, PairingRosterUploadRequest,
     RosterFetchResponse, RosterUploadRequest, RosterUploadResponse,
 };
+use yapstack_common::sync::SYNC_CAPABILITY_HEADER;
 use yapstack_crypto::pairing::{verify_enrol_proof, EnrolClaim};
 use yapstack_crypto::roster::SignedRoster;
 
@@ -39,9 +41,18 @@ use crate::db;
 use crate::error::AppError;
 use crate::extract::{AuthTenant, ClientIp};
 use crate::state::AppState;
+use crate::sync::capability::{self, FloorLock};
 
 /// Ed25519 detached signatures are exactly 64 bytes (RFC 8032).
 const ED25519_SIG_LEN: usize = 64;
+
+/// The platforms that make an account need sync capability level 2 (CRYPTO_SPEC §16.6).
+const PHONES: [&str; 2] = ["ios", "android"];
+
+/// The device says so itself, so this guards against mixing app versions, not against a lie.
+pub(crate) fn is_phone(platform: &str) -> bool {
+    PHONES.contains(&platform)
+}
 
 #[derive(sqlx::FromRow)]
 struct DeviceRow {
@@ -114,9 +125,13 @@ pub async fn list(
 /// counter (the approval 409-lock fix). Authz is the validated JWT's `tenant_id` (RLS
 /// scope, never request-supplied); no active-device gate, as a pending device also needs
 /// this to bootstrap. This is a pure READ — it advances nothing.
+///
+/// Refused to an app below a floor of 2 or more, which would call the list forged
+/// (CRYPTO_SPEC §16.6).
 pub async fn get_roster(
     State(st): State<AppState>,
     auth: AuthTenant,
+    headers: HeaderMap,
 ) -> Result<Json<RosterFetchResponse>, AppError> {
     let mut tx = db::begin_tenant_tx(&st.pool, auth.tenant_id).await?;
     let row: Option<(serde_json::Value, Vec<u8>, i64, i64)> = sqlx::query_as(
@@ -136,6 +151,8 @@ pub async fn get_roster(
             AppError::Unauthorized
         });
     };
+    // After the list: a rotation in between is then refused here, not served as a forged list.
+    capability::require_level(&mut tx, auth.tenant_id, &headers).await?;
     tx.commit().await?;
     Ok(Json(RosterFetchResponse {
         device_list,
@@ -509,6 +526,7 @@ impl Enrolment {
 pub async fn put_roster(
     State(st): State<AppState>,
     auth: AuthTenant,
+    headers: HeaderMap,
     Json(PairingRosterUploadRequest {
         roster: req,
         paired_device,
@@ -558,6 +576,16 @@ pub async fn put_roster(
         .bind(auth.user_id)
         .execute(&mut *tx)
         .await?;
+
+    // Admitting a phone raises the capability floor, whose lock comes before the list's. Only
+    // then: it waits for every running pull, which a removal must not.
+    let brings_phone = enrolment.as_ref().is_some_and(|e| is_phone(&e.platform))
+        || names_new_phone(&mut tx, auth.tenant_id, &req.active_devices).await?;
+    let floor = if brings_phone {
+        Some(capability::lock_floor(&mut tx, auth.tenant_id, FloorLock::Update).await?)
+    } else {
+        None
+    };
 
     // Then lock the roster row for this tenant, then compare-and-set (§7.4). The lock is
     // held to commit, so concurrent uploads are serialized and every check below —
@@ -649,7 +677,10 @@ pub async fn put_roster(
     // A list changes who is on the account, never its vault key (§16.6). Checked before the
     // counter: a device with an older key must learn that, not just that its list is old.
     if req.vault_key_epoch != stored_epoch {
-        return Err(AppError::KeyEpochStale);
+        return Err(AppError::KeyEpochStale(
+            u32::try_from(stored_epoch)
+                .map_err(|_| AppError::Internal("vault_key_epoch out of range".into()))?,
+        ));
     }
     // ANTI-ROLLBACK (§7.4): the counter MUST strictly increase. `<=` is rejected — this
     // is what blocks replay of an old roster to re-admit an evicted device.
@@ -714,6 +745,16 @@ pub async fn put_roster(
     .await?;
     if declined {
         return Err(AppError::DeviceDeclined);
+    }
+
+    // No phone beside an app that couldn't follow a change of the vault key (§16.6). After
+    // `admit`, which gives a paired device its row.
+    if names_new_phone(&mut tx, auth.tenant_id, &req.active_devices).await? {
+        // The first look came before the list was locked, and missed a phone that joined since.
+        let levels = floor
+            .ok_or_else(|| AppError::Conflict("the devices changed meanwhile; retry".into()))?;
+        let level = capability::header_level(&headers, SYNC_CAPABILITY_HEADER)?;
+        capability::raise_for_key_rotation(&mut tx, auth.tenant_id, caller, level, levels).await?;
     }
 
     // Store the opaque roster + signature + the advanced watermarks verbatim.
@@ -795,6 +836,24 @@ pub async fn put_roster(
         counter: req.counter,
         vault_key_epoch: req.vault_key_epoch,
     }))
+}
+
+/// Whether a list that names these devices active would admit a phone that isn't active yet.
+async fn names_new_phone(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant_id: Uuid,
+    named: &[Uuid],
+) -> Result<bool, AppError> {
+    let (found,): (bool,) = sqlx::query_as(
+        "SELECT EXISTS (SELECT 1 FROM devices WHERE workspace_id = $1 AND client_id = ANY($2) \
+                        AND status <> 'active' AND platform = ANY($3))",
+    )
+    .bind(tenant_id)
+    .bind(named)
+    .bind(PHONES)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(found)
 }
 
 /// `POST /devices/decline` — an active device turns down a waiting one (CRYPTO_SPEC §15.10).
