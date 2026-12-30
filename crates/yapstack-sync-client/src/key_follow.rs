@@ -385,8 +385,7 @@ fn save<S: SessionStore>(
     }
     if changed || s.keyring_b64 != before.keyring_b64 {
         if let Err(e) = store.store_session_to_store_locked(&s) {
-            // The file may have the new key already. Memory must not keep the old one, because
-            // the end of a sign-in saves what is in memory.
+            // The file may have the new key already, so memory must not keep the old one.
             if let Ok(saved) = as_saved(store) {
                 remember(&saved);
             }
