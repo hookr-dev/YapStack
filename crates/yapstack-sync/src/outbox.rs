@@ -9,7 +9,7 @@
 //! unknown-column changes quarantined (R7). The runtime NEVER sends plaintext.
 
 use base64::Engine;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 use crate::change::{ChangeRow, Changeset, LocalChanges};
 use crate::crypto::ChangesetCipher;
@@ -355,67 +355,203 @@ pub struct QuarantineRetryReport {
     pub still_failing: usize,
 }
 
-/// Manually re-attempt decryption of every crypto-quarantined changeset (Item 1). This is the
-/// key-epoch recovery seam: after the correct vault key / roster epoch arrives, the owner
-/// triggers this to drain the "unreadable" backlog. Each row is re-decoded under the CURRENT
-/// `cipher`; on success the changeset is merged (its ORIGINAL clock is intact, so cr-sqlite LWW
-/// converges exactly as if it had merged in commit order — the same late-apply principle as R7
-/// replay) and its row removed; on continued failure the row is kept as a durable
-/// tamper/corruption signal. Rows are processed in `changeset_seq` order; each merge is its own
-/// transaction so a concurrent writer can interleave. Never advances or rewinds the watermark —
-/// the watermark already moved past these seqs at quarantine time.
+/// Manually re-attempt decryption of every crypto-quarantined changeset (Item 1). Each row is
+/// re-decoded under the CURRENT `cipher`; on success the changeset is merged (its ORIGINAL clock
+/// is intact, so cr-sqlite LWW converges exactly as if it had merged in commit order — the same
+/// late-apply principle as R7 replay) and its row removed; on continued failure the row is kept
+/// as a durable tamper/corruption signal. Never advances or rewinds the watermark — it already
+/// moved past these seqs at quarantine time. Paced like a pull, so not for the main thread.
+///
+/// # Errors
+/// The first change that opened and couldn't be merged, once the others were tried, or a locked
+/// database.
 pub fn retry_crypto_quarantine(
     conn: &Connection,
     cipher: &ChangesetCipher,
 ) -> Result<QuarantineRetryReport, SyncError> {
     ensure_crypto_quarantine_table(conn)?;
-    let rows: Vec<(i64, i64, String, i64, String, i32, i32)> = {
-        let mut stmt = conn.prepare(
-            "SELECT id, changeset_seq, author_client_id, client_seq, ciphertext, schema_version, engine_version \
-             FROM _yapstack_crypto_quarantine ORDER BY changeset_seq",
-        )?;
-        let v = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        v
-    };
-
     let mut report = QuarantineRetryReport::default();
-    for (id, seq, author, client_seq, ciphertext, schema_version, engine_version) in rows {
-        // Reconstruct the wire shape and re-run the exact decode path. A malformed stored
-        // author UUID is itself a permanent decode failure (kept, never a hard error).
-        let Ok(author_client_id) = uuid::Uuid::parse_str(&author) else {
-            report.still_failing += 1;
-            continue;
-        };
-        let pc = yapstack_common::sync::PulledChange {
-            changeset_seq: seq,
-            client_id: author_client_id,
-            client_seq,
-            ciphertext,
-            schema_version,
-            engine_version,
-        };
-        match decode_pulled_changeset(cipher, &pc) {
-            Ok(cs) => {
-                merge_changeset(conn, &cs)?;
-                conn.execute("DELETE FROM _yapstack_crypto_quarantine WHERE id=?1", [id])?;
+    let (mut after, mut refused) = (0, None);
+    while let Some((id, tried)) = try_next_unreadable(conn, cipher, after)? {
+        after = id;
+        match tried {
+            Tried::Merged => {
                 report.recovered += 1;
+                if report.recovered.is_multiple_of(PULL_PACE_EVERY) {
+                    std::thread::sleep(PULL_PACE_SLEEP);
+                }
             }
-            Err(_) => report.still_failing += 1,
+            Tried::Unreadable => report.still_failing += 1,
+            Tried::Refused(e) => refused = refused.or(Some(e)),
         }
     }
-    Ok(report)
+    refused.map_or(Ok(report), Err)
+}
+
+/// What came of trying one quarantined changeset again. All but `Merged` stay set aside.
+enum Tried {
+    Merged,
+    Unreadable,
+    /// It opened, and the library didn't take it.
+    Refused(SyncError),
+}
+
+/// Try the first quarantined changeset after row `after`. Rows are read one at a time, because
+/// there can be a whole library of them.
+fn try_next_unreadable(
+    conn: &Connection,
+    cipher: &ChangesetCipher,
+    after: i64,
+) -> Result<Option<(i64, Tried)>, SyncError> {
+    let next = conn
+        .prepare_cached(
+            "SELECT id, changeset_seq, author_client_id, client_seq, ciphertext, schema_version, \
+             engine_version FROM _yapstack_crypto_quarantine WHERE id > ?1 ORDER BY id LIMIT 1",
+        )?
+        .query_row([after], |r| {
+            let author: String = r.get(2)?;
+            let change = uuid::Uuid::parse_str(&author).ok().map(|client_id| {
+                Ok::<_, rusqlite::Error>(yapstack_common::sync::PulledChange {
+                    changeset_seq: r.get(1)?,
+                    client_id,
+                    client_seq: r.get(3)?,
+                    ciphertext: r.get(4)?,
+                    schema_version: r.get(5)?,
+                    engine_version: r.get(6)?,
+                })
+            });
+            Ok((r.get::<_, i64>(0)?, change.transpose()?))
+        })
+        .optional()?;
+    let Some((id, change)) = next else {
+        return Ok(None);
+    };
+    // A malformed stored author UUID is itself a permanent decode failure.
+    let Some(Ok(changes)) = change.map(|c| decode_pulled_changeset(cipher, &c)) else {
+        return Ok(Some((id, Tried::Unreadable)));
+    };
+    match merge_changeset(conn, &changes) {
+        Ok(_) => {
+            conn.execute("DELETE FROM _yapstack_crypto_quarantine WHERE id=?1", [id])?;
+            Ok(Some((id, Tried::Merged)))
+        }
+        // The next one would wait just as long.
+        Err(e) if crate::audio::is_busy_error(&e) => Err(e),
+        Err(e) => Ok(Some((id, Tried::Refused(e)))),
+    }
+}
+
+/// How far [`retry_quarantine_with_new_keys`] got, kept across restarts.
+const K_QUARANTINE_TRIED: &str = "crypto_quarantine_tried";
+
+struct TriedSoFar {
+    /// Every row up to this one was tried.
+    through: i64,
+    /// The first of them that opened and couldn't be merged, or 0.
+    refused: i64,
+    /// With these keys ([`ChangesetCipher::key_names`]).
+    keys: String,
+}
+
+impl TriedSoFar {
+    /// Starts over if the keys are others.
+    fn load(conn: &Connection, keys: String) -> Result<Self, SyncError> {
+        let saved = state::get_meta(conn, K_QUARANTINE_TRIED)?;
+        let same = saved.as_deref().and_then(|s| {
+            let mut parts = s.splitn(3, ' ');
+            let (through, refused) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+            (parts.next()? == keys).then_some((through, refused))
+        });
+        let (through, refused) = same.unwrap_or_default();
+        Ok(Self {
+            through,
+            refused,
+            keys,
+        })
+    }
+
+    fn save(&self, conn: &Connection) -> Result<(), SyncError> {
+        let Self {
+            through,
+            refused,
+            keys,
+        } = self;
+        let now = format!("{through} {refused} {keys}");
+        if state::get_meta(conn, K_QUARANTINE_TRIED)?.as_ref() == Some(&now) {
+            return Ok(());
+        }
+        state::set_meta(conn, K_QUARANTINE_TRIED, &now)
+    }
+}
+
+fn newest_unreadable(conn: &Connection) -> Result<i64, SyncError> {
+    let sql = "SELECT coalesce(max(id), 0) FROM _yapstack_crypto_quarantine";
+    Ok(conn.query_row(sql, [], |r| r.get(0))?)
+}
+
+/// Try the unreadable changes again if the keys are others than at the last try (CRYPTO_SPEC
+/// §16.9): a change can arrive before the device follows the key change it was sealed after.
+/// Every cycle does this, because where a key is added no library is open.
+///
+/// Returns the first change that opened and couldn't be merged. It alone is tried in every
+/// cycle; once it merges, those after it are tried again too.
+async fn retry_quarantine_with_new_keys(
+    conn: &Connection,
+    cipher: &ChangesetCipher,
+    report: &mut DrainReport,
+) -> Result<Option<SyncError>, SyncError> {
+    let Some(keys) = cipher.key_names() else {
+        return Ok(None);
+    };
+    ensure_crypto_quarantine_table(conn)?;
+    if newest_unreadable(conn)? == 0 {
+        return Ok(None);
+    }
+    let mut so_far = TriedSoFar::load(conn, keys)?;
+    let mut error = None;
+    if so_far.refused > 0 {
+        match try_next_unreadable(conn, cipher, so_far.refused - 1)? {
+            Some((id, Tried::Refused(e))) if id == so_far.refused => error = Some(e),
+            tried => {
+                report.applied += usize::from(matches!(tried, Some((_, Tried::Merged))));
+                so_far.through = so_far.refused;
+                so_far.refused = 0;
+            }
+        }
+    }
+    let mut merged_since_pause = 0;
+    while let Some((id, tried)) = try_next_unreadable(conn, cipher, so_far.through)? {
+        so_far.through = id;
+        match tried {
+            Tried::Merged => {
+                report.applied += 1;
+                merged_since_pause += 1;
+            }
+            Tried::Unreadable => {}
+            Tried::Refused(e) => {
+                tracing::warn!(
+                    target: "yapstack::sync",
+                    error = %e,
+                    "an unreadable change opens with the new keys, but couldn't be merged"
+                );
+                if so_far.refused == 0 {
+                    so_far.refused = id;
+                }
+                error = error.or(Some(e));
+            }
+        }
+        tokio::task::yield_now().await;
+        // As in `pull_direction`.
+        if merged_since_pause >= PULL_PACE_EVERY {
+            merged_since_pause = 0;
+            so_far.save(conn)?;
+            tokio::time::sleep(PULL_PACE_SLEEP).await;
+        }
+    }
+    // The next one set aside gets the number after the newest that is left.
+    so_far.through = newest_unreadable(conn)?;
+    so_far.save(conn)?;
+    Ok(error)
 }
 
 /// Split `rows` into bounded chunks (each ≤ [`CHUNK_ROWS`] rows AND ≤
@@ -1362,9 +1498,9 @@ async fn push_direction<T: SyncTransport + ?Sized>(
 /// (the quarantined seq counts as PROCESSED, R12) and later changesets merge in order. The
 /// count of quarantined changesets surfaces as a PERSISTENT, non-dismissable warning
 /// ([`crypto_quarantine_pending`], per-cycle delta on `DrainReport::crypto_quarantined`) — a
-/// potential tamper/corruption signal that must stay visible. A manual
-/// [`retry_crypto_quarantine`] re-attempts decryption once the key is right (key-epoch
-/// recovery). Only the short non-sensitive stage `detail` is retained — never key or plaintext
+/// potential tamper/corruption signal that must stay visible. They are tried again when the
+/// device gets another key ([`retry_quarantine_with_new_keys`]), or by hand
+/// ([`retry_crypto_quarantine`]). Only the short non-sensitive stage `detail` is retained — never key or plaintext
 /// material.
 async fn pull_direction<T: SyncTransport + ?Sized>(
     conn: &Connection,
@@ -1374,6 +1510,8 @@ async fn pull_direction<T: SyncTransport + ?Sized>(
     report: &mut DrainReport,
     on_progress: &mut dyn FnMut(Progress),
 ) -> Result<(), SyncError> {
+    // Before a recovery can finish: it sends back what is in the library by then.
+    let refused = retry_quarantine_with_new_keys(conn, cipher, report).await?;
     let mut merged_since_pause = 0usize;
     let mut recovery_tip = None;
     loop {
@@ -1490,7 +1628,8 @@ async fn pull_direction<T: SyncTransport + ?Sized>(
             recovery_tip = Some(start_recovery(conn, transport, on_progress).await?);
             continue;
         }
-        return Ok(());
+        // Reported only now: the pull went on, but isn't complete without that change.
+        return refused.map_or(Ok(()), Err);
     }
 }
 
@@ -4931,6 +5070,63 @@ mod tests {
         assert_eq!(staged.len(), 2);
         assert!(staged.iter().all(|r| r.pk == fits));
         assert_eq!(held::held_rows(conn).unwrap().len(), 1);
+    }
+
+    /// An unsent entry with such a row that no key opens is dropped before anyone can see what is
+    /// in it, so the recovery that follows is the first to find the row.
+    #[test]
+    fn a_recovery_holds_a_row_too_big_to_push_whole_too() {
+        let dev = CrsqlDb::open_in_memory().unwrap();
+        let conn = dev.conn();
+        conn.execute_batch(
+            "CREATE TABLE kv(id TEXT PRIMARY KEY NOT NULL, first TEXT, second TEXT); \
+             SELECT crsql_as_crr('kv');",
+        )
+        .unwrap();
+        let insert = "INSERT INTO kv(id, first, second) VALUES (?1, ?2, ?3)";
+        conn.execute(insert, ["fits", "a", "b"]).unwrap();
+        // Read in different pieces.
+        let piece = "x".repeat(CAPTURE_READ_BYTES);
+        let too_big = "x".repeat(held::MAX_ROW_BYTES);
+        conn.execute(insert, ["big", &piece, &too_big]).unwrap();
+        let captured = crate::change::max_local_db_version(conn).unwrap();
+        state::ensure_meta_table(conn).unwrap();
+        state::set_push_watermark(conn, captured).unwrap();
+        relay_history::send_whole_library(conn).unwrap();
+
+        let cid = state::client_id(conn).unwrap();
+        let cipher = f1_cipher();
+        let (sv, ev) = (SYNC_SCHEMA_VERSION as i32, CRSQLITE_ENGINE_VERSION as i32);
+        resend_missing(conn, &cipher, cid, sv, ev).unwrap();
+        let fits: Vec<u8> = conn
+            .query_row("SELECT crsql_pack_columns('fits')", [], |r| r.get(0))
+            .unwrap();
+        let staged = captured_rows(conn, &cipher, cid);
+        assert_eq!(staged.len(), 2);
+        assert!(staged.iter().all(|r| r.pk == fits));
+        assert_eq!(held::held_rows(conn).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_recovery_leaves_a_write_since_the_capture_to_the_next_capture() {
+        let dev = CrsqlDb::open_in_memory().unwrap();
+        make_kv(&dev);
+        let conn = dev.conn();
+        let cid = state::client_id(conn).unwrap();
+        let cipher = f1_cipher();
+        let (sv, ev) = (SYNC_SCHEMA_VERSION as i32, CRSQLITE_ENGINE_VERSION as i32);
+        let insert = "INSERT INTO kv(id, v) VALUES (?1, 'v')";
+        conn.execute(insert, ["captured"]).unwrap();
+        enqueue_local(conn, &cipher, cid, sv, ev).unwrap();
+        let before = captured_rows(conn, &cipher, cid).len();
+        conn.execute(insert, ["since"]).unwrap();
+        relay_history::send_whole_library(conn).unwrap();
+        resend_missing(conn, &cipher, cid, sv, ev).unwrap();
+        // The captured note again, and no more.
+        assert_eq!(captured_rows(conn, &cipher, cid).len(), 2 * before);
+        enqueue_local(conn, &cipher, cid, sv, ev).unwrap();
+        // The new one, once.
+        assert_eq!(captured_rows(conn, &cipher, cid).len(), 3 * before);
     }
 
     #[test]

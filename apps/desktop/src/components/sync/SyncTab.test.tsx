@@ -179,8 +179,40 @@ describe("SyncTab — build without the sync feature", () => {
     expect(within(alert).getByText("corrupt session wrapping-key entry")).toBeInTheDocument();
     expect(screen.getByText(SETUP_QUESTION)).toBeInTheDocument();
     vi.mocked(useAppStore.getState().refreshSyncStatus).mockClear();
+    const { invoke } = await import("@tauri-apps/api/core");
     await userEvent.click(within(alert).getByRole("button", { name: "Try again" }));
-    expect(useAppStore.getState().refreshSyncStatus).toHaveBeenCalledOnce();
+    await waitFor(() => expect(useAppStore.getState().refreshSyncStatus).toHaveBeenCalledOnce());
+    expect(invoke).toHaveBeenCalledWith("sync_try_storage_again");
+  });
+});
+
+describe("SyncTab — password storage that can't be read", () => {
+  const UNREADABLE = "Couldn't read this device's password storage. Try again.";
+
+  it.each([
+    ["with sync on", true],
+    ["with sync off", false],
+  ])("%s, says so, and Try again reads it again", async (_, syncEnabled) => {
+    setup({ email: "user@example.com" });
+    const { invoke } = await import("@tauri-apps/api/core");
+    let readable = false;
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "sync_try_storage_again") readable = true;
+      if (cmd !== "sync_status") return null;
+      if (!readable) throw UNREADABLE;
+      return makeStatus({ syncEnabled });
+    });
+    useAppStore.setState({
+      refreshSyncStatus: realActions.refreshSyncStatus,
+      setSyncStatus: realActions.setSyncStatus,
+      syncConfig: { ...useAppStore.getState().syncConfig, syncEnabled },
+    });
+    render(<SyncTab />);
+    expect(await screen.findByText(UNREADABLE)).toBeInTheDocument();
+    expect(invoke).not.toHaveBeenCalledWith("sync_try_storage_again");
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByText(UNREADABLE)).not.toBeInTheDocument());
+    expect(invoke).toHaveBeenCalledWith("sync_try_storage_again");
   });
 });
 
@@ -551,6 +583,7 @@ describe("SyncTab — on", () => {
       await userEvent.click(screen.getByRole("button", { name: "Try again" }));
       expect(await screen.findByText("Your Relay didn't answer in time.")).toBeInTheDocument();
       expect(useAppStore.getState().resetProbe).not.toHaveBeenCalled();
+      expect(invoke).toHaveBeenCalledWith("sync_try_storage_again");
     });
 
     it("Try again clears an old failed check once the Relay answers", async () => {

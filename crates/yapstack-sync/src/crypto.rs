@@ -17,6 +17,7 @@ use rand::RngCore;
 use uuid::Uuid;
 use yapstack_crypto::aead::{lp, open_committing, open_standard, seal_committing, seal_standard};
 use yapstack_crypto::rotation::Keyring;
+use yapstack_crypto::sign::roster_signing_key;
 use yapstack_crypto::{CryptoError, DOMAIN_CHANGESET, VERSION};
 
 use crate::SyncError;
@@ -141,6 +142,21 @@ impl ChangesetCipher {
     pub fn with_every_key(mut self) -> Self {
         self.has_every_key = true;
         self
+    }
+
+    /// Names the keys this opens with and gives none away: for each one its epoch and the public
+    /// key that checks the device lists it signs (§7.2). `None` without an earlier key.
+    pub(crate) fn key_names(&self) -> Option<String> {
+        self.older.newest_first().next()?;
+        let names = std::iter::once(self.current())
+            .chain(self.older.newest_first())
+            .map(|(epoch, key)| {
+                let public = roster_signing_key(key).verifying_key().to_bytes();
+                let hex: String = public.iter().map(|b| format!("{b:02x}")).collect();
+                format!("{epoch}:{hex} ")
+            })
+            .collect();
+        Some(names)
     }
 
     pub(crate) fn has_every_key(&self) -> bool {

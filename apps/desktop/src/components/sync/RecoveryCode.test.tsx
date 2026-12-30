@@ -180,6 +180,24 @@ describe("the recovery code's row", () => {
     }
   });
 
+  // The status is the app's own question: it doesn't ask for the password storage again.
+  it("Try again asks for the password storage first", async () => {
+    app.status.problem = { reason: "failed", message: "This device's saved sign-in couldn't be read." };
+    show();
+    const again = await screen.findByRole("button", {
+      name: "Try again to check the recovery code",
+    });
+    invokeMock.mockClear();
+    app.status.problem = null;
+    await userEvent.click(again);
+    expect(await screen.findByRole("button", { name: "Replace recovery code" })).toBeEnabled();
+    const asked = invokeMock.mock.calls.map(([cmd]) => cmd);
+    expect(asked).toContain("sync_try_storage_again");
+    expect(asked.indexOf("sync_try_storage_again")).toBeLessThan(
+      asked.indexOf("sync_recovery_code_status"),
+    );
+  });
+
   it.each<[RecoveryCodeStop, string]>([
     [{ reason: "signedOut" }, "Your sign-in expired. Sign in again to replace the code."],
     [{ reason: "failed", message: "Couldn't open the keychain." }, "Couldn't open the keychain."],

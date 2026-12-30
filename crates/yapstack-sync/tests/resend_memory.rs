@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Comparing a whole library with a relay reads it in pieces (CRYPTO_SPEC §16.9). In its own
-//! binary because it counts everything the process allocates.
+//! Comparing a whole library with a relay, and trying unreadable changes again, go in pieces
+//! (CRYPTO_SPEC §16.9). In its own binary because it counts everything the process allocates.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine as _;
 use rusqlite::Connection;
 use uuid::Uuid;
-use yapstack_common::sync::{CompletenessResponse, PullResponse, PushRequest, PushResponse};
+use yapstack_common::sync::{
+    CompletenessResponse, PullResponse, PushChange, PushRequest, PushResponse,
+};
+use yapstack_crypto::rotation::Keyring;
 use yapstack_sync::crypto::ChangesetCipher;
 use yapstack_sync::transport::{MockRelay, SyncTransport};
 use yapstack_sync::{
@@ -130,16 +135,72 @@ async fn peak_of_staging(segments: u32) -> usize {
     peak
 }
 
+/// One test at a time: the count is for the whole process.
+static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// It takes 108 MiB for any library, so more than this means it grows with the library.
 const LIMIT: usize = 160 << 20;
 
 #[tokio::test]
 async fn a_library_is_staged_in_pieces() {
+    let _turn = TURN.lock().await;
     assert!(peak_of_staging(25_000).await < LIMIT);
 }
 
 #[tokio::test]
 #[ignore = "large: cargo test --release -p yapstack-sync --test resend_memory -- --ignored --nocapture"]
 async fn a_library_of_90_000_segments_is_staged_in_pieces() {
+    let _turn = TURN.lock().await;
     assert!(peak_of_staging(90_000).await < LIMIT);
+}
+
+/// 64 changes of 1 MiB were set aside, and the device gets their key.
+#[tokio::test]
+async fn unreadable_changes_are_tried_again_one_at_a_time() {
+    let _turn = TURN.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let writer = support::synced_library(&dir.path().join("writer.db"), i64::MAX);
+    writer
+        .conn()
+        .execute(
+            "INSERT INTO sessions (id, title, source) VALUES ('s', ?1, 'Mic')",
+            ["x".repeat(1 << 20)],
+        )
+        .unwrap();
+    let change = yapstack_sync::change::read_local_changes_since(writer.conn(), 0)
+        .unwrap()
+        .encode();
+    let cipher = |key, epoch| {
+        let (schema, engine) = (SYNC_SCHEMA_VERSION, CRSQLITE_ENGINE_VERSION);
+        ChangesetCipher::new([key; 32], epoch, Uuid::nil(), schema, engine)
+    };
+    let author = Uuid::from_u128(1);
+    let relay = MockRelay::new();
+    for client_seq in 1..=64 {
+        let sealed = cipher(8, 1).encrypt(author, client_seq, &change).unwrap();
+        let change = PushChange {
+            client_id: author,
+            client_seq,
+            ciphertext: B64.encode(sealed),
+            schema_version: 1,
+            engine_version: 1,
+        };
+        let changes = vec![change];
+        relay.push(PushRequest { changes }).await.unwrap();
+    }
+
+    let db = support::synced_library(&dir.path().join("library.db"), i64::MAX);
+    let me = Uuid::from_u128(2);
+    let report = outbox::drain_once(db.conn(), &cipher(7, 0), &relay, me, 1, 1).await;
+    assert_eq!(report.unwrap().crypto_quarantined, 64);
+    let mut earlier = Keyring::new();
+    earlier.add(0, &[7; 32]);
+    let followed = cipher(8, 1).with_older_keys(earlier);
+    let before = NOW.load(Ordering::Relaxed);
+    PEAK.store(before, Ordering::Relaxed);
+    let report = outbox::drain_once(db.conn(), &followed, &relay, me, 1, 1).await;
+    let peak = PEAK.load(Ordering::Relaxed) - before;
+    assert_eq!(report.unwrap().applied, 64);
+    println!("{} MiB at most", peak >> 20);
+    assert!(peak < 32 << 20, "{} MiB", peak >> 20);
 }

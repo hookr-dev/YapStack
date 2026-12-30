@@ -388,6 +388,10 @@ export const syncCommands = {
 
   status: (): Promise<SyncStatus> => invoke("sync_status"),
 
+  /** The person clicked Try again: read the password storage again if that failed, which may
+   *  bring up the system's prompt, and start sync if it waits for that. */
+  tryStorageAgain: (): Promise<void> => invoke("sync_try_storage_again"),
+
   /** Create account: derive keys, generate + wrap the vault key, store it in the
    *  OS keychain, self-enroll the epoch-0 roster (§3.2 C2). Returns the
    *  one-time recovery code for forced capture. */
@@ -519,7 +523,8 @@ export const syncCommands = {
   /** New computer: stop the pairing. */
   pairNewCancel: (): Promise<void> => invoke("sync_pair_new_cancel"),
 
-  /** New computer: the question that waits for an answer before anything syncs. */
+  /** New computer: the question that waits for an answer before anything syncs; null when none
+   *  does. Rejects when the password storage can't be read, so nobody knows. */
   pairedQuestion: (): Promise<PairedQuestion | null> => invoke("sync_paired_question"),
 
   /** New computer: Yes. Signs this computer in; sync is then turned on. Rejects with a
