@@ -4,6 +4,8 @@
 use super::*;
 #[cfg(test)]
 pub(super) use yapstack_sync_client::relay::DECLINED_ON_ANOTHER_DEVICE;
+#[cfg(test)]
+pub(super) use yapstack_sync_client::remembered::account_entry;
 
 // ----- What the relay offers -----
 
@@ -161,87 +163,53 @@ pub(super) async fn decline_device(
     Ok(build_status_dto(&load_session()?.unwrap_or(session)).await)
 }
 
-// ----- A declined device -----
+// ----- What is remembered: the shared functions on this app's store -----
 
-pub(super) fn account_entry(prefix: &str, server_url: &str, email: &str) -> String {
-    let anchor = anchor_account_name(server_url, email);
-    format!(
-        "{prefix}{}",
-        anchor
-            .strip_prefix(KEYCHAIN_ACCOUNT_ANCHOR_PREFIX)
-            .unwrap_or(&anchor)
-    )
-}
-
-/// Remembers that the relay refused this device's renewal because its request was declined,
-/// so that the page still says so once the sign-in is gone, and after a restart.
 pub(super) fn mark_declined(s: &Session) -> Result<(), String> {
-    store_set(
-        &account_entry(DECLINED_PREFIX, &s.server_url, &s.email),
-        &s.client_id.to_string(),
-    )
+    remembered::mark_declined(&DesktopStore, s)
 }
 
 pub(super) fn was_declined(s: &Session) -> Result<bool, String> {
-    Ok(
-        store_get(&account_entry(DECLINED_PREFIX, &s.server_url, &s.email))?
-            .is_some_and(|id| id == s.client_id.to_string()),
-    )
+    remembered::was_declined(&DesktopStore, s)
 }
 
-/// A new sign-in is a new request.
-pub(super) fn clear_declined(server_url: &str, email: &str) -> Result<(), String> {
-    store_delete(
-        &account_entry(DECLINED_PREFIX, server_url, email),
-        DELETE_REASON_OVERWRITE,
-    )
-}
-
-const DECLINED_PREFIX: &str = "declined-v1:";
-
-// ----- A removed device -----
-
-/// Remembers that this device was removed by another device (SYNC_SPEC §15.D), so that the
-/// page still says so once its sign-in can't be renewed, and after a restart.
 pub(super) fn mark_removed(s: &Session) -> Result<(), String> {
-    store_set(
-        &account_entry(REMOVED_PREFIX, &s.server_url, &s.email),
-        &s.client_id.to_string(),
-    )
+    remembered::mark_removed(&DesktopStore, s)
 }
 
 pub(super) fn was_removed(s: &Session) -> Result<bool, String> {
-    Ok(
-        store_get(&account_entry(REMOVED_PREFIX, &s.server_url, &s.email))?
-            .is_some_and(|id| id == s.client_id.to_string()),
-    )
+    remembered::was_removed(&DesktopStore, s)
 }
 
 pub(super) fn clear_removed(server_url: &str, email: &str) -> Result<(), String> {
-    store_delete(
-        &account_entry(REMOVED_PREFIX, server_url, email),
-        DELETE_REASON_OVERWRITE,
-    )
+    remembered::clear_removed(&DesktopStore, server_url, email)
 }
 
-const REMOVED_PREFIX: &str = "removed-v1:";
-
-/// A new sign-in is a new request: it was neither declined nor removed.
 pub(super) fn clear_refusals(server_url: &str, email: &str) -> Result<(), String> {
-    clear_declined(server_url, email)?;
-    clear_removed(server_url, email)
+    remembered::clear_refusals(&DesktopStore, server_url, email)
 }
 
-/// Forgetting an account on this device also forgets that it was declined or removed there
-/// which devices it noticed, and what it knew of the recovery code.
 pub(super) fn forget_notices(server_url: &str, email: &str) -> Result<(), String> {
-    clear_refusals(server_url, email)?;
-    recovery_code::forget_recovery_code_notices(server_url, email)?;
-    store_delete(
-        &account_entry(ADDED_PREFIX, server_url, email),
-        DELETE_REASON_OVERWRITE,
-    )
+    remembered::forget_notices(&DesktopStore, server_url, email)
 }
+
+pub(super) fn added_devices(s: &Session) -> Result<Vec<AddedDevice>, String> {
+    remembered::added_devices(&DesktopStore, s)
+}
+
+pub(super) fn note_added(
+    s: &Session,
+    before: Option<&[AnchorMember]>,
+    now: &[AnchorMember],
+) -> Result<(), String> {
+    remembered::note_added(&DesktopStore, s, before, now)
+}
+
+pub(super) fn dismiss_added(fingerprint: &str) -> Result<(), String> {
+    remembered::dismiss_added(&DesktopStore, fingerprint)
+}
+
+// ----- A refused renewal -----
 
 /// The relay refused a renewal. If it says another device removed this one, remember that.
 /// If it says the request was declined, and the signed list doesn't hold this device's own
@@ -285,67 +253,6 @@ pub(super) fn sign_out_at_relay(s: &Session) {
 }
 
 // ----- A device was added -----
-
-const ADDED_PREFIX: &str = "added-devices-v1:";
-
-pub(super) fn added_devices(s: &Session) -> Result<Vec<AddedDevice>, String> {
-    store_get(&account_entry(ADDED_PREFIX, &s.server_url, &s.email))?
-        .map(|json| serde_json::from_str(&json).map_err(|e| e.to_string()))
-        .transpose()
-        .map(Option::unwrap_or_default)
-}
-
-fn store_added(s: &Session, added: &[AddedDevice]) -> Result<(), String> {
-    let name = account_entry(ADDED_PREFIX, &s.server_url, &s.email);
-    if added.is_empty() {
-        return store_delete(&name, DELETE_REASON_OVERWRITE);
-    }
-    store_set(
-        &name,
-        &serde_json::to_string(added).map_err(|e| e.to_string())?,
-    )
-}
-
-/// After a list read from the relay was verified and saved: every member that the list saved
-/// before it didn't have gets a notice. With no members saved before, as on the first read after
-/// an update and on a new device's own first read, nothing is shown. Lists this device signed
-/// itself don't come here.
-pub(super) fn note_added(
-    s: &Session,
-    before: Option<&[AnchorMember]>,
-    now: &[AnchorMember],
-) -> Result<(), String> {
-    let Some(before) = before else {
-        return Ok(());
-    };
-    let mut added = added_devices(s)?;
-    let len = added.len();
-    for m in now {
-        let new = !before.iter().any(|b| b.fingerprint == m.fingerprint);
-        let own = s.device_fingerprint.as_deref() == Some(m.fingerprint.as_str());
-        if new && !own && !added.iter().any(|a| a.fingerprint == m.fingerprint) {
-            added.push(AddedDevice {
-                name: m.label.clone(),
-                fingerprint: m.fingerprint.clone(),
-            });
-        }
-    }
-    if added.len() == len {
-        return Ok(());
-    }
-    store_added(s, &added)
-}
-
-pub(super) fn dismiss_added(fingerprint: &str) -> Result<(), String> {
-    let s = load_session()?.ok_or_else(|| "Sign in first.".to_string())?;
-    // Under the lock that saving a list takes, so a notice noted meanwhile isn't lost.
-    let _guard = session_store_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let mut added = added_devices(&s)?;
-    added.retain(|a| a.fingerprint != fingerprint);
-    store_added(&s, &added)
-}
 
 /// When sync starts and every 15 minutes while it runs: read and verify the signed list, so a
 /// device added elsewhere is noticed (§15.9). Pairing adds devices that never wait.

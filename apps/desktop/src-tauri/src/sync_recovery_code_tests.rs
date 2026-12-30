@@ -456,6 +456,23 @@ async fn a_device_that_may_not_is_told_why() {
     assert_eq!(refused(Some(PASSWORD)).await, Stop::SignedOut);
 }
 
+/// Storage that can't be read while the sign-in is renewed is not a relay out of reach, and it
+/// doesn't make the code that was shown void.
+#[tokio::test]
+async fn a_renewal_without_readable_storage_says_so() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let _relay = device();
+    let s = load_session().unwrap().unwrap();
+    storage_gate::before_command("sync_activate_recovery_code");
+    REFUSE_READS.store(true, Ordering::SeqCst);
+    let denied = recovery_code::renew(&s).await.unwrap_err();
+    REFUSE_READS.store(false, Ordering::SeqCst);
+    storage_gate::before_command("sync_activate_recovery_code");
+    clear_session().unwrap();
+    assert_eq!(denied, Stop::failed(cache::STORAGE_UNREADABLE));
+    assert!(denied.can_retry());
+}
+
 #[tokio::test]
 async fn a_relay_without_the_route_or_out_of_reach_says_so() {
     let _slot = tests::SESSION_SLOT.lock().await;

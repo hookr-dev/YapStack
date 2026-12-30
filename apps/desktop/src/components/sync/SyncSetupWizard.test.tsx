@@ -606,6 +606,48 @@ describe("SyncSetupWizard — sign in", () => {
     ).toBeInTheDocument();
   });
 
+  it.each([{ closes: true }, { closes: false }])(
+    "a new password that fails says so once: closes=$closes",
+    async ({ closes }) => {
+      const { dialog } = atAccount();
+      await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
+      let fail = (_: string) => {};
+      invokeMock.mockImplementation(async (cmd: string) => {
+        if (cmd === "sync_login_begin") return { saltMismatch: false };
+        if (cmd === "sync_recover") return makeStatus({ roster: [SELF, PEER] });
+        if (cmd === "sync_change_password") await new Promise((_, reject) => (fail = reject));
+        return null;
+      });
+      vi.mocked(toast.error).mockClear();
+      await userEvent.type(within(dialog()).getByLabelText("Email"), "user@example.com");
+      await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
+      await userEvent.click(
+        await within(dialog()).findByRole("button", { name: /Forgot your password/ }),
+      );
+      await userEvent.type(
+        within(dialog()).getByLabelText("Recovery code"),
+        "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567",
+      );
+      await userEvent.click(within(dialog()).getByRole("button", { name: /Recover/ }));
+      const next = await within(dialog()).findByLabelText("New password");
+      const confirm = within(dialog()).getByLabelText("Confirm new password");
+      await userEvent.type(next, "fresh-secret-1");
+      // The second Enter doesn't send it again, and nothing typed now would count.
+      await userEvent.type(confirm, "fresh-secret-1{Enter}{Enter}");
+      const sent = invokeMock.mock.calls.filter(([cmd]) => cmd === "sync_change_password");
+      expect(sent).toHaveLength(1);
+      expect(next).toHaveAttribute("readonly");
+      expect(confirm).toHaveAttribute("readonly");
+
+      if (closes) cleanup();
+      await act(async () => fail("Couldn't reach your Relay. Check your connection and try again."));
+      expect(toast.error).toHaveBeenCalledTimes(closes ? 1 : 0);
+      if (closes) return;
+      expect(within(dialog()).getByRole("alert")).toHaveTextContent("Couldn't reach your Relay");
+      expect(confirm).not.toHaveAttribute("readonly");
+    },
+  );
+
   it("hard-stops on a salt mismatch and never shows the password field", async () => {
     const { dialog } = atAccount();
     await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));

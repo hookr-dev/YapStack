@@ -138,6 +138,8 @@ async fn call(app: &AppHandle, request: &Value) -> Result<Value, String> {
     let values = || request["values"].as_array().cloned().unwrap_or_default();
     let runtime = || app.state::<SyncRuntimeState>();
     let db = || app.state::<DbServiceState>();
+    // As in the app, where every command comes through `noting_the_person`.
+    storage_gate::before_command(&text("call")?);
     match text("call")?.as_str() {
         "db_execute" => to_json(db_service::db_execute(db(), text("query")?, values()).await?),
         "db_select" => to_json(db_service::db_select(db(), text("query")?, values()).await?),

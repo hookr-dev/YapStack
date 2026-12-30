@@ -21,6 +21,7 @@ import {
   formatBytes,
   isCommandNotFound,
   isSelfPending,
+  passwordChange,
   syncCommands,
   type AudioCacheStats,
   type DeviceRosterEntry,
@@ -128,7 +129,7 @@ export function SyncTab() {
     syncCommands
       .pairedQuestion()
       .then((q) => live && setPairedWaiting(!!q))
-      .catch(() => live && setPairedWaiting(false));
+      .catch(() => {}); // not known, so what the page says stays
     return () => {
       live = false;
     };
@@ -352,7 +353,10 @@ function stageOf(status: SyncStatus | null, devices: KnownDevices): SyncStage {
 
 /** The saved sign-in couldn't be read, so "signed out" below may be wrong. */
 function StatusCheckFailed({ reason, onRetry }: { reason: string; onRetry: () => Promise<void> }) {
-  const retry = useAttempt(onRetry);
+  const retry = useAttempt(async () => {
+    await syncCommands.tryStorageAgain();
+    await onRetry();
+  });
   return (
     <SettingsSection id="sync">
       <div role="alert">
@@ -518,8 +522,24 @@ function ChangePasswordDialog() {
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [next2, setNext2] = useState("");
-  const [busy, setBusy] = useState(false);
+  // One change at a time, also when this was left and opened again meanwhile.
+  const [running] = useState(passwordChange);
+  const [busy, setBusy] = useState(running !== null);
+  useEffect(() => void running?.then(() => setBusy(false)), [running]);
   const [error, setError] = useState<string | null>(null);
+  // Without a connection a change can take minutes, so the dialog can be closed meanwhile.
+  const closed = useRef(true);
+  useEffect(
+    () => () => {
+      closed.current = true;
+    },
+    [],
+  );
+  const show = (o: boolean) => {
+    closed.current = !o;
+    setOpen(o);
+    if (!o && !busy) reset();
+  };
   const valid = current.length > 0 && next.length >= 8 && next === next2;
   const reset = () => {
     setCurrent("");
@@ -533,10 +553,18 @@ function ChangePasswordDialog() {
     try {
       await syncCommands.changePassword(current, next);
       toast.success("Password changed.");
+      closed.current = true;
       setOpen(false);
       reset();
     } catch (e) {
-      setError(errorText(e));
+      if (closed.current) {
+        reset();
+        toast.error("Couldn't change your password", {
+          description: describeSyncError(errorText(e)).reason,
+        });
+      } else {
+        setError(errorText(e));
+      }
     } finally {
       setBusy(false);
     }
@@ -544,11 +572,7 @@ function ChangePasswordDialog() {
   return (
     <Dialog
       open={open}
-      onOpenChange={(o) => {
-        if (busy) return;
-        setOpen(o);
-        if (!o) reset();
-      }}
+      onOpenChange={show}
     >
       <DialogTrigger asChild>
         <Button size="compact" variant="secondary">
@@ -570,6 +594,7 @@ function ChangePasswordDialog() {
             </Label>
             <Input
               id="pw-current"
+              readOnly={busy}
               autoFocus
               type="password"
               autoComplete="current-password"
@@ -583,6 +608,7 @@ function ChangePasswordDialog() {
             </Label>
             <Input
               id="pw-next"
+              readOnly={busy}
               type="password"
               autoComplete="new-password"
               value={next}
@@ -595,11 +621,12 @@ function ChangePasswordDialog() {
             </Label>
             <Input
               id="pw-next-2"
+              readOnly={busy}
               type="password"
               autoComplete="new-password"
               value={next2}
               onChange={(e) => setNext2(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && valid && void submit()}
+              onKeyDown={(e) => e.key === "Enter" && valid && !busy && void submit()}
             />
             {next && next.length < 8 && (
               <p className="text-2xs text-muted-foreground">At least 8 characters.</p>
@@ -611,8 +638,8 @@ function ChangePasswordDialog() {
           <ActionError title="Couldn't change your password" reason={error} />
         </div>
         <DialogFooter>
-          <Button variant="outline" size="sm" disabled={busy} onClick={() => setOpen(false)}>
-            Cancel
+          <Button variant="outline" size="sm" onClick={() => show(false)}>
+            {busy ? "Close" : "Cancel"}
           </Button>
           <Button size="sm" disabled={!valid || busy} onClick={() => void submit()}>
             {busy && <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden />}

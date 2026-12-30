@@ -376,6 +376,10 @@ export function isCommandNotFound(err: unknown, command: string): boolean {
   return msg === `Command ${command} not found`;
 }
 
+/** Resolves when the password change that is under way ends. It can outlive the screen that
+ *  started it. */
+export let passwordChange: Promise<void> | null = null;
+
 export const syncCommands = {
   /** Typed relay probe (T025): reachability / TLS / not-a-relay are distinct classes and a
    *  version gap is advisory metadata on success. Normalizes the URL, enforces a 5s budget,
@@ -387,6 +391,10 @@ export const syncCommands = {
     invoke("sync_probe", { serverUrl }),
 
   status: (): Promise<SyncStatus> => invoke("sync_status"),
+
+  /** The person clicked Try again: read the password storage again if that failed, which may
+   *  bring up the system's prompt, and start sync if it waits for that. */
+  tryStorageAgain: (): Promise<void> => invoke("sync_try_storage_again"),
 
   /** Create account: derive keys, generate + wrap the vault key, store it in the
    *  OS keychain, self-enroll the epoch-0 roster (§3.2 C2). Returns the
@@ -431,8 +439,15 @@ export const syncCommands = {
    *  is required unless this device signed in with the recovery code in the last 15
    *  minutes. The salt, vault key and this device's tokens are unchanged; every other
    *  device is signed out by the relay and must sign in with the new password. */
-  changePassword: (currentPassword: string | null, newPassword: string): Promise<void> =>
-    invoke("sync_change_password", { currentPassword, newPassword }),
+  changePassword: (currentPassword: string | null, newPassword: string): Promise<void> => {
+    const change = invoke<void>("sync_change_password", { currentPassword, newPassword });
+    const over = () => {
+      if (passwordChange === ended) passwordChange = null;
+    };
+    const ended = change.then(over, over);
+    passwordChange = ended;
+    return change;
+  },
 
   /** Where the account's recovery code stands (CRYPTO_SPEC §16.7). This and
    *  `makeRecoveryCode` reject with a `RecoveryCodeStop`. */
@@ -519,7 +534,8 @@ export const syncCommands = {
   /** New computer: stop the pairing. */
   pairNewCancel: (): Promise<void> => invoke("sync_pair_new_cancel"),
 
-  /** New computer: the question that waits for an answer before anything syncs. */
+  /** New computer: the question that waits for an answer before anything syncs; null when none
+   *  does. Rejects when the password storage can't be read, so nobody knows. */
   pairedQuestion: (): Promise<PairedQuestion | null> => invoke("sync_paired_question"),
 
   /** New computer: Yes. Signs this computer in; sync is then turned on. Rejects with a

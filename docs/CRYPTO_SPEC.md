@@ -2801,7 +2801,7 @@ whose keys are others than at the last try, before it pulls, so no caller has to
 
 **A relay restored from before a rotation** has the old wraps, the old code and the removed device
 again. The device stops and asks for the password **in place**. The app MUST NOT ask the user to
-sign out there, as it does today (`sync_saved_list.rs`), because signing out deletes the only copy
+sign out there, as it does today (`saved_list.rs`), because signing out deletes the only copy
 of the newer keys. After the prompt of §16.2 it holds the restored key and all its earlier ones, and
 the key change, which the app offers at once with the removal, puts them all in the next keyring. It
 then uploads the recordings it has on disk again (`audio::upload_everything_again`), because the

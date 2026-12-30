@@ -80,6 +80,7 @@ export function SyncStatusCard({
         setProbeReason((e as Partial<RelayProbeError>)?.raw ?? errorText(e));
       }
     }
+    await syncCommands.tryStorageAgain();
     await refreshSyncStatus();
   });
 

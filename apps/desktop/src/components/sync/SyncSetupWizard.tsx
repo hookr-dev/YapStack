@@ -123,12 +123,13 @@ export function SyncSetupWizard({
     else if (start === "auto") {
       setStep("question");
       // A paired computer waiting for its answer, or a pairing still open, picks up there.
+      // So does one whose password storage can't be read: a question may be waiting.
       void Promise.all([
-        syncCommands.pairedQuestion().catch(() => null),
+        syncCommands.pairedQuestion().then((q) => !!q, () => true),
         syncCommands.pairNewStatus().catch(() => null),
-      ]).then(([question, pairing]) => {
+      ]).then(([waiting, pairing]) => {
         // A pairing that stopped is over: setup starts at the question again.
-        if (question || (pairing && !pairingIsOver(pairing))) {
+        if (waiting || (pairing && !pairingIsOver(pairing))) {
           setPath("pair");
           setStep((current) => (current === "question" ? "pair" : current));
         }
@@ -685,9 +686,26 @@ function AccountStep({
       }
     });
   const newPwValid = newPw.length >= 8 && newPw === newPw2;
+  const closed = useRef(false);
+  useEffect(() => {
+    closed.current = false;
+    return () => {
+      closed.current = true;
+    };
+  }, []);
   const setNewPassword = () =>
     run("Couldn't change your password", async () => {
-      await syncCommands.changePassword(null, newPw);
+      try {
+        await syncCommands.changePassword(null, newPw);
+      } catch (e) {
+        // With setup closed, only a message can say that the old password still counts.
+        if (closed.current) {
+          toast.error("Couldn't change your password", {
+            description: describeSyncError(errorText(e)).reason,
+          });
+        }
+        throw e;
+      }
       toast.success("Password changed.");
       if (recoveredStatus) await onSignedIn(recoveredStatus);
     });
@@ -743,6 +761,7 @@ function AccountStep({
             </Label>
             <Input
               id="wizard-set-password"
+              readOnly={busy}
               autoFocus
               type="password"
               autoComplete="new-password"
@@ -757,11 +776,12 @@ function AccountStep({
             </Label>
             <Input
               id="wizard-set-password-2"
+              readOnly={busy}
               type="password"
               autoComplete="new-password"
               value={newPw2}
               onChange={(e) => setNewPw2(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && newPwValid && setNewPassword()}
+              onKeyDown={(e) => e.key === "Enter" && newPwValid && !busy && setNewPassword()}
               className="h-9"
             />
             {newPw && newPw.length < 8 && (
