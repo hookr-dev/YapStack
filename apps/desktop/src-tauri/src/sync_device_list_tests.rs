@@ -2523,6 +2523,11 @@ async fn a_sign_in_that_ends_during_a_password_change_is_not_a_wrong_password() 
         // The third request can't tell any more whether the first two were about the password.
         (vec![NeverArrives, After(Sleeps)], offline.clone()),
         (vec![After(Sleeps), After(Sleeps)], offline.clone()),
+        // Only the third request came too late to tell.
+        (
+            vec![ReplyLost, Refused("401 Unauthorized"), After(Sleeps)],
+            offline.clone(),
+        ),
         (vec![After(SleepsOffline)], offline.clone()),
         (vec![ReplyLostThen(SleepsOffline)], offline.clone()),
         (vec![After(Ended)], ended.clone()),

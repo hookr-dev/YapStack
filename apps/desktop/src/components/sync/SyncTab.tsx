@@ -523,8 +523,9 @@ function ChangePasswordDialog() {
   const [next, setNext] = useState("");
   const [next2, setNext2] = useState("");
   // One change at a time, also when this was left and opened again meanwhile.
-  const [busy, setBusy] = useState(passwordChange !== null);
-  useEffect(() => void passwordChange?.then(() => setBusy(false)), []);
+  const [running] = useState(passwordChange);
+  const [busy, setBusy] = useState(running !== null);
+  useEffect(() => void running?.then(() => setBusy(false)), [running]);
   const [error, setError] = useState<string | null>(null);
   // Without a connection a change can take minutes, so the dialog can be closed meanwhile.
   const closed = useRef(true);
