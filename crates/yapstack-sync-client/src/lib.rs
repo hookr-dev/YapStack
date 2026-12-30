@@ -21,6 +21,7 @@ pub mod relay;
 pub mod remembered;
 pub mod removed;
 pub mod renewal;
+pub mod saved_list;
 pub mod secrets;
 pub mod session_file;
 pub mod sign_in;
