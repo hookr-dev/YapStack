@@ -1800,6 +1800,7 @@ pub async fn sync_remove_device(
             sign_roster_for_upload(&roster, &vault_key)?;
         match http_put_roster(
             &session,
+            &prev_roster,
             &RosterUploadRequest {
                 device_list: device_list_value,
                 signature: signature_b64,
@@ -3062,6 +3063,7 @@ pub async fn sync_recover(
             sign_roster_for_upload(&roster, &vault_key)?;
         let put = http_put_roster(
             &session,
+            &prev_roster,
             &RosterUploadRequest {
                 device_list: device_list_value,
                 signature: signature_b64,
@@ -3252,6 +3254,7 @@ pub async fn sync_approve_device(fingerprint: String) -> Result<SyncStatusDto, S
 
         let outcome = http_put_roster(
             &session,
+            &prev_roster,
             &RosterUploadRequest {
                 device_list: device_list_value,
                 signature: signature_b64,

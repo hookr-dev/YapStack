@@ -17,6 +17,8 @@ type Hook = Box<dyn FnMut() + Send>;
 struct Relay {
     list: Option<SignedRoster>,
     devices: Vec<(u128, &'static str)>,
+    /// This install's own id, listed as waiting to be let in.
+    waiting: Option<Uuid>,
     /// Answers to uploads, oldest first. Nothing left means every upload is accepted.
     uploads: Vec<Upload>,
     uploaded: Vec<u64>,
@@ -46,6 +48,9 @@ struct Relay {
     renewed_with: Vec<String>,
     /// The `date` header of every answer, if any.
     date: Option<String>,
+    /// How many reads of the list go unanswered, once `reads_answered` were answered.
+    reads_lost: usize,
+    reads_answered: usize,
     /// `GET /devices` is refused with a 401, as for an access token that ran out.
     devices_expired: bool,
 }
@@ -58,6 +63,14 @@ fn request_of(id: u128) -> Uuid {
 enum Upload {
     /// Stored, but the reply never arrives.
     ReplyLost,
+    /// Stored, but a proxy in front of the relay lost the reply.
+    ReplyLostBehindProxy,
+    /// Never arrives, so nothing is stored.
+    NeverArrives,
+    /// Overtaken by the same upload sent before it: stored by then, so its answer is a conflict.
+    Overtaken,
+    /// Another device's list is stored instead, and no reply arrives.
+    LostToAnother(SignedRoster),
     /// Another device's list was stored first.
     Conflict(SignedRoster),
     /// Refused with this code, and nothing is stored.
@@ -107,7 +120,14 @@ impl Relay {
             && !request.contains("/login/begin")
             && !request.contains("/sync/info");
         // The answer is fixed first, so the hook is what happens while it travels.
-        let reply = if request.starts_with("GET /devices/roster") {
+        let reply = if request.starts_with("GET /devices/roster")
+            && self.reads_answered == 0
+            && self.reads_lost > 0
+        {
+            self.reads_lost -= 1;
+            None
+        } else if request.starts_with("GET /devices/roster") {
+            self.reads_answered = self.reads_answered.saturating_sub(1);
             ok(signed(self.list.as_ref().unwrap()))
         } else if request.starts_with("PUT /devices/roster") {
             let sent: serde_json::Value = serde_json::from_str(body).unwrap();
@@ -124,6 +144,19 @@ impl Relay {
                 }
                 Some(Upload::ReplyLost) => {
                     self.list = Some(stored);
+                    None
+                }
+                Some(Upload::ReplyLostBehindProxy) => {
+                    self.list = Some(stored);
+                    Some(("502 Bad Gateway", serde_json::json!({})))
+                }
+                Some(Upload::NeverArrives) => None,
+                Some(Upload::Overtaken) => {
+                    self.list = Some(stored);
+                    Some(("409 Conflict", serde_json::json!({})))
+                }
+                Some(Upload::LostToAnother(other)) => {
+                    self.list = Some(other);
                     None
                 }
                 Some(Upload::Conflict(other)) => {
@@ -153,6 +186,14 @@ impl Relay {
                         "declined": declined, "request_id": request_of(*id),
                     })
                 })
+                .chain(self.waiting.map(|id| {
+                    let d = device(4);
+                    serde_json::json!({
+                        "client_id": id, "ed25519_pub": d.ed25519_pub,
+                        "label": d.label, "added_at": d.added_at,
+                        "status": "pending", "declined": false, "request_id": request_of(4),
+                    })
+                }))
                 .collect();
             ok(serde_json::json!({ "devices": devices }))
         } else if request.starts_with("GET /sync/info") {
@@ -439,36 +480,131 @@ async fn a_slower_command_does_not_put_an_older_list_back() {
     assert!(faults.is_empty(), "saved went back: {faults:?}");
 }
 
-/// A lost upload reply, and another device's upload that won the same counter, are ordinary:
-/// the next read finds a newer list and the command goes on.
+/// The commands that upload a list: approve, remove, and a sign-in with the recovery code, which
+/// adds the device itself.
+const UPLOADERS: [&str; 3] = ["approve", "remove", "recover"];
+
+/// Runs `command` on a device that knows list 7, against `relay`, which has that list.
+async fn upload_with(
+    command: &str,
+    relay: Relay,
+) -> (Result<SyncStatusDto, String>, String, Arc<Mutex<Relay>>) {
+    let known = list(7, &[1, 2]);
+    let (url, relay) = serve(Relay {
+        list: Some(known.clone()),
+        devices: vec![(3, "pending")],
+        ..relay
+    });
+    signed_in(&url, &known);
+    let result = match command {
+        "approve" => sync_approve_device(device_fingerprint(3)).await,
+        "remove" => sync_remove_device(device_fingerprint(2), PASSWORD.into()).await,
+        _ => {
+            let (_, own) = load_or_create_device_identity().unwrap();
+            relay.lock().unwrap().waiting = Some(own);
+            recover(&url).await
+        }
+    };
+    (result, url, relay)
+}
+
+/// The relay stored the list and its reply was lost, or the upload never arrived: the command
+/// finds out which, and succeeds.
 #[tokio::test]
-async fn a_lost_reply_or_a_concurrent_upload_moves_on() {
+async fn an_upload_without_a_reply_still_succeeds() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    for command in UPLOADERS {
+        for (uploads, sent) in [
+            (vec![Upload::ReplyLost], 1),
+            (vec![Upload::ReplyLostBehindProxy], 1),
+            (vec![Upload::NeverArrives], 2),
+            (vec![Upload::NeverArrives, Upload::ReplyLost], 2),
+            (vec![Upload::NeverArrives, Upload::Overtaken], 2),
+        ] {
+            let relay = Relay {
+                uploads,
+                ..Default::default()
+            };
+            let (result, url, relay) = upload_with(command, relay).await;
+            if let Err(e) = result {
+                panic!("{command}: {e}");
+            }
+            assert_eq!(relay.lock().unwrap().uploaded, vec![8; sent], "{command}");
+            assert_eq!(saved(&url), both(&served(&relay)), "{command}");
+        }
+    }
+    clear_session().unwrap();
+}
+
+/// Without a reply and without a way to find out, or when another device changed the list, the
+/// command fails, saves nothing and sends nothing over the other list.
+#[tokio::test]
+async fn an_upload_without_a_reply_overwrites_nothing() {
     let _slot = tests::SESSION_SLOT.lock().await;
     let known = list(7, &[1, 2]);
+    for command in UPLOADERS {
+        // The same counter as this device's own upload, and one past it.
+        for other in [list(8, &[1, 2, 5]), list(9, &[1, 2, 5])] {
+            let relay = Relay {
+                uploads: vec![Upload::LostToAnother(other.clone())],
+                ..Default::default()
+            };
+            let (result, url, relay) = upload_with(command, relay).await;
+            assert!(result.is_err(), "{command}");
+            assert_eq!(relay.lock().unwrap().uploaded, [8], "{command}");
+            assert_eq!(
+                fingerprint_of(&served(&relay)),
+                fingerprint_of(&other),
+                "{command}"
+            );
+            assert_eq!(saved(&url), both(&known), "{command}");
+        }
+        // No upload arrives: it is sent twice, not more.
+        let relay = Relay {
+            uploads: vec![Upload::NeverArrives, Upload::NeverArrives],
+            ..Default::default()
+        };
+        let (result, url, relay) = upload_with(command, relay).await;
+        assert!(result.is_err(), "{command}");
+        assert_eq!(relay.lock().unwrap().uploaded, [8, 8], "{command}");
+        assert_eq!(saved(&url), both(&known), "{command}");
+        // The list can't be read again. A recovery gets its first list with the sign-in.
+        let relay = Relay {
+            uploads: vec![Upload::ReplyLost],
+            reads_answered: usize::from(command != "recover"),
+            reads_lost: 1,
+            ..Default::default()
+        };
+        let (result, url, relay) = upload_with(command, relay).await;
+        assert!(result.is_err(), "{command}");
+        assert_eq!(relay.lock().unwrap().uploaded, [8], "{command}");
+        assert_eq!(saved(&url), both(&known), "{command}");
+    }
+    // The list can't be read at the start.
+    for command in ["approve", "remove"] {
+        let relay = Relay {
+            reads_lost: 1,
+            ..Default::default()
+        };
+        let (result, url, relay) = upload_with(command, relay).await;
+        assert!(result.is_err(), "{command}");
+        assert!(relay.lock().unwrap().uploaded.is_empty(), "{command}");
+        assert_eq!(saved(&url), both(&known), "{command}");
+    }
+    clear_session().unwrap();
+}
 
-    let (url, relay) = serve(Relay {
-        list: Some(known.clone()),
-        devices: vec![(3, "pending")],
-        uploads: vec![Upload::ReplyLost],
-        ..Default::default()
-    });
-    signed_in(&url, &known);
-    assert!(sync_approve_device(device_fingerprint(3)).await.is_err());
-    assert_eq!(saved(&url), both(&known), "nothing saved without a reply");
-    sync_remove_device(device_fingerprint(2), PASSWORD.into())
-        .await
-        .unwrap();
-    assert_eq!(served(&relay).counter, 9);
-    assert_eq!(saved(&url), both(&served(&relay)));
-
-    let (url, relay) = serve(Relay {
-        list: Some(known.clone()),
-        devices: vec![(3, "pending")],
+/// Another device's upload that won the same counter is ordinary: the next read finds a newer
+/// list and the command goes on.
+#[tokio::test]
+async fn a_concurrent_upload_moves_on() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let relay = Relay {
         uploads: vec![Upload::Conflict(list(8, &[1, 2, 5]))],
         ..Default::default()
-    });
-    signed_in(&url, &known);
-    sync_approve_device(device_fingerprint(3)).await.unwrap();
+    };
+    let (result, url, relay) = upload_with("approve", relay).await;
+    result.unwrap();
     assert_eq!(served(&relay).counter, 9);
     assert_eq!(saved(&url), both(&served(&relay)));
     clear_session().unwrap();
