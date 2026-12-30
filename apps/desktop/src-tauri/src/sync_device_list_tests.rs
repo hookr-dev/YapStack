@@ -303,6 +303,7 @@ fn session(url: &str, email: &str, saved: &SignedRoster) -> Session {
         salt_enc_b64: Some(B64.encode(SALT)),
         roster_counter: saved.counter as i64,
         roster_fingerprint: Some(fingerprint_of(saved)),
+        keyring_b64: None,
     }
 }
 
