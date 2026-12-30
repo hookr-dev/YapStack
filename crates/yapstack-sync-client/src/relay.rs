@@ -308,7 +308,13 @@ pub async fn http_change_password(
     timeout: Duration,
 ) -> PasswordChange {
     let mut said = put_password(session, change, timeout).await;
-    if matches!(said, PasswordChange::NoReply) {
+    let unclear = match &said {
+        PasswordChange::NoReply => true,
+        // Any 5xx may come from a proxy in front of the relay, which got no reply itself.
+        PasswordChange::Refused(status, _) => status.is_server_error(),
+        _ => false,
+    };
+    if unclear {
         said = put_password(session, change, timeout).await;
     }
     if !matches!(said, PasswordChange::NotAuthorized) {
@@ -347,10 +353,6 @@ async fn put_password(
     match resp.status() {
         s if s.is_success() => PasswordChange::Done,
         reqwest::StatusCode::UNAUTHORIZED => PasswordChange::NotAuthorized,
-        // From a proxy in front of the relay, which got no reply itself.
-        reqwest::StatusCode::BAD_GATEWAY | reqwest::StatusCode::GATEWAY_TIMEOUT => {
-            PasswordChange::NoReply
-        }
         s => PasswordChange::Refused(s, resp.text().await.unwrap_or_default()),
     }
 }

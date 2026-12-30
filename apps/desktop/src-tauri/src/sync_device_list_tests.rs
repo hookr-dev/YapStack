@@ -200,7 +200,7 @@ impl Relay {
             }
             Some(Change::ReplyLostBehindProxy) => {
                 self.change(&sent);
-                Some(("504 Gateway Timeout", empty))
+                Some(("524 Timeout", empty))
             }
             Some(Change::Silent) => {
                 self.change(&sent);
@@ -2426,6 +2426,16 @@ async fn a_refused_password_change_says_why() {
             Some(PASSWORD),
             vec![NeverArrives, Refused(busy)],
             "relay error 429",
+            2,
+        ),
+        (
+            "broken",
+            Some(PASSWORD),
+            vec![
+                Refused("500 Internal Server Error"),
+                Refused("503 Service Unavailable"),
+            ],
+            "relay error 503",
             2,
         ),
         (
