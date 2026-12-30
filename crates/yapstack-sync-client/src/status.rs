@@ -562,7 +562,8 @@ pub fn expire_session_terminally(store: &impl SessionStore) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::SESSION_SLOT;
+    use crate::cache::tests::{empty_cache, Flaky};
+    use crate::test_support::{sample_session, SESSION_SLOT};
 
     #[test]
     fn a_capability_hold_never_hides_the_other_directions_error() {
@@ -916,5 +917,57 @@ mod tests {
         }));
         reset_published_lane_state(None);
         assert_eq!(RELAY_CAPABILITY.get(), None);
+    }
+
+    /// A stopped or restarted drain never leaves behind what the last one said.
+    #[test]
+    fn resetting_lane_state_clears_everything_a_lane_published() {
+        let _slot = SESSION_SLOT.blocking_lock();
+        DRAIN_HEALTH.set(DrainHealth::Failing("the relay said no".into()));
+        DRAIN_PROGRESS.set(DrainProgress {
+            pending_entries: 3,
+            ..Default::default()
+        });
+        CAPABILITY_NOTICE.set(CapabilityNotice::UpdateRequired);
+        VERSION_ADVISORY.set(Some(VersionAdvisory {
+            min_client_version: "9.0.0".into(),
+            raw: "update".into(),
+        }));
+        AUDIO_LANE.set(AudioLaneSnapshot {
+            outstanding: 2,
+            ..Default::default()
+        });
+        REMOVED.set(true);
+
+        reset_published_lane_state(None);
+
+        assert_eq!(DRAIN_HEALTH.get(), DrainHealth::Ok);
+        assert_eq!(DRAIN_PROGRESS.get(), DrainProgress::default());
+        assert_eq!(CAPABILITY_NOTICE.get(), CapabilityNotice::None);
+        assert_eq!(VERSION_ADVISORY.get(), None);
+        assert_eq!(AUDIO_LANE.get().outstanding, 0);
+        assert!(!REMOVED.get());
+    }
+
+    /// The person is asked to sign in again, the account is still named, and its tokens are gone.
+    #[test]
+    fn an_expired_sign_in_says_to_sign_in_again() {
+        let _slot = SESSION_SLOT.blocking_lock();
+        let _turn = empty_cache();
+        let store = Flaky::default();
+        let session = sample_session();
+        store_session(&store, &session).unwrap();
+        DRAIN_HEALTH.set(DrainHealth::Ok);
+
+        let first = expire_session_terminally(&store);
+        let health = DRAIN_HEALTH.get();
+        let again = expire_session_terminally(&store);
+        DRAIN_HEALTH.reset();
+
+        assert_eq!(health, DrainHealth::AuthExpired);
+        assert!(first && !again, "only the first one is news");
+        let kept = store.load_session_from_store().unwrap().unwrap();
+        assert_eq!(kept.email, session.email);
+        assert!(kept.bearer.is_empty() && kept.refresh_token.is_none());
     }
 }

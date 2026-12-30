@@ -9,6 +9,7 @@ pub mod binding;
 pub mod cache;
 mod cutover;
 pub mod device_list;
+pub mod drain;
 pub mod durable;
 pub mod identity;
 pub mod key_follow;
