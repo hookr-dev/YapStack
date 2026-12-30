@@ -84,6 +84,9 @@ use yapstack_sync_client::library::{ad_hoc_conn, fetch_cache_dir};
 use yapstack_sync_client::probe::*;
 pub use yapstack_sync_client::recover_interrupted_cutover;
 use yapstack_sync_client::relay::*;
+use yapstack_sync_client::remembered::{
+    anchor_names, AccountAnchor, AnchorMember, KEYCHAIN_ACCOUNT_ANCHOR_PREFIX,
+};
 use yapstack_sync_client::removed::*;
 use yapstack_sync_client::renewal::*;
 use yapstack_sync_client::secrets::*;
@@ -94,8 +97,8 @@ use yapstack_sync_client::types::*;
 pub use yapstack_sync_client::wake::note_local_write;
 use yapstack_sync_client::wake::*;
 use yapstack_sync_client::{
-    cache, discard_legacy_sync_copy, drain, identity, perform_cutover, removed, renewal, status,
-    B64,
+    cache, discard_legacy_sync_copy, drain, identity, perform_cutover, recovery_record, remembered,
+    removed, renewal, status, B64,
 };
 
 const KEYCHAIN_SERVICE: &str = "dev.yapstack.app.sync";
@@ -106,11 +109,6 @@ const KEYCHAIN_SERVICE: &str = "dev.yapstack.app.sync";
 /// key-wrapped `sync-session.enc` file with its wrapping key in `KEYCHAIN_ACCOUNT_SESSION_KEY`
 /// (T029, Windows credential-blob overflow fix).
 const KEYCHAIN_ACCOUNT: &str = "session-v1";
-/// Account-name PREFIX (same service) for the per-account anchor entries (item 1). The full
-/// account name appends a SHA-256 of (server_url, email) — see [`anchor_account_name`]. These
-/// entries SURVIVE sign-out (only `sync_forget_account` clears them) and hold the tenant
-/// binding + §3.2-C3 / §7.4 anti-substitution baselines.
-const KEYCHAIN_ACCOUNT_ANCHOR_PREFIX: &str = "account-anchor-v1:";
 
 /// How often the INDEPENDENT audio-upload lane cycles once idle (S2). Longer than the
 /// changeset interval — audio is best-effort background work, not correctness-critical.
@@ -125,47 +123,6 @@ const AUDIO_DRAIN_INTERVAL: Duration = Duration::from_secs(8);
 const BACKFILL_STAGGER_BUDGET: Duration = Duration::from_secs(30);
 
 // ----- Persisted session (OS keychain — never localStorage / plaintext SQLite) -----
-
-/// Per-account anchor (item 1), held in its OWN keychain entry keyed by (server_url, email) so
-/// it SURVIVES sign-out — unlike the sealed session, which is deleted on sign-out. It records
-/// the account's tenant binding plus the two LOCKED anti-substitution baselines
-/// (`salt_enc_b64`, §3.2-C3; `roster_counter`, §7.4) so a routine sign-out → sign-in on the
-/// SAME install no longer reverts a known device to TOFU. Multiple accounts each get their own
-/// anchor entry; `sync_forget_account` is the ONLY path that clears one. NEVER stores key or
-/// token material — only the public tenant id, epoch, salt, and roster metadata.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct AccountAnchor {
-    tenant_id: Uuid,
-    epoch: u32,
-    #[serde(default)]
-    salt_enc_b64: Option<String>,
-    #[serde(default)]
-    roster_counter: i64,
-    #[serde(default)]
-    roster_fingerprint: Option<String>,
-    /// The public key that list was signed with (§7.2, base64), which stands for the vault key
-    /// (§16.2). Missing in anchors saved by earlier versions.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    list_key: Option<String>,
-    /// The devices on that list. Missing in anchors saved by earlier versions.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    members: Option<Vec<AnchorMember>>,
-    /// Devices that were on a list this install saved and left a later one.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    removed: Vec<AnchorMember>,
-    /// The person chose "Forget this account on this device". The anchor no longer flags a
-    /// different salt, but it still counts for a sign-in that returns the same tenant or salt,
-    /// because a relay that was really set up again has neither.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    forgotten: bool,
-}
-
-/// A device on a saved list: its key's fingerprint (§7.5.5) and its name.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct AnchorMember {
-    fingerprint: String,
-    label: String,
-}
 
 // ----- Credential storage backend (release = OS keychain; debug = local file) -----
 //

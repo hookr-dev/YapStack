@@ -69,7 +69,7 @@
 | Rotate the vault key | **Not built**; design ratified 2026-12-28 | CRYPTO_SPEC §16 (A13) |
 | Add a device by scanning a code or pasting a one-time link | Shipped (alpha.15), computers only | `PairDevice`, `sync_pairing.rs`, CRYPTO_SPEC §15 (A11) |
 | Decline a join request | Shipped (alpha.15) | `DeviceApprovalDialog`, CRYPTO_SPEC §15.10 (A11) |
-| Notice on other devices that a device was added | Shipped (alpha.15) | `sync_device_notices.rs`, CRYPTO_SPEC §15.9 (A11) |
+| Notice on other devices that a device was added | Shipped (alpha.15) | `yapstack-sync-client` `remembered.rs`, CRYPTO_SPEC §15.9 (A11) |
 | Sync settings or AI connection keys across devices | **Not built**; not planned (§4.5, §15.H) | — |
 | Share a note by private link | **Not built**; tables only | — |
 | Bootstrap a large library from a snapshot instead of replaying history | **Not available in the app**; server routes + engine seam exist (§14 D10), design proposed (§15.F) | — |
@@ -123,7 +123,7 @@ apps/desktop/src/…              React front end
   components/SyncStatusGlyph.tsx  sidebar glyph + app-wide poll + approval toast
   stores/appStore.ts              syncConfig (persisted, no secrets), syncStatus, relayConn, sync://applied refresh
 apps/desktop/src-tauri/src/sync.rs   desktop integration: credential store, ceremonies, audio uploads, what the shared cutover and loop need from the app, commands
-crates/yapstack-sync-client       shared by the apps: session type and its sealed file, device identity, turning sync on (cutover, recovery, account binding), relay requests, renewing the sign-in, the sync loop, sync status and wake-ups, probe, version check, key wrapping, device-list checks
+crates/yapstack-sync-client       shared by the apps: session type and its sealed file, device identity, turning sync on (cutover, recovery, account binding), relay requests, renewing the sign-in, the sync loop, sync status and wake-ups, what a device remembers about each account and its recovery codes, probe, version check, key wrapping, device-list checks
 crates/yapstack-sync              engine: library conversion, CRR schema migration, outbox, quarantine, cascade/uniqueness, audio queue + fetch, transport
 crates/yapstack-crypto            RustCrypto implementation of CRYPTO_SPEC (+ KATs)
 crates/yapstack-common            wire DTOs shared by client and relay (auth.rs, sync.rs)
