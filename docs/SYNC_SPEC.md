@@ -828,6 +828,9 @@ itself (`relay_history.rs`); the relay takes no part.
   author**, is staged for push; so are rows waiting for an app update. Progress is on disk, so a
   cut-short recovery continues. Nothing that the relay still has is sent again, except by two
   devices that recover at the same moment.
+- **Staged entries that are dropped unsent.** A reseed (§6.3) drops the unsent entries and reads
+  this device's own writes again, which doesn't find another device's rows. If a recovery staged
+  any of the dropped entries, the recovery runs again from the start.
 - **Why the anchor is exact.** What is sent back always gets a new `client_seq`, so an old
   identity can't reappear at its old number with different changes before it.
 - **Audio.** Uploaded parts go to `recheck`: a presign for the hash they were uploaded under
