@@ -190,6 +190,15 @@ jobs:
           cargo build -p yapstack-mcp
           cp target/debug/yapstack-mcp apps/desktop/src-tauri/binaries/yapstack-mcp-aarch64-apple-darwin
 
+      - name: No app has the sync client's test hooks
+        # `test-support` can stop turning on sync halfway. Only tests may have it, through
+        # `[dev-dependencies]`, which this leaves out.
+        run: |
+          tree=$(cargo tree --locked --workspace --features yapstack-desktop/sync,yapstack-mobile-ffi/full,yapstack-mobile-ffi/sync \
+            -e normal,build --prefix none -f '{p} [{f}]' | grep '^yapstack-sync-client ')
+          echo "$tree"
+          ! grep test-support <<<"$tree"
+
       - name: Clippy (desktop, schema and sync client, sync)
         run: cargo clippy -p yapstack-desktop -p yapstack-schema -p yapstack-sync-client --features yapstack-desktop/sync --all-targets -- -D warnings
 
@@ -369,7 +378,7 @@ jobs:
 
       - name: Run the cutover, swap and recovery tests (sync)
         # /FORCE:MULTIPLE: see the Rust (windows-latest) job.
-        run: cargo test -p yapstack-desktop -p yapstack-schema --features yapstack-desktop/sync --lib -- cutover swap recover rollback a_copy_that another_program
+        run: cargo test -p yapstack-desktop -p yapstack-schema --features yapstack-desktop/sync --lib -- cutover swap recover rollback a_copy_that another_program account_binding account_switch switching_account a_backup_that
         env:
           RUSTFLAGS: "-Clink-arg=/FORCE:MULTIPLE"
           # Gives test binaries the manifest they need to load. See the script.

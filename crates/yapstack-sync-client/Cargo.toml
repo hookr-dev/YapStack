@@ -15,10 +15,13 @@ test-support = []
 [dependencies]
 yapstack-common = { path = "../yapstack-common" }
 yapstack-crypto = { path = "../yapstack-crypto" }
+yapstack-schema = { path = "../yapstack-schema" }
 yapstack-sync = { path = "../yapstack-sync" }
 base64 = { workspace = true }
 data-encoding = "2"
 rand = { workspace = true }
+# The version the desktop and yapstack-sync use, so that a connection is one type.
+rusqlite = { version = "0.32", features = ["bundled"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
