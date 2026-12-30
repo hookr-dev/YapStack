@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
-use crate::identity::{load_identity_from_store, store_identity_to_store, DeviceIdentity};
+use crate::identity::{load_identity_or_none_if_damaged, store_identity_to_store, DeviceIdentity};
 use crate::secrets::SessionStore;
 use crate::session_file::session_store_lock;
 use crate::types::Session;
@@ -28,6 +28,9 @@ pub struct CredCacheInner {
     pub session: Option<Session>,
     pub identity: Option<DeviceIdentity>,
 }
+
+/// Shown when the store that holds the sign-in and the device's key gave no answer.
+pub const STORAGE_UNREADABLE: &str = "Couldn't read this device's password storage. Try again.";
 
 /// Process-wide credential cache handle (also registered as Tauri managed state).
 pub type SyncCredCache = Arc<RwLock<CredCacheInner>>;
@@ -134,7 +137,7 @@ pub fn ensure_cache_loaded(store: &impl SessionStore) {
     // the drain — the incomplete-pull driver).
     let (session, identity, loaded_ok) = resolve_cache_from_reads(
         store.load_session_from_store(),
-        load_identity_from_store(store),
+        load_identity_or_none_if_damaged(store),
     );
     {
         let mut g = cred_cache().write().unwrap_or_else(|e| e.into_inner());
@@ -153,14 +156,16 @@ pub fn ensure_cache_loaded(store: &impl SessionStore) {
 }
 
 /// Signed-in session, served from the in-memory cache (loaded from the store on first use).
-/// Reads NEVER hit the keychain after the initial warm-up (T020).
+/// Reads NEVER hit the keychain after the initial warm-up (T020). `Ok(None)` means nobody is
+/// signed in; a store that couldn't be read is [`STORAGE_UNREADABLE`], and the next call reads
+/// it again.
 pub fn load_session(store: &impl SessionStore) -> Result<Option<Session>, String> {
     ensure_cache_loaded(store);
-    Ok(cred_cache()
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .session
-        .clone())
+    let g = cred_cache().read().unwrap_or_else(|e| e.into_inner());
+    match &g.session {
+        None if !g.loaded => Err(STORAGE_UNREADABLE.to_string()),
+        session => Ok(session.clone()),
+    }
 }
 
 /// Persist the session to the backing store AND refresh the cache in lock-step.
@@ -204,14 +209,20 @@ pub fn update_session<F: FnOnce(&mut Session)>(
     Ok(merged)
 }
 
-/// Device identity, served from the cache (loaded from the store on first use).
+/// Device identity, served from the cache (loaded from the store on first use). `Ok(None)` makes
+/// the caller a new device, so it is never taken from the cache, which can hold a sign-in saved
+/// after the identity couldn't be read: the store itself has to say that there is none.
 pub fn load_identity(store: &impl SessionStore) -> Result<Option<DeviceIdentity>, String> {
     ensure_cache_loaded(store);
-    Ok(cred_cache()
+    let cached = cred_cache()
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .identity
-        .clone())
+        .clone();
+    match cached {
+        Some(id) => Ok(Some(id)),
+        None => load_identity_or_none_if_damaged(store).map_err(|_| STORAGE_UNREADABLE.to_string()),
+    }
 }
 
 /// Persist the identity to the backing store AND refresh the cache in lock-step.
@@ -226,9 +237,11 @@ pub fn store_identity(store: &impl SessionStore, id: &DeviceIdentity) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::secrets::SecretStore;
+    use crate::identity::{load_identity_from_store, load_or_create_device_identity};
+    use crate::secrets::{SecretStore, KEYCHAIN_ACCOUNT_IDENTITY};
     use crate::session_file::*;
     use crate::test_support::{sample_session, temp_enc_path, MemoryStore};
+    use base64::Engine as _;
     use std::path::PathBuf;
     use std::time::Duration;
 
@@ -280,6 +293,7 @@ mod tests {
 
     #[test]
     fn saves_at_the_same_time_keep_one_whole_sign_in_and_lose_no_change() {
+        let _turn = empty_cache();
         let path = temp_enc_path();
         let key = KeychainSessionKeyStore(MemoryStore::default());
         let store = Arc::new(SealedStore(key, path.clone()));
@@ -307,6 +321,133 @@ mod tests {
         assert_eq!(s.bearer, "100");
         store.clear_session_from_store().unwrap();
         assert!(store.load_session_from_store().unwrap().is_none() && !path.exists());
+    }
+
+    /// Everything in memory, with reads that can be made to fail while writes work.
+    #[derive(Default)]
+    struct Flaky {
+        kept: MemoryStore,
+        session_fails: AtomicBool,
+        secrets_fail: AtomicBool,
+    }
+    impl SecretStore for Flaky {
+        fn get(&self, account: &str) -> Result<Option<String>, String> {
+            if self.secrets_fail.load(Ordering::Relaxed) {
+                return Err("no answer".into());
+            }
+            self.kept.get(account)
+        }
+        fn set(&self, account: &str, value: &str) -> Result<(), String> {
+            self.kept.set(account, value)
+        }
+        fn delete(&self, account: &str, reason: &str) -> Result<(), String> {
+            self.kept.delete(account, reason)
+        }
+    }
+    impl SessionStore for Flaky {
+        fn load_session_from_store(&self) -> Result<Option<Session>, String> {
+            if self.session_fails.load(Ordering::Relaxed) {
+                return Err("no answer".into());
+            }
+            let json = self.kept.get("session")?;
+            Ok(json.map(|j| serde_json::from_str(&j).unwrap()))
+        }
+        fn store_session_to_store(&self, s: &Session) -> Result<(), String> {
+            self.store_session_to_store_locked(s)
+        }
+        fn store_session_to_store_locked(&self, s: &Session) -> Result<(), String> {
+            self.kept.set("session", &serde_json::to_string(s).unwrap())
+        }
+        fn clear_session_from_store(&self) -> Result<(), String> {
+            self.kept.delete("session", "test")
+        }
+        fn log_session_boot_trace(&self, _read_error: bool) {}
+    }
+
+    /// The cache is one for the whole process, so tests that go through it take turns, each
+    /// starting with an empty one.
+    fn empty_cache() -> std::sync::MutexGuard<'static, ()> {
+        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        *cred_cache().write().unwrap_or_else(|e| e.into_inner()) = CredCacheInner::default();
+        turn
+    }
+
+    fn known_device(store: &Flaky) -> DeviceIdentity {
+        let id = DeviceIdentity {
+            client_id: uuid::Uuid::from_u128(42),
+            device_sk_b64: crate::B64.encode([5u8; 32]),
+        };
+        store_identity_to_store(store, &id).unwrap();
+        id
+    }
+
+    #[test]
+    fn a_device_whose_storage_cant_be_read_is_never_replaced() {
+        let _turn = empty_cache();
+        let store = Flaky::default();
+        let known = known_device(&store);
+        let before = store.kept.get(KEYCHAIN_ACCOUNT_IDENTITY).unwrap();
+        for (session_fails, secrets_fail) in [(true, true), (false, true), (true, false)] {
+            store.session_fails.store(session_fails, Ordering::Relaxed);
+            store.secrets_fail.store(secrets_fail, Ordering::Relaxed);
+            let told = load_or_create_device_identity(&store).expect_err("nothing is made");
+            assert_eq!(told, STORAGE_UNREADABLE);
+            assert_eq!(store.kept.get(KEYCHAIN_ACCOUNT_IDENTITY).unwrap(), before);
+        }
+        store.session_fails.store(false, Ordering::Relaxed);
+        store.secrets_fail.store(false, Ordering::Relaxed);
+        let (_, id) = load_or_create_device_identity(&store).unwrap();
+        assert_eq!(id, known.client_id, "trying again finds the same device");
+    }
+
+    #[test]
+    fn saving_a_sign_in_doesnt_hide_a_device_that_wasnt_read() {
+        let _turn = empty_cache();
+        let store = Flaky::default();
+        let known = known_device(&store);
+        store.secrets_fail.store(true, Ordering::Relaxed);
+        store_session(&store, &sample_session()).unwrap();
+        load_or_create_device_identity(&store).expect_err("still not read");
+        store.secrets_fail.store(false, Ordering::Relaxed);
+        let (_, id) = load_or_create_device_identity(&store).unwrap();
+        assert_eq!(id, known.client_id);
+    }
+
+    #[test]
+    fn a_damaged_device_entry_is_replaced_at_sign_in() {
+        let _turn = empty_cache();
+        let store = Flaky::default();
+        store.set(KEYCHAIN_ACCOUNT_IDENTITY, "{").unwrap();
+        let (_, id) = load_or_create_device_identity(&store).unwrap();
+        let saved = load_identity_from_store(&store).unwrap().unwrap();
+        assert_eq!(saved.client_id, id);
+    }
+
+    #[test]
+    fn a_failed_read_is_never_nobody_signed_in() {
+        let _turn = empty_cache();
+        let store = Flaky::default();
+        store.store_session_to_store(&sample_session()).unwrap();
+        store.session_fails.store(true, Ordering::Relaxed);
+        assert_eq!(load_session(&store).err().unwrap(), STORAGE_UNREADABLE);
+        // The next call reads it again.
+        store.session_fails.store(false, Ordering::Relaxed);
+        assert!(load_session(&store).unwrap().is_some());
+
+        // A sign-in that could be read stays usable while the device's entry can't be.
+        *cred_cache().write().unwrap() = CredCacheInner::default();
+        store.secrets_fail.store(true, Ordering::Relaxed);
+        assert!(load_session(&store).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_change_to_the_sign_in_is_seen_at_once() {
+        let _turn = empty_cache();
+        let store = Flaky::default();
+        store_session(&store, &sample_session()).unwrap();
+        update_session(&store, |s| s.bearer = "renewed".into()).unwrap();
+        assert_eq!(load_session(&store).unwrap().unwrap().bearer, "renewed");
     }
 
     #[test]

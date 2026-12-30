@@ -13,10 +13,12 @@ mod migrations;
 pub mod paths;
 mod runner;
 pub mod search_index;
+mod setup_failures;
 
 pub use device_type::DeviceType;
 pub use migrations::{migrations, Migration, MigrationKind, SchemaObject};
 pub use runner::{recorded_versions, run_migrations, schema_is_in_place, sql_preview};
+pub use setup_failures::{created_sync_table, SyncTableSetupFailures};
 
 /// SQL that is true for a `segments` row the user should see: not deleted, not hidden
 /// by them, and not hidden by the app unless they chose to show it (ADR 0016). Search,
