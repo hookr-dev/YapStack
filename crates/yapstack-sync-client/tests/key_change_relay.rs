@@ -151,7 +151,8 @@ impl Computer {
         Ok(followed)
     }
 
-    /// Push and pull with the keys it has now.
+    /// Push and pull with the keys it has now. Only [`Self::cycle`] checks what was sent: where
+    /// a test calls this itself, the push fails, there is nothing to send, or no key has changed.
     async fn exchange(&self, every_key: bool) -> DrainReport {
         let s = self.session();
         self.proxy
@@ -208,6 +209,10 @@ impl Computer {
                 return;
             }
         }
+    }
+
+    fn unreadable(&self) -> u64 {
+        outbox::crypto_quarantine_pending(self.db.conn()).unwrap()
     }
 
     /// Its key and every earlier one, newest first.
@@ -452,6 +457,46 @@ async fn a_computer_that_cant_follow_holds_the_change_up_and_loses_nothing() {
     old.exchange(false).await;
     account.client.change_key().await.unwrap();
     assert!(a.cycle().await);
+}
+
+/// The key changes during a first download, so newer notes arrive before their key.
+#[tokio::test]
+#[ignore = "needs a relay"]
+async fn notes_that_arrive_before_their_key_come_back_by_themselves() {
+    let mut account = Account::new().await;
+    let a = account.computer().await;
+    for n in 0..3 {
+        a.write(&format!("before {n}"));
+        a.cycle().await;
+    }
+    let url = account.client.session.server_url.clone();
+    let device = TestDevice::sign_in(&url, &account.email, PASSWORD)
+        .await
+        .unwrap();
+    account.client.approve(&device.session).await.unwrap();
+    let new = Computer::new(&device.session);
+
+    let held = new.proxy.hold("GET /sync/pull", At::Request);
+    let client = &mut account.client;
+    let (report, ()) = tokio::join!(new.exchange(false), async {
+        let held = tokio::task::spawn_blocking(move || {
+            held.wait(SOON).unwrap();
+            held
+        })
+        .await
+        .unwrap();
+        client.change_key().await.unwrap();
+        for n in 0..2 {
+            a.write(&format!("after {n}"));
+            a.cycle().await;
+        }
+        drop(held);
+    });
+    assert_eq!(report.crypto_quarantined, 2, "{report:?}");
+    assert_eq!((new.notes().len(), new.unreadable()), (3, 2));
+
+    assert!(new.cycle().await);
+    assert_eq!((new.notes(), new.unreadable()), (a.notes(), 0));
 }
 
 /// A sign-in runs out after 30 days without the app. Here it ends as the app ends it then.

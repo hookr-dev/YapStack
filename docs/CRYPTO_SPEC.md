@@ -2787,7 +2787,8 @@ The old `client_seq` can't be reused: the first push may have arrived with its a
 other bytes under that number are a `conflict`. If both copies arrive, the merge gives the same
 result.
 
-**Quarantined changes** are retried when a key is added.
+**Quarantined changes** are retried when a key is added. (Built: the engine does it in every cycle
+whose keys are others than at the last try, before it pulls, so no caller has to.)
 
 **A relay restored from before a rotation** has the old wraps, the old code and the removed device
 again. The device stops and asks for the password **in place**. The app MUST NOT ask the user to
@@ -2822,7 +2823,8 @@ that still holds the key signs in in place and changes the key.
 
 **Level 2** means: this app does everything in §16.2, §16.3 (reading), §16.5 and §16.9. A build MUST
 NOT claim it before. One exception: until step 7 it may stop where a signed-in device would accept
-a restore, as §16.12 says under step 6. Two things raise the floor to 2: a rotation, and admitting a
+a restore, as §16.12 says under step 6. A restore accepted on a signed-out device has no `hold` yet
+either. Two things raise the floor to 2: a rotation, and admitting a
 phone, each in its own transaction (§16.6). `PUT /sync/capability` can do it too, once every device
 seen in the last 30 days reports 2, so an app MUST NOT ask it for 2. So **alpha.14 and alpha.15 work as today until the account changes
 its key or adds a phone.** A key change that fails leaves them working.
