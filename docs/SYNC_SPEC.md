@@ -187,7 +187,7 @@ that fails stops the open, as in an unsynced phone library.
 | `_yapstack_outbox` | encrypted, chunked local changesets awaiting ack; an entry is deleted once acked (§6.3) |
 | `_yapstack_held_rows` | keys of local rows with a value too big to push (§6.3) |
 | `_yapstack_pending_changes` | schema-gap quarantine (decrypted rows for tables that aren't a CRR here yet, or for unknown columns; clock intact) |
-| `_yapstack_crypto_quarantine` | undecryptable pulled changesets (ciphertext, durable, retryable), keyed by `changeset_seq` plus the author's `(client_id, client_seq)` |
+| `_yapstack_crypto_quarantine` | undecryptable pulled changesets (ciphertext, durable, retryable), kept once for each `changeset_seq`, author's `(client_id, client_seq)` and sealed bytes: after a restore another change can have the same numbers |
 | `_yapstack_relay_checkpoints` | one per hour: a `changeset_seq`, the change found there and its hash, and the local `db_version` through which the relay then held everything (§6.4.1) |
 | `_yapstack_unreturned_acks` | this device's acknowledged changes the pull hasn't returned yet |
 | `_yapstack_relay_seen` | hashes of the rows the relay delivered during a recovery; empty otherwise |

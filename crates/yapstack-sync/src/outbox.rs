@@ -252,6 +252,48 @@ pub fn ensure_outbox_table(conn: &Connection) -> Result<(), SyncError> {
 /// the short non-sensitive `detail` naming the stage that failed. No key, nonce, or plaintext
 /// material is stored.
 pub(crate) fn ensure_crypto_quarantine_table(conn: &Connection) -> Result<(), SyncError> {
+    create_crypto_quarantine_table(conn)?;
+    // Older builds allowed one row for each number, or for each number and author's place. A relay
+    // and a device restored from backups can fill both again with another change.
+    let one_for_each: bool = conn.query_row(
+        "SELECT count(*) > 0 FROM pragma_index_list('_yapstack_crypto_quarantine') \
+         WHERE origin = 'u'",
+        [],
+        |r| r.get(0),
+    )?;
+    let has_id: bool = conn.query_row(
+        "SELECT count(*) > 0 FROM pragma_table_info('_yapstack_crypto_quarantine') \
+         WHERE name = 'id'",
+        [],
+        |r| r.get(0),
+    )?;
+    if one_for_each || !has_id {
+        let id = if has_id { "id" } else { "NULL" };
+        let tx =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute_batch(
+            "ALTER TABLE _yapstack_crypto_quarantine RENAME TO _yapstack_crypto_quarantine_old;",
+        )?;
+        create_crypto_quarantine_table(&tx)?;
+        tx.execute_batch(&format!(
+            "INSERT INTO _yapstack_crypto_quarantine \
+                 (id, changeset_seq, author_client_id, client_seq, ciphertext, schema_version, \
+                  engine_version, detail, created_at) \
+             SELECT {id}, changeset_seq, author_client_id, client_seq, ciphertext, \
+                  schema_version, engine_version, detail, created_at \
+             FROM _yapstack_crypto_quarantine_old; \
+             DROP TABLE _yapstack_crypto_quarantine_old;"
+        ))?;
+        tx.commit()?;
+    }
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS _yapstack_crypto_quarantine_place \
+         ON _yapstack_crypto_quarantine (changeset_seq, author_client_id, client_seq);",
+    )?;
+    Ok(())
+}
+
+fn create_crypto_quarantine_table(conn: &Connection) -> Result<(), SyncError> {
     // §5.4 C4: `schema_version`/`engine_version` are the server's plaintext hints, retained for
     // the not-yet-implemented hint-vs-AAD mismatch check — never read as AAD inputs.
     conn.execute_batch(
@@ -264,36 +306,8 @@ pub(crate) fn ensure_crypto_quarantine_table(conn: &Connection) -> Result<(), Sy
             schema_version INTEGER NOT NULL, \
             engine_version INTEGER NOT NULL, \
             detail TEXT NOT NULL, \
-            created_at TEXT NOT NULL DEFAULT (datetime('now')), \
-            UNIQUE (changeset_seq, author_client_id, client_seq));",
+            created_at TEXT NOT NULL DEFAULT (datetime('now')));",
     )?;
-    // Older builds keyed the table by `changeset_seq` alone, which a relay restored from a
-    // backup hands out again.
-    let has_id: bool = conn.query_row(
-        "SELECT count(*) > 0 FROM pragma_table_info('_yapstack_crypto_quarantine') \
-         WHERE name = 'id'",
-        [],
-        |r| r.get(0),
-    )?;
-    if !has_id {
-        let tx =
-            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
-        tx.execute_batch(
-            "ALTER TABLE _yapstack_crypto_quarantine \
-             RENAME TO _yapstack_crypto_quarantine_by_seq;",
-        )?;
-        ensure_crypto_quarantine_table(&tx)?;
-        tx.execute_batch(
-            "INSERT INTO _yapstack_crypto_quarantine \
-                 (changeset_seq, author_client_id, client_seq, ciphertext, schema_version, \
-                  engine_version, detail, created_at) \
-             SELECT changeset_seq, author_client_id, client_seq, ciphertext, schema_version, \
-                  engine_version, detail, created_at \
-             FROM _yapstack_crypto_quarantine_by_seq; \
-             DROP TABLE _yapstack_crypto_quarantine_by_seq;",
-        )?;
-        tx.commit()?;
-    }
     Ok(())
 }
 
@@ -318,9 +332,9 @@ pub fn clear_crypto_quarantine(conn: &Connection) -> Result<(), SyncError> {
     Ok(())
 }
 
-/// Durably stash one undecryptable pulled changeset (Item 1). `INSERT OR IGNORE` on the
-/// UNIQUE key makes it idempotent: re-pulling (or a retry that still fails) the same
-/// changeset never double-inserts and never overwrites the original capture. Stores ONLY the
+/// Durably stash one undecryptable pulled changeset (Item 1). Pulling the same
+/// changeset again adds nothing. Other bytes in the same place are kept beside the first: after a
+/// restore they can be another change. Stores ONLY the
 /// verbatim envelope + AAD inputs + a non-sensitive stage label (see
 /// [`ensure_crypto_quarantine_table`]).
 fn quarantine_undecryptable(
@@ -330,9 +344,11 @@ fn quarantine_undecryptable(
 ) -> Result<(), SyncError> {
     ensure_crypto_quarantine_table(conn)?;
     conn.execute(
-        "INSERT OR IGNORE INTO _yapstack_crypto_quarantine \
+        "INSERT INTO _yapstack_crypto_quarantine \
          (changeset_seq, author_client_id, client_seq, ciphertext, schema_version, engine_version, detail) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7)",
+         SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE NOT EXISTS (\
+             SELECT 1 FROM _yapstack_crypto_quarantine WHERE changeset_seq=?1 \
+             AND author_client_id=?2 AND client_seq=?3 AND ciphertext=?4)",
         rusqlite::params![
             pc.changeset_seq,
             pc.client_id.to_string(),
@@ -454,13 +470,14 @@ struct TriedSoFar {
 }
 
 impl TriedSoFar {
-    /// Starts over if the keys are others.
-    fn load(conn: &Connection, keys: String) -> Result<Self, SyncError> {
+    /// Starts over if the keys are others, or if rows were taken out since: a new row can then
+    /// have a number that was tried.
+    fn load(conn: &Connection, keys: String, newest: i64) -> Result<Self, SyncError> {
         let saved = state::get_meta(conn, K_QUARANTINE_TRIED)?;
         let same = saved.as_deref().and_then(|s| {
             let mut parts = s.splitn(3, ' ');
             let (through, refused) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
-            (parts.next()? == keys).then_some((through, refused))
+            (parts.next()? == keys && through <= newest).then_some((through, refused))
         });
         let (through, refused) = same.unwrap_or_default();
         Ok(Self {
@@ -504,10 +521,14 @@ async fn retry_quarantine_with_new_keys(
         return Ok(None);
     };
     ensure_crypto_quarantine_table(conn)?;
-    if newest_unreadable(conn)? == 0 {
+    let newest = newest_unreadable(conn)?;
+    if newest == 0 {
+        if state::get_meta(conn, K_QUARANTINE_TRIED)?.is_some() {
+            state::delete_meta(conn, K_QUARANTINE_TRIED)?;
+        }
         return Ok(None);
     }
-    let mut so_far = TriedSoFar::load(conn, keys)?;
+    let mut so_far = TriedSoFar::load(conn, keys, newest)?;
     let mut error = None;
     if so_far.refused > 0 {
         match try_next_unreadable(conn, cipher, so_far.refused - 1)? {
@@ -3420,10 +3441,8 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn re_pull_of_same_quarantined_seq_never_duplicates_or_clobbers() {
         // Pin (Item 2): serving the SAME quarantined changeset_seq again — a re-pull, or a relay
-        // that re-serves a mutated envelope for that seq — must NEVER add a second row nor
-        // overwrite the ORIGINAL captured envelope. The `_yapstack_crypto_quarantine`
-        // PRIMARY KEY on changeset_seq + INSERT OR IGNORE make the stash idempotent by seq:
-        // exactly one row, original ciphertext preserved, regardless of the re-served bytes.
+        // that re-serves other bytes for that seq — must NEVER overwrite the ORIGINAL captured
+        // envelope. The same bytes add no second row; other bytes are kept beside the first.
         let a = CrsqlDb::open_in_memory().unwrap();
         let b = CrsqlDb::open_in_memory().unwrap();
         make_kv(&a);
@@ -3485,8 +3504,7 @@ mod tests {
         );
         assert!(!has("k2"), "the quarantined seq is still not applied");
 
-        // (b) NO-CLOBBER pin: re-stash the same change with DIFFERENT bytes (a relay serving a
-        // mutated envelope). INSERT OR IGNORE keeps the ORIGINAL: no second row, no overwrite.
+        // (b) NO-CLOBBER pin: DIFFERENT bytes in the same place are kept beside the ORIGINAL.
         let mut mutated = yapstack_common::sync::PulledChange {
             changeset_seq: 2,
             client_id: ca,
@@ -3496,13 +3514,23 @@ mod tests {
             engine_version: ev,
         };
         quarantine_undecryptable(b.conn(), &mutated, "test re-stash").unwrap();
-        assert_eq!(read_seq2(), (1, original_ct));
+        quarantine_undecryptable(b.conn(), &mutated, "test re-stash").unwrap();
+        assert_eq!(read_seq2().0, 2);
+        let kept: bool = b
+            .conn()
+            .query_row(
+                "SELECT count(*) = 1 FROM _yapstack_crypto_quarantine WHERE ciphertext=?1",
+                [original_ct],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(kept, "the original is untouched");
 
         // (c) A DIFFERENT change at the same number (a relay restored from a backup reuses
         // them) is kept beside it.
         mutated.client_seq = 999;
         quarantine_undecryptable(b.conn(), &mutated, "test re-stash").unwrap();
-        assert_eq!(read_seq2().0, 2);
+        assert_eq!(read_seq2().0, 3);
     }
 
     #[tokio::test(flavor = "current_thread")]
