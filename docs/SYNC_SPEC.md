@@ -519,8 +519,10 @@ client renews its sign-in first, so a 401 is about the credential, and maps 403 
 "approve this device first". Without a reply it sends the same change once more. After a
 401 it sends the change with the new password as the current one: accepted, the first had
 been stored and only its reply was lost. All of them carry the same `auth_key` and wrap, so
-what is stored fits together in any order, and there are at most three per attempt. The same
-entries can be sent again later. If a device signed in with the new password in between, that
+what is stored fits together in any order, and there are at most three per attempt. An
+access token that ran out meanwhile is renewed, and "wrong password" is said only after the
+sign-in was renewed once more: one that ended says "Sign in again". The same entries can be
+sent again later. If a device signed in with the new password in between, that
 signs it out once more. Offered in the wizard
 immediately after a recovery sign-in ("Set a new password", skippable) and from the
 Account row ("Change password", asks for the current password).

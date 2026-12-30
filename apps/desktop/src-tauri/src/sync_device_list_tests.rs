@@ -63,10 +63,14 @@ struct Relay {
     changes: Vec<Change>,
     /// Every `PUT /auth/password`: access token, current and new `auth_key`, wrapped key.
     changed_with: Vec<(String, Option<String>, String, String)>,
+    /// How many renewals there were when the access tokens stopped counting. A change made with
+    /// one of those is refused.
+    tokens_before: usize,
     /// A change still on its way. It arrives after the next one was answered.
     late: Option<serde_json::Value>,
 }
 
+#[derive(Clone, Copy, Debug)]
 enum Change {
     /// Handled, but the reply never arrives.
     ReplyLost,
@@ -84,6 +88,25 @@ enum Change {
     LostToAnother(&'static str),
     /// Refused with this status, and nothing is stored.
     Refused(&'static str),
+    /// This happens, and only then the request arrives, with an access token that counts no more.
+    After(Meanwhile),
+    /// Handled, the reply is lost, and then this happens.
+    ReplyLostThen(Meanwhile),
+}
+
+/// What can end an access token while a password change waits for a reply.
+#[derive(Clone, Copy, Debug)]
+enum Meanwhile {
+    /// The computer sleeps for an hour.
+    Sleeps,
+    /// The computer sleeps, and wakes without a connection: renewing gets no reply.
+    SleepsOffline,
+    /// The sign-in is ended by another device.
+    Ended,
+    /// The person signs out here.
+    SignedOut,
+    /// The person signs in to another account here.
+    OtherAccount,
 }
 
 /// Instead of a status: the connection stays open without an answer.
@@ -185,6 +208,26 @@ impl Relay {
         "200 OK"
     }
 
+    /// The access tokens given out so far count no more.
+    fn happens(&mut self, what: Meanwhile) {
+        self.tokens_before = self.renewed_with.len();
+        match what {
+            Meanwhile::Sleeps | Meanwhile::SleepsOffline => {
+                TEST_CLOCK_AHEAD.fetch_add(3600, Ordering::SeqCst);
+                if matches!(what, Meanwhile::SleepsOffline) {
+                    self.renewals.insert(0, None);
+                }
+            }
+            Meanwhile::Ended => self.refresh_refused = Some("unauthorized"),
+            Meanwhile::SignedOut => clear_session().unwrap(),
+            Meanwhile::OtherAccount => {
+                let mut s = load_session().unwrap().unwrap();
+                s.tenant_id = Uuid::from_u128(78);
+                store_session(&s).unwrap();
+            }
+        }
+    }
+
     fn answer_change(
         &mut self,
         bearer: &str,
@@ -197,6 +240,10 @@ impl Relay {
             text("auth_key").unwrap(),
             text("wrapped_vault_key_password").unwrap(),
         ));
+        // An access token that ran out or whose sign-in ended.
+        if self.renewed_with.len() == self.tokens_before {
+            return Some(("401 Unauthorized", serde_json::json!({})));
+        }
         let late = self.late.take();
         let next = (!self.changes.is_empty()).then(|| self.changes.remove(0));
         let empty = serde_json::json!({});
@@ -229,6 +276,15 @@ impl Relay {
                 None
             }
             Some(Change::Refused(status)) => Some((status, empty)),
+            Some(Change::After(what)) => {
+                self.happens(what);
+                Some(("401 Unauthorized", empty))
+            }
+            Some(Change::ReplyLostThen(what)) => {
+                self.change(&sent);
+                self.happens(what);
+                None
+            }
         };
         if let Some(late) = late {
             self.change(&late);
@@ -2448,6 +2504,90 @@ async fn a_password_change_can_be_repeated_later() {
     );
     assert!(relay.lock().unwrap().changed_with.is_empty());
     clear_session().unwrap();
+}
+
+/// The sign-in runs out or ends while a change waits for a reply. The right password is never
+/// called wrong for that, and there are still at most three requests.
+#[tokio::test]
+async fn a_sign_in_that_ends_during_a_password_change_is_not_a_wrong_password() {
+    use Change::*;
+    use Meanwhile::*;
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let offline = Err(pairing::UNREACHABLE.to_string());
+    let ended = Err(SIGN_IN_EXPIRED.to_string());
+    let clock = TEST_CLOCK_AHEAD.load(Ordering::SeqCst);
+    for (changes, said) in [
+        (vec![After(Sleeps)], Ok(())),
+        (vec![ReplyLostThen(Sleeps)], Ok(())),
+        (vec![ReplyLost, After(Sleeps)], Ok(())),
+        // The third request can't tell any more whether the first two were about the password.
+        (vec![NeverArrives, After(Sleeps)], offline.clone()),
+        (vec![After(Sleeps), After(Sleeps)], offline.clone()),
+        (vec![After(SleepsOffline)], offline.clone()),
+        (vec![ReplyLostThen(SleepsOffline)], offline.clone()),
+        (vec![After(Ended)], ended.clone()),
+        (vec![ReplyLostThen(Ended)], ended.clone()),
+        (vec![ReplyLost, After(Ended)], ended.clone()),
+        (vec![After(SignedOut)], ended.clone()),
+        (vec![ReplyLostThen(SignedOut)], ended.clone()),
+        (vec![NeverArrives, After(SignedOut)], ended.clone()),
+        (vec![After(OtherAccount)], ended.clone()),
+        (vec![ReplyLostThen(OtherAccount)], ended.clone()),
+    ] {
+        for current in [Some(PASSWORD), None] {
+            let case = format!("{changes:?} {current:?}");
+            let now = chrono::Utc::now();
+            let token = |n: i64| Some((access_token(now, 15 + n), "r2"));
+            let relay = before_a_change(Relay {
+                waiver: current.is_none(),
+                changes: changes.clone(),
+                renewals: (0..6).map(token).collect(),
+                tokens_before: 0,
+                date: Some(now.to_rfc2822()),
+                ..Default::default()
+            });
+            assert_eq!(change(current).await, said, "{case}");
+            let sent = relay.lock().unwrap().changed_with.len();
+            assert!(sent <= 3, "{case}: {sent}");
+            if said.is_ok() {
+                assert_counts(&relay, NEW, &case);
+            }
+            TEST_CLOCK_AHEAD.store(clock, Ordering::SeqCst);
+        }
+    }
+    // A mistyped password is still wrong after a sleep, if the renewed sign-in says so.
+    let now = chrono::Utc::now();
+    let _relay = before_a_change(Relay {
+        changes: vec![After(Sleeps)],
+        renewals: (0..6)
+            .map(|n| Some((access_token(now, 15 + n), "r2")))
+            .collect(),
+        date: Some(now.to_rfc2822()),
+        ..Default::default()
+    });
+    let wrong = Err("The current password is wrong.".to_string());
+    assert_eq!(change(Some("not it")).await, wrong);
+    TEST_CLOCK_AHEAD.store(clock, Ordering::SeqCst);
+    clear_session().unwrap();
+}
+
+/// Password storage that can't be read says so, and not that the relay is out of reach. Nothing
+/// is sent, and the next click works.
+#[tokio::test]
+async fn a_password_change_says_when_storage_cannot_be_read() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let relay = before_a_change(Relay::default());
+    let click = || storage_gate::before_command("sync_change_password");
+    click();
+    REFUSE_READS.store(true, Ordering::SeqCst);
+    let denied = change(Some(PASSWORD)).await;
+    REFUSE_READS.store(false, Ordering::SeqCst);
+    let sent = relay.lock().unwrap().changed_with.len();
+    click();
+    let again = change(Some(PASSWORD)).await;
+    clear_session().unwrap();
+    assert_eq!(denied, Err(cache::STORAGE_UNREADABLE.to_string()));
+    assert_eq!((sent, again), (0, Ok(())));
 }
 
 /// A wrong password is still wrong, and only an answer to it says so: a relay that is busy, or

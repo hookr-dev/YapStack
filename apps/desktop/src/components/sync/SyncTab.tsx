@@ -21,6 +21,7 @@ import {
   formatBytes,
   isCommandNotFound,
   isSelfPending,
+  passwordChange,
   syncCommands,
   type AudioCacheStats,
   type DeviceRosterEntry,
@@ -521,7 +522,9 @@ function ChangePasswordDialog() {
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [next2, setNext2] = useState("");
-  const [busy, setBusy] = useState(false);
+  // One change at a time, also when this was left and opened again meanwhile.
+  const [busy, setBusy] = useState(passwordChange !== null);
+  useEffect(() => void passwordChange?.then(() => setBusy(false)), []);
   const [error, setError] = useState<string | null>(null);
   // Without a connection a change can take minutes, so the dialog can be closed meanwhile.
   const closed = useRef(true);

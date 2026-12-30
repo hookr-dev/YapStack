@@ -296,51 +296,15 @@ pub enum PasswordChange {
     NoReply,
 }
 
-/// `PUT /auth/password`, in at most three requests. `change` needs an access token that is still
-/// good, because the relay refuses an old one and a wrong password alike.
-///
-/// Without a reply the same change is sent once more. If the relay had stored the first, the old
-/// password no longer counts and the second is refused like a wrong one. So after a refusal the
-/// change is sent with the new password as the current one: accepted, it already counted.
-/// All of them carry the same new password and wrapped key, so it doesn't matter which one the
-/// relay stores, or when.
-pub async fn http_change_password(
+pub(crate) async fn put_password(
     session: &Session,
-    change: &ChangePasswordRequest,
-    timeout: Duration,
-) -> PasswordChange {
-    let mut said = put_password(session, change, timeout).await;
-    let unclear = match &said {
-        PasswordChange::NoReply => true,
-        // Any 5xx may come from a proxy in front of the relay, which got no reply itself.
-        PasswordChange::Refused(status, _) => status.is_server_error(),
-        _ => false,
-    };
-    if unclear {
-        said = put_password(session, change, timeout).await;
-    }
-    if !matches!(said, PasswordChange::NotAuthorized) {
-        return said;
-    }
-    let again = ChangePasswordRequest {
-        current_auth_key: Some(change.auth_key.clone()),
-        ..change.clone()
-    };
-    let said = put_password(session, &again, timeout).await;
-    if matches!(said, PasswordChange::Done) {
-        tracing::info!("sync: the new password already counted");
-    }
-    said
-}
-
-async fn put_password(
-    session: &Session,
+    bearer: &str,
     change: &ChangePasswordRequest,
     timeout: Duration,
 ) -> PasswordChange {
     let sent = relay_client()
         .put(format!("{}/auth/password", base_url(&session.server_url)))
-        .bearer_auth(&session.bearer)
+        .bearer_auth(bearer)
         .timeout(timeout)
         .json(change)
         .send()

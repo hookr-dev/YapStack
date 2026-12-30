@@ -376,6 +376,10 @@ export function isCommandNotFound(err: unknown, command: string): boolean {
   return msg === `Command ${command} not found`;
 }
 
+/** Resolves when the password change that is under way ends. It can outlive the screen that
+ *  started it. */
+export let passwordChange: Promise<void> | null = null;
+
 export const syncCommands = {
   /** Typed relay probe (T025): reachability / TLS / not-a-relay are distinct classes and a
    *  version gap is advisory metadata on success. Normalizes the URL, enforces a 5s budget,
@@ -435,8 +439,15 @@ export const syncCommands = {
    *  is required unless this device signed in with the recovery code in the last 15
    *  minutes. The salt, vault key and this device's tokens are unchanged; every other
    *  device is signed out by the relay and must sign in with the new password. */
-  changePassword: (currentPassword: string | null, newPassword: string): Promise<void> =>
-    invoke("sync_change_password", { currentPassword, newPassword }),
+  changePassword: (currentPassword: string | null, newPassword: string): Promise<void> => {
+    const change = invoke<void>("sync_change_password", { currentPassword, newPassword });
+    const over = () => {
+      if (passwordChange === ended) passwordChange = null;
+    };
+    const ended = change.then(over, over);
+    passwordChange = ended;
+    return change;
+  },
 
   /** Where the account's recovery code stands (CRYPTO_SPEC §16.7). This and
    *  `makeRecoveryCode` reject with a `RecoveryCodeStop`. */

@@ -1023,6 +1023,12 @@ describe("SyncTab — on", () => {
       expect(within(dialog).queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
       await userEvent.click(within(dialog).getAllByRole("button", { name: "Close" })[0]);
       await waitFor(() => expect(opener).toHaveFocus());
+      // Opened again, it is still running with what was typed.
+      await userEvent.click(opener);
+      expect(screen.getByLabelText("New password")).toHaveValue("new-secret-1");
+      expect(screen.getByLabelText("New password")).toHaveAttribute("readonly");
+      await userEvent.click(screen.getAllByRole("button", { name: "Close" })[0]);
+      await waitFor(() => expect(opener).toHaveFocus());
     }
 
     await act(async () => finish());
@@ -1037,6 +1043,42 @@ describe("SyncTab — on", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     await userEvent.click(opener);
     expect(screen.getByLabelText("New password")).toHaveValue("");
+  });
+
+  it("leaving the tab during a password change: the result is told, and no second one starts", async () => {
+    setup({ email: "user@example.com", status: makeStatus() });
+    const { invoke } = await import("@tauri-apps/api/core");
+    const failure = vi.spyOn(toast, "error").mockReset();
+    let fail = (_: string) => {};
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "sync_change_password") await new Promise((_, reject) => (fail = reject));
+      return null;
+    });
+    const type = async (enter: string) => {
+      await userEvent.type(screen.getByLabelText("Current password"), "old-secret-1");
+      await userEvent.type(screen.getByLabelText("New password"), "new-secret-1");
+      await userEvent.type(screen.getByLabelText("Confirm new password"), `new-secret-1${enter}`);
+    };
+    const open = () => userEvent.click(screen.getByRole("button", { name: "Change password" }));
+    const first = render(<SyncTab />);
+    await open();
+    await type("{Enter}");
+    first.unmount();
+
+    render(<SyncTab />);
+    await open();
+    await type("{Enter}");
+    expect(screen.getByLabelText("New password")).toHaveValue("");
+    const sent = () =>
+      vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "sync_change_password").length;
+    expect(sent()).toBe(1);
+
+    await act(async () => fail("The current password is wrong."));
+    expect(failure).toHaveBeenCalledTimes(1);
+    await type("{Enter}");
+    expect(sent()).toBe(2);
+    await act(async () => fail("The current password is wrong."));
+    expect(failure).toHaveBeenCalledTimes(1);
   });
 });
 
