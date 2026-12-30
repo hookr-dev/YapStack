@@ -345,8 +345,8 @@ refresh token the drain rotated meanwhile.
 **A failed read is never "signed out" or "no device".** It is an error: nothing is made,
 saved, deleted or ended at the relay because of it, and the next call reads again. The person
 sees "Couldn't read this device's password storage. Try again." An entry that was read but is
-damaged counts as missing, and the next sign-in replaces it. Signing out works all the same,
-but the relay may then not be told.
+damaged counts as missing, and the next sign-in replaces it. Signing out, and answering No to the
+question after pairing, work all the same, but the relay may then not be told.
 
 ### 5.2 Signup (first device)
 
