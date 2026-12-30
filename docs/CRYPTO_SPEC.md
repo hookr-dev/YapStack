@@ -2823,7 +2823,8 @@ that still holds the key signs in in place and changes the key.
 
 **Level 2** means: this app does everything in §16.2, §16.3 (reading), §16.5 and §16.9. A build MUST
 NOT claim it before. One exception: until step 7 it may stop where a signed-in device would accept
-a restore, as §16.12 says under step 6. Two things raise the floor to 2: a rotation, and admitting a
+a restore, as §16.12 says under step 6. A restore accepted on a signed-out device has no `hold` yet
+either. Two things raise the floor to 2: a rotation, and admitting a
 phone, each in its own transaction (§16.6). `PUT /sync/capability` can do it too, once every device
 seen in the last 30 days reports 2, so an app MUST NOT ask it for 2. So **alpha.14 and alpha.15 work as today until the account changes
 its key or adds a phone.** A key change that fails leaves them working.
