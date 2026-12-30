@@ -179,6 +179,83 @@ describe("pairing this computer", () => {
     expect(await screen.findByLabelText("Code")).toBeInTheDocument();
   });
 
+  describe("while the password storage can't be read", () => {
+    const UNREADABLE = "Couldn't read this device's password storage. Try again.";
+    let readable = true;
+    let question: PairedQuestion | null = QUESTION;
+    beforeEach(() => {
+      readable = true;
+      question = QUESTION;
+      commands({
+        sync_paired_question: () => {
+          if (!readable) throw UNREADABLE;
+          return question;
+        },
+        sync_paired_yes: () => {
+          if (!readable) throw { reason: UNREADABLE, forgetFirst: false };
+          question = null;
+        },
+        sync_enable: () => SIGNED_IN,
+      });
+    });
+    const yes = () => screen.findByRole("button", { name: "Yes, start sync" });
+
+    it("a failed Yes keeps the question, and a second one works", async () => {
+      renderWizard();
+      await yes();
+      readable = false;
+      await userEvent.click(await yes());
+      expect(await screen.findByText(UNREADABLE)).toBeInTheDocument();
+      expect(screen.queryByText("Sync isn't set up here")).not.toBeInTheDocument();
+      expect(screen.getByLabelText("1 7 3 5")).toBeInTheDocument();
+      expect(invokeMock).not.toHaveBeenCalledWith("sync_enable");
+
+      readable = true;
+      await userEvent.click(await yes());
+      await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("sync_enable"));
+    });
+
+    it.each(["pair", "auto"] as const)(
+      "setup reopened after a failed Yes (%s) asks again once it can be read",
+      async (start) => {
+        renderWizard();
+        await yes();
+        readable = false;
+        await userEvent.click(await yes());
+        await screen.findByText(UNREADABLE);
+        cleanup();
+
+        renderWizard(start);
+        expect(await screen.findByText(UNREADABLE)).toBeInTheDocument();
+        expect(screen.queryByLabelText("Code")).not.toBeInTheDocument();
+        await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+        expect(invokeMock).toHaveBeenCalledWith("sync_try_storage_again");
+        expect(await screen.findByText(UNREADABLE)).toBeInTheDocument();
+
+        readable = true;
+        await userEvent.click(await screen.findByRole("button", { name: "Try again" }));
+        await userEvent.click(await yes());
+        await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("sync_enable"));
+      },
+    );
+
+    it("a question that is really gone leads to a new code", async () => {
+      renderWizard();
+      await yes();
+      readable = false;
+      await userEvent.click(await yes());
+      await screen.findByText(UNREADABLE);
+      cleanup();
+      renderWizard();
+      await screen.findByText(UNREADABLE);
+      readable = true;
+      question = null;
+      await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(await screen.findByLabelText("Code")).toBeInTheDocument();
+      expect(screen.queryByText(UNREADABLE)).not.toBeInTheDocument();
+    });
+  });
+
   it("an offline Yes keeps the question", async () => {
     commands({
       sync_paired_question: () => QUESTION,
