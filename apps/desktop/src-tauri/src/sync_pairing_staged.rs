@@ -77,6 +77,8 @@ pub(super) enum YesStopped {
     KnowsAnotherAccount,
     /// The record is gone, or was never there. Pair again.
     PairAgain,
+    /// The device's storage couldn't be read. The question stays.
+    StorageUnreadable,
 }
 
 impl YesStopped {
@@ -93,6 +95,7 @@ impl YesStopped {
             Self::SignInAgain => SIGN_IN_AGAIN,
             Self::KnowsAnotherAccount => KNOWS_ANOTHER_ACCOUNT,
             Self::PairAgain => PAIR_AGAIN,
+            Self::StorageUnreadable => STORAGE_UNREADABLE,
         }
     }
 }
@@ -113,7 +116,7 @@ fn staged_path() -> Result<PathBuf, String> {
 }
 
 fn staged_key() -> Result<Option<Zeroizing<[u8; 32]>>, String> {
-    let Some(b64) = store_get(STAGED_KEY_ENTRY)? else {
+    let Some(b64) = store_get(STAGED_KEY_ENTRY).map_err(unreadable)? else {
         return Ok(None);
     };
     let bytes = Zeroizing::new(
@@ -127,9 +130,18 @@ fn staged_key() -> Result<Option<Zeroizing<[u8; 32]>>, String> {
     Ok(Some(Zeroizing::new(key)))
 }
 
-/// The staged record, if there is one. One that can't be opened is an error.
+fn unreadable(why: String) -> String {
+    tracing::warn!("sync: couldn't read what pairing needs: {why}");
+    STORAGE_UNREADABLE.to_string()
+}
+
+/// The staged record, if there is one. [`STORAGE_UNREADABLE`] says nothing about the record; any
+/// other error means it is there and can't be opened.
 pub(super) fn load_staged() -> Result<Option<StagedRecord>, String> {
-    let (Some(key), Some(blob)) = (staged_key()?, read_session_blob(&staged_path()?)?) else {
+    let (Some(key), Some(blob)) = (
+        staged_key()?,
+        read_session_blob(&staged_path()?).map_err(unreadable)?,
+    ) else {
         return Ok(None);
     };
     let json = Zeroizing::new(
@@ -152,11 +164,7 @@ pub(super) fn write_staged(record: &StagedRecord) -> Result<(), String> {
         }
     };
     let json = Zeroizing::new(serde_json::to_vec(record).map_err(|e| e.to_string())?);
-    let mut nonce = [0u8; 24];
-    OsRng.fill_bytes(&mut nonce);
-    let blob = yapstack_crypto::aead::seal_standard(&key, &nonce, &json, &staged_aad())
-        .map_err(|e| e.to_string())?;
-    write_session_blob(&staged_path()?, &blob)
+    write_sealed(&staged_path()?, &key, &json, &staged_aad())
 }
 
 pub(super) fn delete_staged() -> Result<(), String> {
@@ -167,7 +175,9 @@ pub(super) fn delete_staged() -> Result<(), String> {
 /// Test seam: a record that can't be opened.
 #[cfg(test)]
 pub(super) fn write_unreadable_staged() {
-    write_session_blob(&staged_path().unwrap(), b"not a sealed record").unwrap();
+    let path = staged_path().unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, b"not a sealed record").unwrap();
     store_set(STAGED_KEY_ENTRY, &B64.encode([7u8; 32])).unwrap();
 }
 
@@ -196,12 +206,15 @@ pub(super) fn has_staged() -> bool {
 // ----- The rules -----
 
 /// §15.4: N goes on only if no session is signed in and its device id is the starting or the
-/// staged one. The caller holds `session_store_lock`.
+/// staged one. An error means that couldn't be read, so the record has to stay. The caller
+/// holds `session_store_lock`.
 fn starting_point_holds_locked(r: &StagedRecord) -> Result<bool, String> {
-    if load_session_from_store()?.is_some() {
+    if load_session_from_store().map_err(unreadable)?.is_some() {
         return Ok(false);
     }
-    let current = load_identity_from_store(&DesktopStore)?.map(|id| id.client_id);
+    let current = load_identity_or_none_if_damaged(&DesktopStore)
+        .map_err(unreadable)?
+        .map(|id| id.client_id);
     Ok(current == r.started_with || current == Some(r.session.client_id))
 }
 
@@ -335,10 +348,13 @@ pub(super) async fn answer_yes() -> Result<(), YesStopped> {
         let _guard = session_store_lock()
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let Some(r) = load_staged().ok().flatten().filter(|r| !r.confirmed) else {
-            return Err(YesStopped::PairAgain);
+        let r = match load_staged() {
+            Ok(Some(r)) if !r.confirmed => r,
+            Err(e) if e == STORAGE_UNREADABLE => return Err(YesStopped::StorageUnreadable),
+            _ => return Err(YesStopped::PairAgain),
         };
-        if expired(&r) || !starting_point_holds_locked(&r).unwrap_or(false) {
+        let holds = starting_point_holds_locked(&r).map_err(|_| YesStopped::StorageUnreadable)?;
+        if expired(&r) || !holds {
             if let Some(s) = drop_staged_locked() {
                 s.end_later();
             }
@@ -364,6 +380,8 @@ pub(super) async fn answer_yes() -> Result<(), YesStopped> {
         .unwrap_or_else(|e| e.into_inner());
     let mut r = match load_staged() {
         Ok(Some(r)) if r.session.refresh_token.as_deref() == Some(presented.as_str()) => r,
+        // The record still has the old token. The relay answers it again as it did now (§5.8).
+        Err(e) if e == STORAGE_UNREADABLE => return Err(YesStopped::StorageUnreadable),
         // Dropped meanwhile (a password sign-in): the new sign-in has nowhere to go.
         _ => {
             SignInToEnd {
@@ -374,10 +392,12 @@ pub(super) async fn answer_yes() -> Result<(), YesStopped> {
             return Err(YesStopped::PairAgain);
         }
     };
-    // The point of no return: the new tokens and the confirmation in one write.
+    let holds = starting_point_holds_locked(&r);
+    // The point of no return: the new tokens and the confirmation in one write. If the starting
+    // point couldn't be read, only the tokens, and the question stays.
     r.session.bearer = renewed.access_token.to_string();
     r.session.refresh_token = Some(renewed.refresh_token.to_string());
-    r.confirmed = true;
+    r.confirmed = holds.is_ok();
     r.renewed_at = unix_now();
     if write_staged(&r).is_err() {
         // The old refresh token is spent, so the record can't be used again.
@@ -389,7 +409,7 @@ pub(super) async fn answer_yes() -> Result<(), YesStopped> {
         let _ = delete_staged();
         return Err(YesStopped::PairAgain);
     }
-    if !starting_point_holds_locked(&r).unwrap_or(false) {
+    if !holds.map_err(|_| YesStopped::StorageUnreadable)? {
         if let Some(s) = drop_staged_locked() {
             s.end_later();
         }
@@ -479,6 +499,8 @@ pub(super) fn apply_start_rules() {
             Ok(Some(r)) => r,
             // Nothing staged: an id made for an attempt that stopped earlier stays for a retry.
             Ok(None) => return,
+            // Asked again at the next start.
+            Err(e) if e == STORAGE_UNREADABLE => return,
             Err(_) => {
                 let _ = delete_staged();
                 super::pairing::forget_pairing_identity();
@@ -486,7 +508,10 @@ pub(super) fn apply_start_rules() {
             }
         };
         if r.confirmed {
-            let live = load_session_from_store().ok().flatten();
+            // Without knowing who is signed in, ending the record's sign-in could end theirs.
+            let Ok(live) = load_session_from_store().map_err(unreadable) else {
+                return;
+            };
             let published = live.is_some_and(|s| {
                 s.client_id == r.session.client_id
                     && s.tenant_id == r.session.tenant_id
@@ -499,7 +524,7 @@ pub(super) fn apply_start_rules() {
                 return;
             }
             SignInToEnd::of(&r)
-        } else if expired(&r) || !starting_point_holds_locked(&r).unwrap_or(false) {
+        } else if expired(&r) || matches!(starting_point_holds_locked(&r), Ok(false)) {
             let _ = delete_staged();
             // A dropped record's id isn't kept: the next attempt is a new device.
             super::pairing::forget_pairing_identity();
