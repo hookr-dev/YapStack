@@ -211,6 +211,7 @@ where
 /// Default per-crate filter. Can be overridden via the `RUST_LOG` env var.
 const DEFAULT_FILTER: &str = "info,\
     yapstack_desktop=debug,\
+    yapstack_sync_client=debug,\
     yapstack_audio=info,\
     yapstack_transcription=debug,\
     yapstack_transcription_sidecar=debug,\
