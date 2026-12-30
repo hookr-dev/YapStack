@@ -345,18 +345,27 @@ pub fn replay_pending(conn: &Connection) -> Result<ReplayReport, SyncError> {
     Ok(report)
 }
 
-/// Every stashed row, in arrival order.
-pub(crate) fn stashed_rows(conn: &Connection) -> Result<Vec<ChangeRow>, SyncError> {
+/// Stashed rows after the row `after`, in arrival order: about `max_bytes` of them, and where to
+/// go on, or `None` at the end.
+pub(crate) fn stashed_rows(
+    conn: &Connection,
+    after: i64,
+    max_bytes: usize,
+) -> Result<(Vec<ChangeRow>, Option<i64>), SyncError> {
     ensure_pending_table(conn)?;
-    let blobs: Vec<Vec<u8>> = conn
-        .prepare("SELECT row_blob FROM _yapstack_pending_changes ORDER BY id")?
-        .query_map([], |r| r.get(0))?
-        .collect::<Result<_, _>>()?;
-    let mut rows = Vec::new();
-    for blob in blobs {
+    let mut stmt = conn
+        .prepare("SELECT id, row_blob FROM _yapstack_pending_changes WHERE id > ?1 ORDER BY id")?;
+    let mut stashed = stmt.query([after])?;
+    let (mut rows, mut bytes) = (Vec::new(), 0);
+    while let Some(r) = stashed.next()? {
+        let blob: Vec<u8> = r.get(1)?;
         rows.extend(Changeset::decode(&blob)?.rows);
+        bytes += blob.len();
+        if bytes >= max_bytes {
+            return Ok((rows, Some(r.get(0)?)));
+        }
     }
-    Ok(rows)
+    Ok((rows, None))
 }
 
 /// Count of changes currently quarantined (diagnostics / completeness).
