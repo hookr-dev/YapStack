@@ -2364,10 +2364,10 @@ Phones follow only after key rotation and a replaceable recovery code (PD8, §16
 > **Status: owner-ratified 2026-12-28, after independent review. Of A14, this is built:** the
 > relay routes `POST /auth/password/check` and `GET` and `PUT /auth/recovery-code`, migration 0020,
 > and the desktop commands of §16.7, for epoch 0 and v1 wraps. The screen is SYNC_SPEC §10.1. Of
-> A13, only step 1 of the build order is built: the key check of §16.2 without the keyring, `next_epoch`
-> (§16.9), and the fixed epoch of `PUT /devices/roster` (§16.6). The shared crypto of step 4 is
-> built too, but no app calls it yet. Of step 6, the reading of §16.3 is built in the sync engine;
-> no app gives it an earlier key yet. No key changes yet.
+> A13, the apps have only step 1 of the build order: the key check of §16.2 without the keyring, `next_epoch`
+> (§16.9), and the fixed epoch of `PUT /devices/roster` (§16.6). The shared crypto of step 4 and
+> the relay of step 5 are built too, but no app uses them. Of step 6, the reading of §16.3 is built
+> in the sync engine; no app gives it an earlier key yet. No key changes yet.
 > `wrap_hash` (§16.6), and in §16.7 "What the app may say" and what counts as a change, were
 > owner-ratified 2026-12-29.
 > A13 (rotation) amends §4.2 to §4.4, §7.4 and §7.5. A14 (recovery code) amends §6.3 and §15.10.
@@ -2576,7 +2576,7 @@ per-(tenant, IP) limit.
 | `POST /auth/password/check` | `{auth_key}` → `{wrapped_vault_key_password}`, or 403 `wrong_password`. The app goes on only if the wrap opens to the key it holds. If not, this device isn't on the account's key, and sync stops as in §16.5. Used before a removal, a rotation, a password change that takes the current password and, where PD1 falls back to the password, a new recovery code |
 | `GET /auth/recovery-code` | `{version, wrap_hash, saved, changed_at, changed_by}`, where `wrap_hash` is `SHA-256(wrapped_vault_key_recovery)` |
 | `PUT /auth/recovery-code` | §16.7 |
-| `POST /auth/recovery-code/saved` | `{version}`: the user confirmed the code. 409 `recovery_code_changed` if it isn't the current one |
+| `POST /auth/recovery-code/saved` | `{version}` → what `GET` returns, with `saved` true. The user confirmed the code. Twice is fine. 409 `recovery_code_changed` if it isn't the current one |
 | `GET /account/keys?after=<epoch>` | `{vault_key_epoch, device_list, signature, wrapped_keyring, envelopes}`, read in one transaction. `envelopes` are the caller's own, `{from_epoch, to_epoch, envelope}`, with `to_epoch > after`, ascending |
 | `POST /account/rotate` | Below |
 
@@ -2585,8 +2585,10 @@ offer the action. Without `recovery_code`, Remove and a password change work as 
 password check, but only at epoch 0. A relay that has rotated has the route.
 
 **`POST /account/rotate`** carries `from_epoch`, `device_list`, `signature`, `current_auth_key`,
-both wraps, `recovery_auth_key`, `wrapped_keyring`, `envelopes` (`[{client_id, envelope}]`,
-ascending by client id bytes) and `proof`:
+`wrapped_vault_key_password`, `wrapped_vault_key_recovery`, `recovery_auth_key`,
+`wrapped_keyring`, `envelopes` (`[{client_id, envelope}]`, ascending by client id bytes) and
+`proof`. It answers `{vault_key_epoch, recovery_version}`, with the version of the new recovery
+code:
 
 ```
 proof = Ed25519.sign(device_sk, LP("yapstack.rotate.v1", tenant_id(16), client_id(16),
@@ -2599,17 +2601,21 @@ In one transaction:
 
 1. Lock in the order of §15.8: user row, capability floor and list row `FOR UPDATE`, then the device
    rows. Check the caller.
-2. **The level check:** every active device seen in the last 30 days (ADR 0006 §5), the caller by
-   its own header, reports level 2 or more. Else 409 `sync_capability_blocked`, which names the
-   others.
+2. **The level check.** A caller whose own header says less than level 2 gets 426
+   `update_required`, before the others are looked at. Then every other active device seen in the
+   last 30 days (ADR 0006 §5) must report level 2 or more, else 409 `sync_capability_blocked`,
+   which names those that don't. (alpha.14 and alpha.15 take any 409 on a device list for "the
+   list changed" and send it again.)
 3. `from_epoch` is the stored epoch and the new list's counter the stored one + 1, else 409
    `rotation_conflict`.
 4. `current_auth_key` matches the verifier, else 403 `wrong_password`.
 5. Read from the list's own bytes: `to_epoch` is the stored epoch + 1, and the devices are exactly
-   the stored list's. Each is active, and has one envelope. Lengths are right. Else 400.
+   the stored list's: the same whole entries, in any order. Each is active, and has one envelope.
+   Lengths are right. Else 400.
 6. `proof` verifies with the caller's stored key, else 403.
 7. Raise the floor to 2 if it is lower. Write list, wraps, recovery salt and verifier, keyring and
-   envelopes. Raise the recovery `version` by 1 and set `saved = false`. End the sign-ins of §16.3.
+   envelopes. Raise the recovery `version` by 1, set `saved = false`, and set `changed_at` and
+   `changed_by` to now and the caller. End the sign-ins of §16.3.
    Clear every recovery grant and 15-minute password waiver. Delete the account's pairing
    permissions.
 8. Commit, then wake the account's streams.
@@ -2813,14 +2819,15 @@ that still holds the key signs in in place and changes the key.
 
 **Level 2** means: this app does everything in §16.2, §16.3 (reading), §16.5 and §16.9. A build MUST
 NOT claim it before. One exception: until step 7 it may stop where a signed-in device would accept
-a restore, as §16.12 says under step 6. Only two things raise the floor to 2: a rotation, and admitting a phone, each
-in its own transaction (§16.6). So **alpha.14 and alpha.15 work as today until the account changes
+a restore, as §16.12 says under step 6. Two things raise the floor to 2: a rotation, and admitting a
+phone, each in its own transaction (§16.6). `PUT /sync/capability` can do it too, once every device
+seen in the last 30 days reports 2, so an app MUST NOT ask it for 2. So **alpha.14 and alpha.15 work as today until the account changes
 its key or adds a phone.** A key change that fails leaves them working.
 
 | alpha.14 and alpha.15 (level 1) | Result |
 |---|---|
 | Before that | No change, signing in included. A missing epoch means 0, which is right. Nobody is signed out |
-| After it | Pull answers 426 "Update YapStack to keep syncing". Sign-in, notes and unsent changes stay. After a rotation a push gets `key_epoch_stale`, which these apps don't know and which leaves their unsent changes alone (`transport.rs` at both tags) |
+| After it | Pull answers 426 "Update YapStack to keep syncing". Sign-in, notes and unsent changes stay. After a rotation a push gets `key_epoch_stale`, which these apps don't know and which leaves their unsent changes alone (`transport.rs` at both tags). A recording gets the same answer: they mark it as failed and try it again at the next start |
 | Signing in after it | 426, before anything is changed. They say "This version of YapStack is too old for your account." (`syncErrors.ts` at both tags) |
 | Approving, removing or pairing a device after it | 426 when they read the list, with the same sentence for Approve and Remove. Nothing is changed |
 | alpha.15, paired by a newer app after it | It can't read or push until it updates |
@@ -2894,10 +2901,9 @@ place of the trust-model test of §15.13.
    `recovery_code`. Migration 0020.
 3. Desktop: the check before a password change, make a new recovery code, and the notice on other
    devices.
-4. Shared crypto: wraps v2, envelope, keyring, proofs, conversion, vectors (§16.13). (Built.
-   No app calls it yet.)
+4. Shared crypto: wraps v2, envelope, keyring, proofs, conversion, vectors (§16.13). (Built.)
 5. Relay: rotation, `GET /account/keys`, epoch and level checks, `wrapped_keyring` at sign-in,
-   phones, `key_rotation`. Migration 0021.
+   phones, `key_rotation`. Migration 0021. (Built. No app uses it yet.)
 6. Engine and desktop: everything in level 2, claimed in the last commit. (Reading with earlier
    keys is built in the engine.) **Released before step 7.** Needs a test from a real saved anchor to the refusal of a list that brings back a removed
    device (§16.5), with the removed devices of every anchor for the address and email, forgotten

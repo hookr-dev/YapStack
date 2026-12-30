@@ -257,7 +257,7 @@ pub async fn finish(
     delete_expired(&mut tx, tenant_id).await?;
     let tokens =
         crate::auth::issue_pair(&st, &mut tx, user_id, tenant_id, Some(req.client_id)).await?;
-    let (device_list, signature) = crate::auth::fetch_roster(&mut tx, tenant_id)
+    let list = crate::auth::fetch_roster(&mut tx, tenant_id)
         .await?
         .ok_or(AppError::NotFound)?;
     tx.commit().await?;
@@ -268,8 +268,9 @@ pub async fn finish(
         tenant_id,
         email,
         salt_enc: B64.encode(salt_enc),
-        device_list,
-        signature: B64.encode(signature),
+        device_list: list.device_list,
+        signature: B64.encode(list.signature),
+        wrapped_keyring: list.wrapped_keyring.map(|k| B64.encode(k)),
     }))
 }
 

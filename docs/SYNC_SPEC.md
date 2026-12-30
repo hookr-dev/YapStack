@@ -999,7 +999,7 @@ device. A permanently dead device leaves an interrupted row, reclaimable via the
 | Route | Auth | Purpose |
 |---|---|---|
 | `GET /health`, `GET /version` | none | liveness, build digest |
-| `GET /sync/info` | none | `protocol_version`, `min_client_version`, `engine_version`, `sign_out: 1` (this relay has `POST /auth/sign-out`), `decline: 1` (this relay has `POST /devices/decline`), `pairing: 1` (this relay pairs devices: `/pair/*` and `POST /auth/pair/finish`), `recovery_code: 1` (this relay replaces recovery codes: `/auth/recovery-code` and `POST /auth/password/check`), optional `billing_url` — the probe sentinel |
+| `GET /sync/info` | none | `protocol_version`, `min_client_version`, `engine_version`, `sign_out: 1` (this relay has `POST /auth/sign-out`), `decline: 1` (this relay has `POST /devices/decline`), `pairing: 1` (this relay pairs devices: `/pair/*` and `POST /auth/pair/finish`), `recovery_code: 1` (this relay replaces recovery codes: `/auth/recovery-code` and `POST /auth/password/check`), `key_rotation: 1` (this relay changes vault keys: `POST /account/rotate`), optional `billing_url` — the probe sentinel |
 | `POST /auth/signup` | none; per-IP 5/min; optional `X-YapStack-Invite` | create user + workspace + first device + roster |
 | `POST /auth/login/begin` | none; per-IP 120/min | `salt_enc` or a peppered decoy, plus a single-use 5-minute proof-of-possession nonce (A10) |
 | `POST /auth/login/finish` | none; per-IP 10/min | verifier check; device identity honoured only with a valid nonce + device-key proof verified against the stored key (A10); enrol unknown device pending; tokens + wraps + roster |
@@ -1015,6 +1015,9 @@ device. A permanently dead device leaves an interrupted row, reclaimable via the
 | `POST /auth/password/check` | access JWT of an **active** device whose sign-in hasn't ended; the login limit of `POST /pair/password` | `{auth_key}` checked against the verifier; returns `wrapped_vault_key_password`, or 403 `wrong_password` |
 | `GET /auth/recovery-code` | same device rule; per-(tenant, IP) 120/min | `{version, wrap_hash, saved, changed_at, changed_by}`: which code counts (`wrap_hash` names it, CRYPTO_SPEC §16.7), when it was made and on which device |
 | `PUT /auth/recovery-code` | same device rule and limit, plus the device key's `proof` (CRYPTO_SPEC §16.7) | replaces recovery wrap, salt and verifier together and clears every recovery grant and password waiver; 409 `recovery_code_changed` unless `version` is the next one, 409 `key_epoch_stale` for another epoch; the same request again succeeds and changes nothing |
+| `POST /auth/recovery-code/saved` | same device rule and limit as `GET` | `{version}`: the user confirmed having the code; sets `saved` and returns what `GET` does; 409 `recovery_code_changed` for another version |
+| `GET /account/keys?after=<epoch>` | same device rule and limit | `{vault_key_epoch, device_list, signature, wrapped_keyring, envelopes}` from one transaction; `envelopes` are the caller's own `{from_epoch, to_epoch, envelope}` above `after`, ascending |
+| `POST /account/rotate` | same device rule; the login limit of `POST /pair/password` | changes the vault key (CRYPTO_SPEC §16.6, §9.5 here): 200 `{vault_key_epoch, recovery_version}`; 426 `update_required` if the caller reports less than level 2, 409 `sync_capability_blocked` or `rotation_conflict`, 403 `wrong_password`, 400, 403 for a bad proof. No app calls it yet |
 | `POST /auth/recover` | none; per-IP | recovery verifier check, repeated under the user row lock; device identity honoured only with a valid proof (A10); enrols the presented device pending with a one-shot, 15-min `recovery_grant_at` (same-account rows only, else 409; none for a removed device, but one for a declined one); recovery wrap + roster; tokens bound to the device |
 | `GET /devices` | access JWT | device index (client_id, pubkey, label, platform, status, added_at, sync_capability, capability_seen_at, declined, request_id) |
 | `GET /devices/roster` | access JWT (pending allowed) | stored signed roster + watermarks |
@@ -1033,8 +1036,9 @@ device. A permanently dead device leaves an interrupted row, reclaimable via the
 An access token names its sign-in in `sid`, the refresh family that issued it, so two sign-ins
 of one device in the same second still differ. `auth::require_live_sign_in` refuses a token
 whose sign-in was signed out, ended by a password change or has expired, and one from an
-older relay without `sid`. `POST /pair/session`, the pairing upload and `PUT /auth/password` call it. Every other route accepts
-such a token until it expires, as before.
+older relay without `sid`. `POST /pair/session`, the pairing upload, `PUT /auth/password`,
+`POST /auth/password/check`, the three recovery-code routes, `GET /account/keys` and
+`POST /account/rotate` call it. Every other route accepts such a token until it expires, as before.
 
 Every device-authored write is gated on the caller's device row: push, audio presign,
 snapshot presign, device decline and `PUT /auth/password` through `devices::require_active_caller`
@@ -1101,12 +1105,12 @@ tokens. A renewal and a sign-out take the lock of their sign-in between the devi
 tokens. A password change checks its caller once it has the user row, and keeps that device
 row locked, so a removal either waits for the change or is seen by it.
 
-### 9.2 Schema (migrations 0001–0020)
+### 9.2 Schema (migrations 0001–0021)
 
 `workspaces`, `users` (verifier, salts, both wraps, recovery verifier, the recovery code's `recovery_version`, `recovery_saved`, `recovery_changed_at` and `recovery_changed_by`, `0020`), `workspace_members`,
 `devices` (pubkey, label, platform, `status` pending|active|revoked, one-shot `recovery_grant_at`, single-use `recovered_at`, `declined_at` and `request_id` (§5.4), unused `state`
 active|stale|retired, `last_seen` never updated), `device_roster` (opaque list +
-signature + counter + epoch), `refresh_tokens` (+ `reissued`, §5.8), `tenant_limits`, `tenant_usage`,
+signature + counter + epoch, `wrapped_keyring`), `vault_key_envelopes`, `refresh_tokens` (+ `reissued`, §5.8), `tenant_limits`, `tenant_usage`,
 `tenant_seq`, `changesets`, `shares` (unused), `login_nonces` (A10, non-RLS), `audio_blobs` (+ `released_at`),
 `audio_objects` keyed by part, `snapshots`, `admin_nonces`, `tenant_sync_capability`.
 
@@ -1135,6 +1139,10 @@ handed out again (§5.8).
 
 `0020` adds the four `recovery_*` columns on `users` (CRYPTO_SPEC §16.7).
 
+`0021` adds the nullable `device_roster.wrapped_keyring` and the RLS'd table
+`vault_key_envelopes (workspace_id, to_epoch, client_id, from_epoch, envelope)`, keyed by the
+first three (§9.5).
+
 ### 9.3 Sync capability gate
 
 ADR 0006 §5 is authoritative. In short: every pull reports the client's capability level
@@ -1160,7 +1168,12 @@ row first, then `tenant_seq`:
   header, then re-reads `devices`. Both levels only rise (`GREATEST`). A refused raise records
   `requested`, which every pull returns so a straggler can be nudged.
 
-Level 1 means "has the table-readiness quarantine" (ADR 0006 §4).
+Level 1 means "has the table-readiness quarantine" (ADR 0006 §4). Level 2 means "can follow a
+vault-key change" (CRYPTO_SPEC §16.11); no build reports it yet. The relay itself raises the
+floor to 2, with a rotation or when a phone becomes active, and an account that a phone creates
+starts there. From a floor of 2 on, password sign-in, recovery and `GET /devices/roster` also
+answer 426 to an app that reports less in `X-YapStack-Sync-Capability`, before anything is
+changed. A floor of 1 refuses them nothing, because released apps send no level there.
 
 **Client side.** Builds send level 1 (`SYNC_CAPABILITY_LEVEL`) on every pull, snapshot
 request and raise. Each outbox entry stores the highest level among its rows
@@ -1244,6 +1257,25 @@ Pre-tenant login/recover resolve the workspace through the `SECURITY DEFINER`
 `[ratelimit]`, `[storage]` (absent ⇒ audio and snapshot presign disabled), `[limits]`
 (absent ⇒ AllowAll, admin API unmounted). Argon2 verifier hashing runs on the blocking
 pool under a semaphore.
+
+### 9.5 Changing the vault key
+
+CRYPTO_SPEC §16 is authoritative; no app does this yet. `POST /account/rotate` (`rotation.rs`)
+writes the next epoch's list, both wraps, recovery verifier, keyring and one envelope for each
+device in one transaction, or nothing. It locks the user row, the capability floor and the list,
+then the device rows. A second rotation, or a list upload for the same counter, therefore waits
+and gets a conflict. The relay checks the epoch, the counter, the password, that the devices are
+those of the stored list, each with one envelope, and the device's `proof`. It can't check what
+is sealed inside.
+
+A rotation ends every sign-in that isn't bound to an approved device, every recovery grant and
+password waiver, and every pairing permission. The old recovery code stops working with it.
+
+Push, audio presign and snapshot presign carry the epoch they sealed under
+(`X-YapStack-Key-Epoch`, absent = 0), and `PUT /auth/password` has `vault_key_epoch`. Any other
+than the stored epoch gets 409 `key_epoch_stale` with `vault_key_epoch`, never `conflict`. Pull
+answers with `vault_key_epoch`. Sign-ins and recovery read wrap, list and keyring together under
+the user row lock, so an answer never mixes two epochs.
 
 ---
 
@@ -1491,7 +1523,7 @@ points to §15. Nothing in this table is still open.
 | D10 | `self-hosting.md`, SYNC_REMEDIATION §6b: snapshot seed/join "designed and partially built, not available" | Server `POST /snapshot/presign` + `GET /snapshot`, engine `snapshot.rs`/`reconcile.rs`, transport methods; no Tauri command | **Done (78e0bf3):** `reconcile.rs` and its tests deleted; `resite_as_fresh_peer` moved to `snapshot.rs` (the shared-ancestry test needs it); snapshot seam kept for compaction (§15.F) |
 | D11 | CRYPTO_SPEC §7.5 step 3: a pending device "may pull/read" | The client refused `sync_enable` while pending; the relay gated only `PUT /devices/roster` — push, pull and audio were open to a pending token | **Done (78e0bf3, I23):** `devices::require_active_caller` gates push and audio presign (later also snapshot presign and password change); pull and audio GET stay open. `sync_enable` refuses a pending, removed or unlisted device with an honest message |
 | D12 | CRYPTO_SPEC §4.3 password change (LOCKED flow) | No endpoint, no command, no UI | **Done (7820584, A9, I25):** `PUT /auth/password`, `sync_change_password`, Account row + post-recovery offer (§5.6) |
-| D13 | CRYPTO_SPEC §4.4 vault-key rotation, §6.3 recovery-code revocation | Epoch is always 0; nothing rotates or re-wraps | Replacing the recovery code is done (CRYPTO_SPEC §16.7, A14; §10.1). Rotation (CRYPTO_SPEC §16, A13) was ratified on 2026-12-28. Its shared crypto is built, and no app calls it yet; the anti-rollback plumbing (epoch in AADs, roster, session store; the key check at sign-in, recovery and pairing) is in place |
+| D13 | CRYPTO_SPEC §4.4 vault-key rotation, §6.3 recovery-code revocation | Epoch is always 0; nothing rotates or re-wraps | Replacing the recovery code is done (CRYPTO_SPEC §16.7, A14; §10.1). Rotation (CRYPTO_SPEC §16, A13) was ratified on 2026-12-28. Its shared crypto and the relay's part (§9.5) are built, and no app uses them yet; the anti-rollback plumbing (epoch in AADs, roster, session store; the key check at sign-in, recovery and pairing) is in place |
 | D14 | CRYPTO_SPEC §7.5: recovery re-establishes the device | `sync_recover` sent no device identity; the token had no `client_id`; the device was neither enrolled nor able to write the roster | **Done (23202d2, A7, I24):** recovery enrols the device and may re-bootstrap the roster once (§5.5) |
 | D15 | CRYPTO_SPEC §10: vault key and device key live in the OS keychain | Identity in the keychain; the session (vault key + tokens) sealed in `sync-session.enc` under a keychain-held wrapping key in release; plaintext dev file in debug | **Done (c86d4eb):** CRYPTO_SPEC §10 amended (A8) to describe the sealed session store; recorded in §5.1 |
 | D16 | CRYPTO_SPEC §7.3 roster entries: `client_id, ed25519_pub, label, added_at` | Same; `platform` is device-index metadata, **not** in the signed roster | Accurate; `platform` is advisory like `label` |

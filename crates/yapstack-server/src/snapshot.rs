@@ -61,7 +61,8 @@ pub async fn presign(
     let content_level =
         capability::header_level(&headers, yapstack_common::sync::SNAPSHOT_CAPABILITY_HEADER)?;
     {
-        let (gate, levels) = capability::begin_gated_read(&st.pool, &auth, &headers).await?;
+        let (mut gate, levels) = capability::begin_gated_read(&st.pool, &auth, &headers).await?;
+        crate::rotation::require_epoch(&mut gate, auth.tenant_id, &headers).await?;
         capability::admit_publication(levels, content_level)?;
         gate.commit().await?;
     }
