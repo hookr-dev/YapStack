@@ -3346,13 +3346,26 @@ pub async fn sync_recover(
     Ok(build_status_dto(&session).await)
 }
 
+/// What to say to someone who waits, when the sign-in couldn't be renewed.
+fn not_renewed(failure: RefreshFailure) -> String {
+    match failure {
+        RefreshFailure::Rejected(_) => SIGN_IN_EXPIRED.to_string(),
+        RefreshFailure::Transient(e) if e == cache::STORAGE_UNREADABLE => e,
+        RefreshFailure::Network(e) | RefreshFailure::Transient(e) => {
+            tracing::warn!("sync: the sign-in couldn't be renewed: {e}");
+            pairing::UNREACHABLE.to_string()
+        }
+    }
+}
+
 /// Change the account password (CRYPTO_SPEC §4.3 as amended by A9). Re-derives the
 /// auth/master split from the NEW password under the account's EXISTING `salt_enc` (so
 /// every known device's C3 salt baseline stays valid), re-wraps the vault key under the
 /// new master key, and uploads the new second-hash input + wrap. `current_password` is
 /// required for re-authentication except within 15 minutes of a recovery-code sign-in
-/// (the forgotten-password case). Nothing changes locally: the salt, vault key and
-/// tokens are all unchanged. NEVER sends the password / master_key / vault_key.
+/// (the forgotten-password case). Nothing changes locally except a renewed sign-in: the
+/// salt and vault key stay. A lost reply or an ended sign-in is sorted out
+/// by `change_password_renewing`. NEVER sends the password / master_key / vault_key.
 #[tauri::command]
 #[specta::specta]
 pub async fn sync_change_password(
@@ -3388,55 +3401,35 @@ pub async fn sync_change_password(
         None => None,
     };
 
-    let url = format!("{}/auth/password", base_url(&session.server_url));
-    let body = ChangePasswordRequest {
-        current_auth_key: current_auth_key.clone(),
+    let recovered = current_auth_key.is_none();
+    let change = ChangePasswordRequest {
+        current_auth_key,
         auth_key: B64.encode(auth_key),
         wrapped_vault_key_password: B64.encode(&wrapped_pw),
         vault_key_epoch: session.epoch,
     };
-    let send = |bearer: String| {
-        let url = url.clone();
-        let body = body.clone();
-        async move {
-            reqwest::Client::new()
-                .put(&url)
-                .bearer_auth(bearer)
-                .json(&body)
-                .send()
-                .await
-                .map_err(|e| e.to_string())
-        }
-    };
-    let mut resp = send(session.bearer.clone()).await?;
-    // A 401 may be a STALE BEARER (the wizard runs before any drain exists to rotate it;
-    // the Account row may sit idle past the access TTL): refresh once and retry, so the
-    // residual 401 below can honestly be attributed to the credential, not the token.
-    if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
-        if let Ok(fresh) = refresh_access_token().await {
-            resp = send(fresh).await?;
-        }
-    }
-    let status = resp.status();
-    match status {
-        reqwest::StatusCode::UNAUTHORIZED if current_auth_key.is_some() => {
+    let said = change_password_renewing(&RENEWAL, &session, &change)
+        .await
+        .map_err(not_renewed)?;
+    match said {
+        PasswordChange::Done => Ok(()),
+        PasswordChange::NoReply => Err(pairing::UNREACHABLE.to_string()),
+        PasswordChange::NotAuthorized if !recovered => {
             Err("The current password is wrong.".to_string())
         }
-        reqwest::StatusCode::UNAUTHORIZED => Err(
+        PasswordChange::NotAuthorized => Err(
             "The 15-minute window after a recovery sign-in has passed. Sign in with your \
              recovery code again to set a new password, or enter your current password."
                 .to_string(),
         ),
-        reqwest::StatusCode::FORBIDDEN => Err(
+        PasswordChange::Refused(reqwest::StatusCode::FORBIDDEN, _) => Err(
             "This device isn't approved yet. Approve it from another device, then change \
              the password from Settings → Sync."
                 .to_string(),
         ),
-        s if !s.is_success() => {
-            let body = resp.text().await.unwrap_or_default();
-            Err(format!("relay error {}: {}", s.as_u16(), body.trim()))
+        PasswordChange::Refused(status, body) => {
+            Err(format!("relay error {}: {}", status.as_u16(), body.trim()))
         }
-        _ => Ok(()),
     }
 }
 

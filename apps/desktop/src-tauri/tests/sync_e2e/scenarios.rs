@@ -1049,15 +1049,20 @@ fn watch_stream(url: &str, bearer: &str) -> Result<std::thread::JoinHandle<()>, 
     Ok(watching)
 }
 
+const CHANGE: &str = "PUT /auth/password";
+
 /// A new password signs every other device out, and they come back with it.
 fn password_change(w: &mut World, r: &mut Report) -> Result<(), String> {
     let url = w.own()?.url.clone();
+    let (lost_url, lose) = lossy(&url)?;
     let mut account = w.account(&url);
     let result = (|| {
+        account.url = lost_url;
         let a = w.first_device("first", &mut account)?;
+        account.url = url.clone();
         let b = w.device("second")?;
         w.join(b, a, &account)?;
-        w.write_note(a, "before the change")?;
+        let before = w.write_note(a, "before the change")?;
         w.settle(&url, &account, &[a, b], SOON)?;
 
         let old = account.clone();
@@ -1075,6 +1080,27 @@ fn password_change(w: &mut World, r: &mut Report) -> Result<(), String> {
             json!({ "currentPassword": old.password, "newPassword": account.password }),
         )?;
 
+        // Again, each time losing something. Every device but this one is signed out anyway.
+        for lost in [Loss::Request(CHANGE), Loss::Reply(CHANGE)] {
+            let current = std::mem::replace(&mut account.password, w.account(&url).password);
+            arm(&lose, lost);
+            w.on(a).call(
+                "sync_change_password",
+                json!({ "currentPassword": current, "newPassword": account.password }),
+            )?;
+            r.check(
+                happened(&lose),
+                "the password changes though something was lost",
+            );
+        }
+        let c = w.device("new")?;
+        w.join(c, a, &account)?;
+        w.settle(&url, &account, &[a, c], SOON)?;
+        r.check(
+            has(w, c, &before, "before the change"),
+            "a new device reads the notes with the new password",
+        );
+
         expire_tokens(w, "+20m", &[b])?;
         w.wait("the second device asks to sign in again", SOON, |w| {
             Ok(w.on(b).status()?["phase"] == json!("auth_expired"))
@@ -1087,7 +1113,7 @@ fn password_change(w: &mut World, r: &mut Report) -> Result<(), String> {
         );
         w.sign_in(b, &account)?;
         w.enable(b)?;
-        w.settle(&url, &account, &[a, b], SOON)?;
+        w.settle(&url, &account, &[a, b, c], SOON)?;
         r.check(
             has(w, a, &meanwhile, "written while signed out"),
             "what it wrote meanwhile arrives",

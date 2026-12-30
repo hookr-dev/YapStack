@@ -4,7 +4,8 @@
 use std::time::Duration;
 
 use yapstack_common::auth::{
-    DevicesResponse, RefreshRequest, RosterFetchResponse, RosterUploadRequest, RosterUploadResponse,
+    ChangePasswordRequest, DevicesResponse, RefreshRequest, RosterFetchResponse,
+    RosterUploadRequest, RosterUploadResponse,
 };
 
 use yapstack_crypto::roster::{self, SignedRoster};
@@ -282,6 +283,44 @@ async fn put_roster(
         .await
         .map_err(|e| PutError::NoReply(e.to_string()))?;
     Ok(RosterPutOutcome::Ok(parsed))
+}
+
+/// The relay's last word on a password change.
+pub enum PasswordChange {
+    Done,
+    /// The current password is wrong, or the time after a recovery sign-in has passed.
+    NotAuthorized,
+    /// Refused for another reason: the status and the body.
+    Refused(reqwest::StatusCode, String),
+    /// Nothing says whether the relay stored it. The same change can be asked for again.
+    NoReply,
+}
+
+pub(crate) async fn put_password(
+    session: &Session,
+    bearer: &str,
+    change: &ChangePasswordRequest,
+    timeout: Duration,
+) -> PasswordChange {
+    let sent = relay_client()
+        .put(format!("{}/auth/password", base_url(&session.server_url)))
+        .bearer_auth(bearer)
+        .timeout(timeout)
+        .json(change)
+        .send()
+        .await;
+    let resp = match sent {
+        Ok(resp) => resp,
+        Err(e) => {
+            tracing::warn!("sync: no reply to a password change: {e}");
+            return PasswordChange::NoReply;
+        }
+    };
+    match resp.status() {
+        s if s.is_success() => PasswordChange::Done,
+        reqwest::StatusCode::UNAUTHORIZED => PasswordChange::NotAuthorized,
+        s => PasswordChange::Refused(s, resp.text().await.unwrap_or_default()),
+    }
 }
 
 /// What an approval of a declined request says.
