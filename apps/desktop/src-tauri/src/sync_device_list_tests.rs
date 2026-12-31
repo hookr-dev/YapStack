@@ -64,6 +64,10 @@ struct Relay {
     waiver: bool,
     /// What becomes of the next `PUT /auth/password`, oldest first. Nothing left means normal.
     changes: Vec<Change>,
+    /// What becomes of the next `POST /auth/password/check`: this status, or no reply. Nothing left
+    /// means normal.
+    checks: Vec<Option<&'static str>>,
+    checked: usize,
     /// Every `PUT /auth/password`: access token, current and new `auth_key`, wrapped key.
     changed_with: Vec<(String, Option<String>, String, String)>,
     /// How many renewals there were when the access tokens stopped counting. A change made with
@@ -444,6 +448,22 @@ impl Relay {
             ok(serde_json::json!({ "devices": devices }))
         } else if request.starts_with("GET /account/keys") && self.keys.is_some() {
             ok(self.keys.clone().unwrap())
+        } else if request.starts_with("POST /auth/password/check") {
+            let sent: serde_json::Value = serde_json::from_str(body).unwrap();
+            let (auth_key, wrap) = self.password.as_ref().unwrap();
+            self.checked += 1;
+            if !self.checks.is_empty() {
+                let reply = self.checks.remove(0)?;
+                return Some((reply, serde_json::json!({})));
+            }
+            if sent["auth_key"] == auth_key.as_str() {
+                ok(serde_json::json!({ "wrapped_vault_key_password": wrap }))
+            } else {
+                Some((
+                    "403 Forbidden",
+                    serde_json::json!({ "code": "wrong_password" }),
+                ))
+            }
         } else if request.starts_with("PUT /auth/password") {
             self.answer_change(bearer, serde_json::from_str(body).unwrap())
         } else if request.starts_with("GET /sync/info") {
@@ -2898,14 +2918,7 @@ async fn a_refused_password_change_says_why() {
     let busy = "429 Too Many Requests";
     let key_changed = "409 Conflict";
     for (case, current, changes, said, sent) in [
-        ("mistyped", Some("not it"), vec![], wrong, 2),
-        (
-            "mistyped, reply lost",
-            Some("not it"),
-            vec![ReplyLost],
-            wrong,
-            3,
-        ),
+        ("mistyped", Some("not it"), vec![], wrong, 0),
         (
             "too long after a recovery",
             None,
@@ -2938,8 +2951,8 @@ async fn a_refused_password_change_says_why() {
             2,
         ),
         (
-            "busy at the check",
-            Some("not it"),
+            "busy when asked whether it counted",
+            Some(PASSWORD),
             vec![Refused("401 Unauthorized"), Refused(busy)],
             "relay error 429",
             2,
@@ -2961,6 +2974,66 @@ async fn a_refused_password_change_says_why() {
         assert_eq!(relay.lock().unwrap().changed_with.len(), sent, "{case}");
         assert_counts(&relay, PASSWORD, case);
     }
+    clear_session().unwrap();
+}
+
+/// Before a change the relay is asked for the account's wrap, and nothing is sent until that opens
+/// to the key held here (CRYPTO_SPEC §16.6). An ordinary change is as it was.
+#[tokio::test]
+async fn a_password_change_first_checks_the_accounts_key() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let busy = Some("503 Service Unavailable");
+    let offline = Err(UNREACHABLE.to_string());
+    for (case, checks, asked, said) in [
+        ("nothing lost", vec![], 1, Ok(())),
+        ("one reply lost", vec![None], 2, Ok(())),
+        ("busy once", vec![busy], 2, Ok(())),
+        ("renewed", vec![Some("401 Unauthorized")], 2, Ok(())),
+        // Such a relay can't change an account's key.
+        ("an older relay", vec![Some("404 Not Found")], 1, Ok(())),
+        ("no reply", vec![None, None], 2, offline.clone()),
+        (
+            "the sign-in ended",
+            vec![Some("401 Unauthorized"); 2],
+            2,
+            offline,
+        ),
+        (
+            "not approved",
+            vec![Some("403 Forbidden")],
+            1,
+            Err(
+                "This device isn't approved yet. Approve it from another device, then change \
+                 the password from Settings → Sync."
+                    .to_string(),
+            ),
+        ),
+    ] {
+        let relay = before_a_change(Relay {
+            checks,
+            ..Default::default()
+        });
+        assert_eq!(change(Some(PASSWORD)).await, said, "{case}");
+        assert_counts(&relay, if said.is_ok() { NEW } else { PASSWORD }, case);
+        let relay = relay.lock().unwrap();
+        assert_eq!(relay.checked, asked, "{case}");
+        assert_eq!(
+            relay.changed_with.len(),
+            usize::from(said.is_ok()),
+            "{case}"
+        );
+    }
+
+    // Another key under the same number.
+    let relay = before_a_change(Relay::default());
+    update_session(|s| s.vault_key_b64 = B64.encode([66u8; 32])).unwrap();
+    let said = change(Some(PASSWORD)).await;
+    assert_eq!(
+        said,
+        Err(yapstack_sync_client::saved_list::OTHER_KEY_IN_PLACE.to_string())
+    );
+    assert_counts(&relay, PASSWORD, "another key");
+    assert!(relay.lock().unwrap().changed_with.is_empty());
     clear_session().unwrap();
 }
 

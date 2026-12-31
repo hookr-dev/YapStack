@@ -4,12 +4,14 @@
 use base64::Engine as _;
 use rand::rngs::OsRng;
 use rand::RngCore;
+use subtle::ConstantTimeEq;
 use uuid::Uuid;
 use yapstack_crypto::roster::SignedRoster;
 use yapstack_crypto::rotation::{open_vault_key, Keyring, VaultWrap};
 use zeroize::Zeroizing;
 
 use crate::device_list::*;
+use crate::types::Session;
 use crate::B64;
 
 /// AAD domain for the password-wrapped vault key (CRYPTO_SPEC §4.2).
@@ -90,6 +92,36 @@ pub fn open_served_vault_key(
         })?;
     check_roster_names_account(&list, tenant_id)?;
     Ok((key, list, fingerprint))
+}
+
+/// Why the wrap of a password the relay accepted doesn't count.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PasswordRefused {
+    /// It doesn't open for the epoch of this device's key.
+    Wrong,
+    /// It opens, to another vault key than the one held here.
+    OtherKey,
+}
+
+/// CRYPTO_SPEC §16.6: a password counts only if the account's wrap opens to the vault key this
+/// device holds, so a relay that waves any password through gains nothing.
+pub fn check_password_wrap(
+    session: &Session,
+    master_key: &[u8; 32],
+    wrap: &[u8],
+) -> Result<(), PasswordRefused> {
+    let (kind, tenant_id) = (VaultWrap::Password, session.tenant_id.as_bytes());
+    let opened = open_vault_key(kind, master_key, wrap, tenant_id, session.epoch)
+        .map_err(|_| PasswordRefused::Wrong)?;
+    let held = session
+        .vault_key()
+        .map(Zeroizing::new)
+        .map_err(|_| PasswordRefused::OtherKey)?;
+    if bool::from(opened.ct_eq(&*held)) {
+        Ok(())
+    } else {
+        Err(PasswordRefused::OtherKey)
+    }
 }
 
 /// The account's earlier keys are missing from a sign-in, or don't open under its key.

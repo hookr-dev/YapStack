@@ -15,7 +15,8 @@ use super::pairing::{
 };
 use super::*;
 use subtle::ConstantTimeEq;
-use yapstack_crypto::rotation::{open_vault_key, VaultWrap};
+use yapstack_sync_client::keys;
+pub(super) use yapstack_sync_client::keys::PasswordRefused;
 use zeroize::Zeroizing;
 
 /// The saved enrolled set: a SHA-256 digest of the system's domain state, in hex.
@@ -173,36 +174,13 @@ pub(super) async fn password_keys(
     })
 }
 
-pub(super) enum PasswordRefused {
-    /// The wrap doesn't open.
-    Wrong,
-    /// It opens, to another vault key than the one held here.
-    OtherKey,
-}
-
-/// The relay accepted the password and returned `wrap`. The password counts only if the wrap
-/// opens to the vault key this device already holds, so a relay that waves any password through
-/// gains nothing.
+/// The relay accepted the password and returned `wrap`.
 pub(super) fn check_password_wrap(
     session: &Session,
     keys: &PasswordKeys,
     wrap: &[u8],
 ) -> Result<OwnerChecked, PasswordRefused> {
-    let opened = open_vault_key(
-        VaultWrap::Password,
-        &keys.master_key,
-        wrap,
-        session.tenant_id.as_bytes(),
-        session.epoch,
-    )
-    .map_err(|_| PasswordRefused::Wrong)?;
-    let held = session
-        .vault_key()
-        .map(Zeroizing::new)
-        .map_err(|_| PasswordRefused::OtherKey)?;
-    if !bool::from(opened.ct_eq(&*held)) {
-        return Err(PasswordRefused::OtherKey);
-    }
+    keys::check_password_wrap(session, &keys.master_key, wrap)?;
     save_enrolled_set();
     Ok(OwnerChecked(()))
 }
