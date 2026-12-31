@@ -472,6 +472,15 @@ fn write_many(w: &mut World, dev: Dev, n: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `dev` says exactly one recording is still to be uploaded. The relay lists a recording as
+/// soon as it is announced, so its list doesn't tell.
+fn not_uploaded(w: &World, dev: Dev) -> Result<(), String> {
+    let status = w.on(dev).status()?;
+    let owed = status["audioUploadOutstanding"].as_u64().unwrap_or(0)
+        + status["audioUploadFailed"].as_u64().unwrap_or(0);
+    ensure(owed == 1, || status.to_string())
+}
+
 /// The storage is out of reach while recordings go up and down. Once it is back, one goes up by
 /// itself, and after a second outage another with the page's Retry.
 fn storage_down(w: &mut World, r: &mut Report) -> Result<(), String> {
@@ -497,11 +506,8 @@ fn storage_down(w: &mut World, r: &mut Report) -> Result<(), String> {
             .is_empty())
     })?;
     std::thread::sleep(QUIET);
-    let status = w.on(a).status()?;
-    let owed = status["audioUploadOutstanding"].as_u64().unwrap_or(0)
-        + status["audioUploadFailed"].as_u64().unwrap_or(0);
     r.check(
-        ensure(owed == 1, || status.to_string()),
+        not_uploaded(w, a),
         "the first device says one is not uploaded",
     );
     for part in [&early_part, &late_part] {
@@ -525,12 +531,9 @@ fn storage_down(w: &mut World, r: &mut Report) -> Result<(), String> {
     w.own()?.kill("minio")?;
     let (_, last_part) = w.record(a, "while the storage is down again", &last)?;
     std::thread::sleep(QUIET);
-    let status = w.on(a).status()?;
     r.check(
-        ensure(stored_hash(w, &url, &last_part)?.is_none(), || {
-            status.to_string()
-        }),
-        "the next one isn't uploaded while the storage is down",
+        not_uploaded(w, a),
+        "the first device says the next one is not uploaded",
     );
     w.own()?.start("minio")?;
     // The page's Retry button; a restart of the app does the same.
