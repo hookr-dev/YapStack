@@ -1,557 +1,70 @@
-//! N's staged pairing (CRYPTO_SPEC §15.4 "What N stages"). After step 12 the new session, its
-//! account anchor, the number, the device name, and an id and key made for this pairing are
-//! one sealed record, apart from the normal session, identity and anchors. Start-up, sync and
-//! older apps see a signed-out device. Only the question in step 14 reads the record.
-//!
-//! The record is sealed like the session (`seal_standard` under a wrapping key kept in the
-//! credential store) and written to its own file next to the session file, so one write
-//! replaces it whole.
+//! The desktop's side of `yapstack_sync_client::pairing_staged`: the new device's staged pairing
+//! (CRYPTO_SPEC §15.4).
 
 use super::*;
-use yapstack_crypto::pairing::RelayAddress;
-use zeroize::Zeroizing;
+use yapstack_sync_client::pairing::PairingHost;
+use yapstack_sync_client::pairing_staged as staged;
+#[cfg(test)]
+pub(super) use yapstack_sync_client::pairing_staged::FAIL_AT;
+pub(super) use yapstack_sync_client::pairing_staged::{
+    unix_now, StageRefused, StagedRecord, YesStopped,
+};
+pub use yapstack_sync_client::pairing_staged::{PairedYesRefusedDto, StagedQuestionDto};
 
-const STAGED_KEY_ENTRY: &str = "pairing-staged-key-v1";
-const STAGED_FILENAME: &str = "pairing-staged.enc";
-const STAGED_DOMAIN: &[u8] = b"yapstack.pairing.staged.v1";
-/// The relay's sign-in lasts 30 days from its last renewal (§15.4 "Not now").
-const STAGED_LIFETIME_SECS: i64 = 30 * 24 * 60 * 60;
+pub(super) static PAIRING: PairingHost<DesktopStore, fn(&Session, &str)> = PairingHost {
+    renewal: &RENEWAL,
+    staged_path: || Ok(session_enc_path()?.with_file_name(staged::STAGED_FILENAME)),
+    spawn: |work| {
+        tauri::async_runtime::spawn(work);
+    },
+    // A paired device that is confirmed saves the enrolled set (PD1).
+    after_yes: pairing_check::save_enrolled_set,
+};
 
-pub(super) const SIGN_IN_AGAIN: &str =
-    "Your Relay refused this device's sign-in. Sign in again, or make a new code.";
-pub(super) const OFFLINE: &str = "Couldn't reach your Relay. Try again when you're online.";
-pub(super) const PAIR_AGAIN: &str =
-    "This pairing can't be finished any more. Make a new code on your other computer.";
-pub(super) const KNOWS_ANOTHER_ACCOUNT: &str = "This device knows another account at this address.";
-
-/// Has no `Debug`: it holds the session's keys and tokens.
-#[derive(Serialize, Deserialize)]
-pub(super) struct StagedRecord {
-    /// The new session, not published. `sync_enabled` is false.
-    pub session: Session,
-    /// The list from the grant, for the anchor.
-    pub roster: SignedRoster,
-    pub number: String,
-    pub name: String,
-    /// The device id N had when the pairing began, or `None` if it had none. N was signed out
-    /// then: reading a code needs that.
-    pub started_with: Option<Uuid>,
-    /// The id and key in `session` were made for this pairing and are copied on Yes.
-    pub new_identity: bool,
-    /// Yes renewed the sign-in and saved the new tokens here: the point of no return.
-    pub confirmed: bool,
-    /// When the sign-in was made or last renewed, in Unix seconds.
-    pub renewed_at: i64,
-}
-
-/// The question in step 14, for the screen.
-#[derive(Clone, PartialEq, Eq, Serialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct StagedQuestionDto {
-    pub number: String,
-    pub name: String,
-    pub email: String,
-    pub relay: String,
-    /// The address the account is saved under, for "Forget that account".
-    pub server_url: String,
-}
-
-/// A Yes that was refused, for the screen.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct PairedYesRefusedDto {
-    pub reason: String,
-    /// This device knows another account at this address: forgetting it here is the way on,
-    /// because a new code would stop at the same place.
-    pub forget_first: bool,
-}
-
-/// Why the question couldn't be answered with Yes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum YesStopped {
-    /// The relay couldn't be reached. Nothing changed and the question stays.
-    Offline,
-    /// The relay refused the renewal (a password change, a removal). The record is gone.
-    SignInAgain,
-    /// A saved anchor names another account at this address. The record is gone.
-    KnowsAnotherAccount,
-    /// The record is gone, or was never there. Pair again.
-    PairAgain,
-    /// The device's storage couldn't be read. The question stays.
-    StorageUnreadable,
-}
-
-impl YesStopped {
-    pub(super) fn refused(&self) -> PairedYesRefusedDto {
-        PairedYesRefusedDto {
-            reason: self.sentence().to_string(),
-            forget_first: *self == Self::KnowsAnotherAccount,
-        }
-    }
-
-    pub(super) fn sentence(&self) -> &'static str {
-        match self {
-            Self::Offline => OFFLINE,
-            Self::SignInAgain => SIGN_IN_AGAIN,
-            Self::KnowsAnotherAccount => KNOWS_ANOTHER_ACCOUNT,
-            Self::PairAgain => PAIR_AGAIN,
-            Self::StorageUnreadable => STORAGE_UNREADABLE,
-        }
-    }
-}
-
-pub(super) fn unix_now() -> i64 {
-    let skew = super::pairing::clock_skew().as_secs() as i64;
-    chrono::Utc::now().timestamp() + skew
-}
-
-// ----- Storage -----
-
-fn staged_aad() -> Vec<u8> {
-    yapstack_crypto::aead::lp(&[&[yapstack_crypto::VERSION], STAGED_DOMAIN])
-}
-
-fn staged_path() -> Result<PathBuf, String> {
-    Ok(session_enc_path()?.with_file_name(STAGED_FILENAME))
-}
-
-fn staged_key() -> Result<Option<Zeroizing<[u8; 32]>>, String> {
-    let Some(b64) = store_get(STAGED_KEY_ENTRY).map_err(unreadable)? else {
-        return Ok(None);
-    };
-    let bytes = Zeroizing::new(
-        B64.decode(b64.as_bytes())
-            .map_err(|_| "The pairing record's key couldn't be read.".to_string())?,
-    );
-    let key: [u8; 32] = bytes
-        .as_slice()
-        .try_into()
-        .map_err(|_| "The pairing record's key couldn't be read.".to_string())?;
-    Ok(Some(Zeroizing::new(key)))
-}
-
-fn unreadable(why: String) -> String {
-    tracing::warn!("sync: couldn't read what pairing needs: {why}");
-    STORAGE_UNREADABLE.to_string()
-}
-
-/// The staged record, if there is one. [`STORAGE_UNREADABLE`] says nothing about the record; any
-/// other error means it is there and can't be opened.
+#[cfg(test)]
 pub(super) fn load_staged() -> Result<Option<StagedRecord>, String> {
-    let (Some(key), Some(blob)) = (
-        staged_key()?,
-        read_session_blob(&staged_path()?).map_err(unreadable)?,
-    ) else {
-        return Ok(None);
-    };
-    let json = Zeroizing::new(
-        yapstack_crypto::aead::open_standard(&key, &blob, &staged_aad())
-            .map_err(|_| "The pairing record couldn't be opened.".to_string())?,
-    );
-    serde_json::from_slice(&json)
-        .map(Some)
-        .map_err(|_| "The pairing record couldn't be read.".to_string())
+    staged::load_staged(&PAIRING)
 }
 
-/// Write the record whole, replacing any earlier one.
+#[cfg(test)]
 pub(super) fn write_staged(record: &StagedRecord) -> Result<(), String> {
-    let key = match staged_key()? {
-        Some(key) => key,
-        None => {
-            let key = Zeroizing::new(new_wrap_key());
-            store_set(STAGED_KEY_ENTRY, &B64.encode(*key))?;
-            key
-        }
-    };
-    let json = Zeroizing::new(serde_json::to_vec(record).map_err(|e| e.to_string())?);
-    write_sealed(&staged_path()?, &key, &json, &staged_aad())
+    staged::write_staged(&PAIRING, record)
 }
 
+#[cfg(test)]
 pub(super) fn delete_staged() -> Result<(), String> {
-    remove_session_blob(&staged_path()?, DELETE_REASON_PAIRING_RECORD)?;
-    store_delete(STAGED_KEY_ENTRY, DELETE_REASON_PAIRING_RECORD)
+    staged::delete_staged(&PAIRING)
 }
 
-/// Test seam: a record that can't be opened.
 #[cfg(test)]
 pub(super) fn write_unreadable_staged() {
-    let path = staged_path().unwrap();
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, b"not a sealed record").unwrap();
-    store_set(STAGED_KEY_ENTRY, &B64.encode([7u8; 32])).unwrap();
+    staged::write_unreadable_staged(&PAIRING)
 }
 
-/// Test seam: where Yes stops as if the app ended or a write failed.
-#[cfg(test)]
-pub(super) static FAIL_AT: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
-
-fn fails_at(point: &str) -> bool {
-    #[cfg(test)]
-    {
-        *FAIL_AT.lock().unwrap_or_else(|e| e.into_inner()) == Some(point)
-    }
-    #[cfg(not(test))]
-    {
-        let _ = point;
-        false
-    }
-}
-
-/// Whether a record is staged. A record that can't be read counts, so that it isn't
-/// silently replaced.
 pub(super) fn has_staged() -> bool {
-    !matches!(load_staged(), Ok(None))
+    staged::has_staged(&PAIRING)
 }
 
-// ----- The rules -----
-
-/// §15.4: N goes on only if no session is signed in and its device id is the starting or the
-/// staged one. An error means that couldn't be read, so the record has to stay. The caller
-/// holds `session_store_lock`.
-fn starting_point_holds_locked(r: &StagedRecord) -> Result<bool, String> {
-    if load_session_from_store().map_err(unreadable)?.is_some() {
-        return Ok(false);
-    }
-    let current = load_identity_or_none_if_damaged(&DesktopStore)
-        .map_err(unreadable)?
-        .map(|id| id.client_id);
-    Ok(current == r.started_with || current == Some(r.session.client_id))
-}
-
-fn expired(r: &StagedRecord) -> bool {
-    unix_now().saturating_sub(r.renewed_at) >= STAGED_LIFETIME_SECS
-}
-
-fn refused(why: PairedAccountRefused) -> String {
-    match why {
-        PairedAccountRefused::OtherAccount => KNOWS_ANOTHER_ACCOUNT.to_string(),
-        PairedAccountRefused::Mismatch => PAIR_AGAIN.to_string(),
-        PairedAccountRefused::List(list) => format!("{} {PAIR_AGAIN}", list.sentence()),
-    }
-}
-
-/// Step 12: stage the record, after the anchor check against what is saved now. An earlier
-/// record is never replaced. Returns why it wasn't staged.
 pub(super) fn stage(record: &StagedRecord) -> Result<(), StageRefused> {
-    let _guard = session_store_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    if has_staged() {
-        return Err(StageRefused::Stop(PAIR_AGAIN.to_string()));
-    }
-    match check_paired_account_locked(&record.session, &record.roster) {
-        Ok(()) => {}
-        Err(PairedAccountRefused::OtherAccount) => return Err(StageRefused::KnowsAnotherAccount),
-        Err(why) => return Err(StageRefused::Stop(refused(why))),
-    }
-    write_staged(record).map_err(StageRefused::Stop)
+    staged::stage(&PAIRING, record)
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum StageRefused {
-    KnowsAnotherAccount,
-    Stop(String),
-}
-
-/// The question to ask, if a record is staged and not yet confirmed. The error is
-/// [`STORAGE_UNREADABLE`]: a question may be waiting. A damaged record has none.
 pub(super) fn staged_question() -> Result<Option<StagedQuestionDto>, String> {
-    let staged = match load_staged() {
-        Err(e) if e == STORAGE_UNREADABLE => return Err(e),
-        staged => staged.ok().flatten(),
-    };
-    Ok(staged.filter(|r| !r.confirmed).map(|r| StagedQuestionDto {
-        number: r.number.clone(),
-        name: r.name.clone(),
-        email: r.session.email.clone(),
-        relay: RelayAddress::from_saved(&r.session.server_url)
-            .map(|a| a.shown().to_string())
-            .unwrap_or_default(),
-        server_url: r.session.server_url.clone(),
-    }))
+    staged::staged_question(&PAIRING)
 }
 
-/// A sign-in to end at the relay. Erased on drop.
-pub(super) struct SignInToEnd {
-    pub server_url: String,
-    pub refresh_token: Zeroizing<String>,
-}
-
-impl SignInToEnd {
-    fn of(r: &StagedRecord) -> Option<Self> {
-        Some(Self {
-            server_url: r.session.server_url.clone(),
-            refresh_token: Zeroizing::new(r.session.refresh_token.clone()?),
-        })
-    }
-
-    /// Ends it in the background, for callers that can't wait.
-    fn end_later(self) {
-        tauri::async_runtime::spawn(async move {
-            super::pairing::end_sign_in(&self.server_url, &self.refresh_token).await;
-        });
-    }
-}
-
-/// Drops the record and returns its sign-in. The caller holds `session_store_lock`.
-fn drop_staged_locked() -> Option<SignInToEnd> {
-    let r = load_staged().ok().flatten();
-    let _ = delete_staged();
-    r.as_ref().and_then(SignInToEnd::of)
-}
-
-/// Answers serialised, so that one refresh token is never sent twice.
-static ANSWERING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-/// The relay's answer to a renewal.
-#[derive(Deserialize)]
-struct Renewed {
-    access_token: Zeroizing<String>,
-    refresh_token: Zeroizing<String>,
-}
-
-enum Renewal {
-    Renewed(Renewed),
-    Refused,
-    Offline,
-}
-
-async fn renew(server_url: &str, refresh_token: &str) -> Renewal {
-    let Ok(http) = super::pairing::pair_http() else {
-        return Renewal::Offline;
-    };
-    let sent = http
-        .post(format!("{}/auth/refresh", base_url(server_url)))
-        .json(&serde_json::json!({ "refresh_token": refresh_token }))
-        .send()
-        .await;
-    let Ok(resp) = sent else {
-        return Renewal::Offline;
-    };
-    if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
-        return Renewal::Refused;
-    }
-    if !resp.status().is_success() {
-        return Renewal::Offline;
-    }
-    match super::pairing::capped_body(resp, super::pairing::MAX_REPLY_BYTES).await {
-        Some(body) => serde_json::from_slice(&body)
-            .map(Renewal::Renewed)
-            .unwrap_or(Renewal::Offline),
-        None => Renewal::Offline,
-    }
-}
-
-/// **Yes, start sync.** Renews the sign-in, saves the new tokens into the record and marks it
-/// confirmed in one write, checks the starting point and the anchor again under the lock,
-/// copies the identity, moves the anchor forward, and publishes the session last, in the
-/// same locked step as deleting the record. The caller then starts sync as after any sign-in.
-pub(super) async fn answer_yes() -> Result<(), YesStopped> {
-    let _one = ANSWERING.lock().await;
-    let first = {
-        let _guard = session_store_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let r = match load_staged() {
-            Ok(Some(r)) if !r.confirmed => r,
-            Err(e) if e == STORAGE_UNREADABLE => return Err(YesStopped::StorageUnreadable),
-            _ => return Err(YesStopped::PairAgain),
-        };
-        let holds = starting_point_holds_locked(&r).map_err(|_| YesStopped::StorageUnreadable)?;
-        if expired(&r) || !holds {
-            if let Some(s) = drop_staged_locked() {
-                s.end_later();
-            }
-            return Err(YesStopped::PairAgain);
-        }
-        r
-    };
-    let presented = first.session.refresh_token.clone().unwrap_or_default();
-    let renewed = match renew(&first.session.server_url, &presented).await {
-        Renewal::Renewed(r) => r,
-        Renewal::Offline => return Err(YesStopped::Offline),
-        Renewal::Refused => {
-            let _guard = session_store_lock()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let _ = delete_staged();
-            return Err(YesStopped::SignInAgain);
-        }
-    };
-
-    let _guard = session_store_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let mut r = match load_staged() {
-        Ok(Some(r)) if r.session.refresh_token.as_deref() == Some(presented.as_str()) => r,
-        // The record still has the old token. The relay answers it again as it did now (§5.8).
-        Err(e) if e == STORAGE_UNREADABLE => return Err(YesStopped::StorageUnreadable),
-        // Dropped meanwhile (a password sign-in): the new sign-in has nowhere to go.
-        _ => {
-            SignInToEnd {
-                server_url: first.session.server_url.clone(),
-                refresh_token: renewed.refresh_token,
-            }
-            .end_later();
-            return Err(YesStopped::PairAgain);
-        }
-    };
-    let holds = starting_point_holds_locked(&r);
-    // The point of no return: the new tokens and the confirmation in one write. If the starting
-    // point couldn't be read, only the tokens, and the question stays.
-    r.session.bearer = renewed.access_token.to_string();
-    r.session.refresh_token = Some(renewed.refresh_token.to_string());
-    r.confirmed = holds.is_ok();
-    r.renewed_at = unix_now();
-    if write_staged(&r).is_err() {
-        // The old refresh token is spent, so the record can't be used again.
-        SignInToEnd {
-            server_url: r.session.server_url.clone(),
-            refresh_token: renewed.refresh_token,
-        }
-        .end_later();
-        let _ = delete_staged();
-        return Err(YesStopped::PairAgain);
-    }
-    if !holds.map_err(|_| YesStopped::StorageUnreadable)? {
-        if let Some(s) = drop_staged_locked() {
-            s.end_later();
-        }
-        return Err(YesStopped::PairAgain);
-    }
-    if let Err(why) = check_paired_account_locked(&r.session, &r.roster) {
-        if let Some(s) = drop_staged_locked() {
-            s.end_later();
-        }
-        return Err(match why {
-            PairedAccountRefused::OtherAccount => YesStopped::KnowsAnotherAccount,
-            _ => YesStopped::PairAgain,
-        });
-    }
-    let published = (|| -> Result<(), String> {
-        if r.new_identity {
-            store_identity(&DeviceIdentity {
-                client_id: r.session.client_id,
-                device_sk_b64: r.session.device_sk_b64.clone(),
-            })?;
-            super::pairing::forget_pairing_identity();
-        }
-        if fails_at("anchor") {
-            return Err("stopped".to_string());
-        }
-        if !knows_account(&r.session)? {
-            super::recovery_code::note_joined(&r.session);
-        }
-        store_anchor(&r.session, Some(&r.roster))?;
-        if fails_at("publish") {
-            return Err("stopped".to_string());
-        }
-        // Publishing is the last step.
-        store_session_and_cache_locked(&r.session)
-    })();
-    if published.is_err() {
-        // The start-up rules settle a confirmed record that wasn't published: they drop it
-        // and end its sign-in.
-        return Err(YesStopped::PairAgain);
-    }
-    if fails_at("before-delete") {
-        return Ok(());
-    }
-    // Signed in now. A record that can't be deleted is deleted at the next start, because its
-    // session is the live one.
-    let _ = delete_staged();
-    // A new device that joined is a new request, not a declined or removed one (§15.10).
-    let _ = clear_refusals(&r.session.server_url, &r.session.email);
-    // A paired device that is confirmed saves the enrolled set (PD1).
-    super::pairing_check::save_enrolled_set();
-    Ok(())
-}
-
-/// **No, it doesn't.** Ends the sign-in at the relay if it can, then deletes the record. If
-/// the app stops before that, the question comes back.
-pub(super) async fn answer_no() {
-    let _one = ANSWERING.lock().await;
-    let Some(sign_in) = load_staged()
-        .ok()
-        .flatten()
-        .as_ref()
-        .and_then(SignInToEnd::of)
-    else {
-        let _ = delete_staged();
-        return;
-    };
-    super::pairing::end_sign_in(&sign_in.server_url, &sign_in.refresh_token).await;
-    let _guard = session_store_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    // An id and key made for this pairing go with it; the next attempt makes new ones.
-    if load_staged().ok().flatten().is_some_and(|r| r.new_identity) {
-        super::pairing::forget_pairing_identity();
-    }
-    let _ = delete_staged();
-}
-
-/// At start (§15.4): a confirmed record is deleted if the live session is the one it
-/// published, and otherwise dropped with its sign-in ended. An unconfirmed record stays only
-/// while the starting point holds and its sign-in hasn't run out.
 pub(super) fn apply_start_rules() {
-    let to_end = {
-        let _guard = session_store_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let r = match load_staged() {
-            Ok(Some(r)) => r,
-            // Nothing staged: an id made for an attempt that stopped earlier stays for a retry.
-            Ok(None) => return,
-            // Asked again at the next start.
-            Err(e) if e == STORAGE_UNREADABLE => return,
-            Err(_) => {
-                let _ = delete_staged();
-                super::pairing::forget_pairing_identity();
-                return;
-            }
-        };
-        if r.confirmed {
-            // Without knowing who is signed in, ending the record's sign-in could end theirs.
-            let Ok(live) = load_session_from_store().map_err(unreadable) else {
-                return;
-            };
-            let published = live.is_some_and(|s| {
-                s.client_id == r.session.client_id
-                    && s.tenant_id == r.session.tenant_id
-                    && anchor_account_name(&s.server_url, &s.email)
-                        == anchor_account_name(&r.session.server_url, &r.session.email)
-            });
-            let _ = delete_staged();
-            super::pairing::forget_pairing_identity();
-            if published {
-                return;
-            }
-            SignInToEnd::of(&r)
-        } else if expired(&r) || matches!(starting_point_holds_locked(&r), Ok(false)) {
-            let _ = delete_staged();
-            // A dropped record's id isn't kept: the next attempt is a new device.
-            super::pairing::forget_pairing_identity();
-            SignInToEnd::of(&r)
-        } else {
-            return;
-        }
-    };
-    if let Some(s) = to_end {
-        s.end_later();
-    }
+    staged::apply_start_rules(&PAIRING)
 }
 
-/// A sign-in with the password, a recovery or a new account replaces a staged pairing: the
-/// record is dropped and its sign-in ended (§15.4). The device has its own id now, so an id
-/// made for pairing goes too. Takes no lock, so it can be called with `session_store_lock`
-/// held.
 pub(super) fn drop_staged_for_sign_in() {
-    super::pairing::forget_pairing_identity();
-    if matches!(load_staged(), Ok(None)) {
-        return;
-    }
-    if let Some(s) = drop_staged_locked() {
-        s.end_later();
-    }
+    staged::drop_staged_for_sign_in(&PAIRING)
+}
+
+pub(super) async fn answer_yes() -> Result<(), YesStopped> {
+    staged::answer_yes(&PAIRING).await
+}
+
+pub(super) async fn answer_no() {
+    staged::answer_no(&PAIRING).await
 }
