@@ -516,7 +516,7 @@ fn storage_down(w: &mut World, r: &mut Report) -> Result<(), String> {
     // minute by now at most, and `uploaded` waits longer than that.
     w.own()?.start("minio")?;
     uploaded(w, a, &url, &late_part)?;
-    r.check(true, "the recording goes up without Retry");
+    r.check(Ok(()), "the recording goes up without Retry");
 
     w.own()?.kill("minio")?;
     let (_, last_part) = w.record(a, "while the storage is down again", &last)?;
