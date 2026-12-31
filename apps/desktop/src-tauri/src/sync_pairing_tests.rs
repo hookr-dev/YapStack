@@ -112,6 +112,11 @@ struct Relay {
     t_bearer: Option<String>,
     /// How often `pair/finish` was called.
     finishes: usize,
+    /// `pair/finish` answers this many times that it is busy, with this `Retry-After`.
+    busy: usize,
+    retry_after: Option<u64>,
+    /// When it did, by pairing's clock.
+    busy_at: Vec<Instant>,
     /// What `pair/finish` answers for the tenant and the email, if not the account's.
     finish_tenant: Option<u128>,
     finish_email: Option<&'static str>,
@@ -360,6 +365,11 @@ impl Relay {
             }
         } else if request.starts_with("POST /auth/pair/finish") {
             self.finishes += 1;
+            if let Some(left) = self.busy.checked_sub(1) {
+                self.busy = left;
+                self.busy_at.push(now());
+                return json(429, serde_json::json!({ "code": "rate_limited" }));
+            }
             let (list, signature) = match &self.finish_list {
                 Some(l) => signed(l),
                 None if self.finish_newer => {
@@ -472,7 +482,7 @@ fn serve(relay: Relay) -> (String, Arc<Mutex<Relay>>) {
                 if sock.read_exact(&mut body).is_err() {
                     return;
                 }
-                let (reply, hold) = {
+                let (reply, hold, retry_after) = {
                     let mut relay = shared.lock().unwrap();
                     let reply = relay.answer_as(&request, &body, bearer.as_deref());
                     let hold = relay
@@ -482,7 +492,7 @@ fn serve(relay: Relay) -> (String, Arc<Mutex<Relay>>) {
                     if hold.is_some() {
                         relay.held = true;
                     }
-                    (reply, hold)
+                    (reply, hold, relay.retry_after)
                 };
                 if let Some(hold) = hold {
                     std::thread::sleep(hold);
@@ -497,6 +507,10 @@ fn serve(relay: Relay) -> (String, Arc<Mutex<Relay>>) {
                     String::new()
                 } else {
                     format!("content-length: {}\r\n", bytes.len())
+                };
+                let head = match retry_after.filter(|_| status == 429) {
+                    Some(seconds) => format!("retry-after: {seconds}\r\n{head}"),
+                    None => head,
                 };
                 let _ = write!(
                     sock.get_mut(),
@@ -2010,6 +2024,96 @@ async fn n_stopped_does_nothing_more(stop: impl std::future::Future<Output = ()>
         assert!(!r.slots.contains_key(&6), "no M6");
     }
     forget_pairings().await;
+    clear_session().unwrap();
+}
+
+async fn asked_to_finish(relay: &Mutex<Relay>, times: usize) {
+    for _ in 0..200 {
+        if relay.lock().unwrap().finishes >= times {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("N never asked {times} times");
+}
+
+/// Too many sign-ins from this network just now: N asks again, as late as the relay says but not
+/// sooner than after a second, and the pairing goes on.
+#[tokio::test]
+async fn a_busy_relay_is_asked_again() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    for (retry_after, pauses) in [(None, [2, 4]), (Some(3), [3, 3]), (Some(0), [1, 1])] {
+        let (at, relay, n) = added_with(|relay| {
+            relay.busy = 2;
+            relay.retry_after = retry_after;
+        })
+        .await;
+        assert!(matches!(at, TrustedPairingDto::Added { .. }), "{at:?}");
+        assert!(matches!(n.await.unwrap(), Ok(Flow::Staged(..))));
+        let done = now();
+        let r = relay.lock().unwrap();
+        assert_eq!(r.finishes, 3);
+        let waited = [r.busy_at[1] - r.busy_at[0], done - r.busy_at[1]];
+        for (waited, pause) in waited.into_iter().zip(pauses) {
+            let pause = Duration::from_secs(pause);
+            assert!(
+                waited >= pause && waited < pause + Duration::from_millis(1500),
+                "{waited:?} instead of {pause:?}"
+            );
+        }
+    }
+    forget_pairings().await;
+    clear_session().unwrap();
+}
+
+/// The relay stays busy until the pairing's time is over, or longer than it has left.
+#[tokio::test]
+async fn a_relay_that_stays_busy_ends_the_pairing_on_time() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    for retry_after in [None, Some(3600)] {
+        let (_, relay, n) = added_with(|relay| {
+            relay.busy = usize::MAX;
+            relay.retry_after = retry_after;
+        })
+        .await;
+        asked_to_finish(&relay, 1).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!n.is_finished(), "still has time");
+        skew_clock(SESSION_LIMIT);
+        let ended = tokio::time::timeout(Duration::from_secs(10), n).await;
+        skew_clock(Duration::ZERO);
+        let ended = ended.expect("N went on after its time was over").unwrap();
+        assert_eq!(
+            ended.err().unwrap().0,
+            yapstack_sync_client::pairing::TIMED_OUT
+        );
+        assert_eq!(relay.lock().unwrap().finishes, 1);
+        assert!(!relay.lock().unwrap().slots.contains_key(&6), "no M6");
+        forget_pairings().await;
+    }
+    clear_session().unwrap();
+}
+
+/// Leaving the pairing screen while N waits for a busy relay: it doesn't ask again.
+#[tokio::test]
+async fn leaving_while_the_relay_is_busy_stops_it() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(Relay {
+        busy: usize::MAX,
+        ..relay_with_list()
+    });
+    let number = paired_up_to_the_number(&url).await;
+    wait_trusted(|s| matches!(s, TrustedPairingDto::Comparing)).await;
+    compare_number(&number).await.unwrap();
+    let (sid, key, _) = awaiting_identity().await.unwrap();
+    add_device(IdentityChecked::for_test(sid, key))
+        .await
+        .unwrap();
+    asked_to_finish(&relay, 1).await;
+    cancel_new().await;
+    tokio::time::sleep(Duration::from_millis(3000)).await;
+    assert_eq!(relay.lock().unwrap().finishes, 1);
+    cancel_trusted().await;
     clear_session().unwrap();
 }
 
