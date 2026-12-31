@@ -241,10 +241,10 @@ pub struct AudioManager {
     /// Set when the last `start_mic` opened the system default because the
     /// requested mic couldn't be opened. Cleared on every `start_mic`.
     mic_fallback: Option<MicFallback>,
-    /// Whether the person has this capture on: set when a start opens it or
-    /// anything asks for a restart, cleared only by `stop_all`. Stays set
-    /// when a restart fails and leaves the stream down, so later device
-    /// changes and recordings know to bring it back.
+    /// Whether this capture is meant to be on: set when a start or a restart
+    /// opens it, cleared only by `stop_all`. A failed restart leaves it as
+    /// it was, so later device changes and recordings bring back a stream
+    /// that went down, but not one that was stopped.
     mic_wanted: bool,
     system_wanted: bool,
 }
@@ -470,8 +470,9 @@ impl AudioManager {
     }
 
     /// Whether the mic should be capturing, even if its stream is down
-    /// right now. Follow-up restarts must check this first: restarting a
-    /// capture the person stopped would turn it on again.
+    /// right now. With no recording or dictation running, follow-up restarts
+    /// must check this first: restarting a capture the person stopped would
+    /// turn it on again.
     pub fn mic_wanted(&self) -> bool {
         self.mic_wanted
     }
@@ -1035,7 +1036,6 @@ impl AudioManager {
             .mic_buffer
             .clone()
             .ok_or(AudioError::NoBufferAvailable)?;
-        self.mic_wanted = true;
 
         let stored_id = self.mic.last_device_id().map(|s| s.to_string());
         let stored_name = self.mic.last_device_name().map(|s| s.to_string());
@@ -1092,6 +1092,7 @@ impl AudioManager {
             match self.mic.start(candidate, Arc::clone(&buffer)) {
                 Ok(()) => {
                     self.mic_buffer = Some(buffer);
+                    self.mic_wanted = true;
                     let new_device_id = self.mic.last_device_id().map(|s| s.to_string());
                     let bound_is_default = derive_bound_is_default(
                         target,
@@ -1143,7 +1144,6 @@ impl AudioManager {
             .system_buffer
             .clone()
             .ok_or(AudioError::NoBufferAvailable)?;
-        self.system_wanted = true;
 
         let old_device_id = self.system.last_device_id().map(|s| s.to_string());
 
@@ -1155,6 +1155,7 @@ impl AudioManager {
 
         self.system.start(Arc::clone(&buffer))?;
         self.system_buffer = Some(buffer);
+        self.system_wanted = true;
 
         let new_device_id = self.system.last_device_id().map(|s| s.to_string());
         let same_device = old_device_id.is_some() && old_device_id == new_device_id;
@@ -1869,6 +1870,24 @@ mod tests {
 
         let status = manager.status();
         assert!(!status.mic_active && !status.system_audio_active);
+        assert!(manager.mic_wanted() && manager.system_audio_wanted());
+    }
+
+    #[test]
+    fn a_stopped_capture_is_wanted_again_only_once_a_restart_opens_it() {
+        let (mut manager, (mic, system)) = fake_manager();
+        manager.start_capture(CaptureSource::Mixed, None).unwrap();
+        manager.stop_all().unwrap();
+        mic.fail_next_opens(usize::MAX);
+        system.fail_next_opens(usize::MAX);
+        assert!(manager.restart_mic(RestartTarget::FollowDefault).is_err());
+        assert!(manager.restart_system_audio().is_err());
+        assert!(!manager.mic_wanted() && !manager.system_audio_wanted());
+
+        mic.fail_next_opens(0);
+        system.fail_next_opens(0);
+        manager.restart_mic(RestartTarget::FollowDefault).unwrap();
+        manager.restart_system_audio().unwrap();
         assert!(manager.mic_wanted() && manager.system_audio_wanted());
     }
 

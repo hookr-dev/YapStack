@@ -866,9 +866,6 @@ struct SourceVadState {
     last_seen_write_pos: usize,
     /// When last_seen_write_pos last advanced.
     last_write_pos_advance: Instant,
-    /// Whether this source's capture has been on during this run. If it is
-    /// off now, the person stopped it.
-    capture_was_on: bool,
     /// Number of restart attempts for this source.
     restart_attempts: u32,
     /// When the last restart was attempted (for cooldown).
@@ -940,7 +937,6 @@ impl SourceVadState {
             source_channels: channels,
             last_seen_write_pos: initial_pos,
             last_write_pos_advance: Instant::now(),
-            capture_was_on: false,
             restart_attempts: 0,
             last_restart_at: None,
             silero: SileroSource::new(initial_pos),
@@ -2800,23 +2796,14 @@ fn restart_journal_event(
 }
 
 /// Restarts `source`'s stream and keeps its retry budget. Returns the report
-/// with `record_restart_success`'s verdict, or `None` without touching the
-/// stream when the person has stopped capture: neither the watchdog nor a
-/// device change may turn it back on.
+/// with `record_restart_success`'s verdict. A capture stopped under a running
+/// recording or dictation is opened again like any other dead stream.
 fn restart_source(
     source: &mut SourceVadState,
     manager: &mut AudioManager,
     reason: &str,
     target: yapstack_audio::manager::RestartTarget,
-) -> Option<Result<(yapstack_audio::manager::RestartReport, bool), yapstack_audio::AudioError>> {
-    let wanted = match source.label {
-        AudioSourceLabel::Mic => manager.mic_wanted(),
-        AudioSourceLabel::System => manager.system_audio_wanted(),
-    };
-    if source.capture_was_on && !wanted {
-        return None;
-    }
-    source.capture_was_on = true;
+) -> Result<(yapstack_audio::manager::RestartReport, bool), yapstack_audio::AudioError> {
     // A device change starts afresh: tries used up on devices that are gone
     // must not end the recording.
     if target == yapstack_audio::manager::RestartTarget::FollowDefault {
@@ -2838,7 +2825,7 @@ fn restart_source(
         // parameter is structurally a no-op for this path.
         AudioSourceLabel::System => manager.restart_system_audio(),
     };
-    Some(match result {
+    match result {
         Ok(report) => {
             let unsettled = source.record_restart_success(target, report.same_device);
             Ok((report, unsettled))
@@ -2847,10 +2834,10 @@ fn restart_source(
             source.restart_attempts += 1;
             Err(e)
         }
-    })
+    }
 }
 
-/// Run a single restart attempt for `source`, unless capture was stopped.
+/// Run a single restart attempt for `source`.
 /// On a watchdog same-device rebind, treats the attempt as partial —
 /// increments the retry counter and clears the cooldown so the next tick
 /// can try again immediately instead of waiting 5 s. Emits a
@@ -2870,9 +2857,6 @@ async fn attempt_source_restart(
     let restart_result = {
         let mut manager = audio_state.lock().await;
         restart_source(source, &mut manager, reason, target)
-    };
-    let Some(restart_result) = restart_result else {
-        return;
     };
 
     match restart_result {
@@ -4455,7 +4439,6 @@ async fn build_initial_sources_and_backfill(
         );
         if let Some(buf) = manager.mic_buffer() {
             mic.read_from(Arc::clone(buf));
-            mic.capture_was_on = manager.mic_wanted();
         }
         sources.push(mic);
     }
@@ -4480,7 +4463,6 @@ async fn build_initial_sources_and_backfill(
                 session_offset_base_seconds,
             );
             system.read_from(Arc::clone(buf));
-            system.capture_was_on = manager.system_audio_wanted();
             sources.push(system);
         } else if matches!(source, CaptureSource::Mixed) {
             warn!("mixed mode: system buffer unavailable, running mic-only");
@@ -6424,36 +6406,60 @@ mod tests {
         }
     }
 
+    /// A stop under a running recording or dictation doesn't cut it off: the
+    /// next watchdog check asks for its streams again.
     #[tokio::test]
-    async fn a_recording_never_turns_a_stopped_capture_back_on() {
-        let (manager, mic, system) = rewind_on();
-        let audio_state = Arc::new(Mutex::new(manager));
-        let (mut sources, _) = build_initial_sources_and_backfill(
-            &audio_state,
-            &config_for("Mixed"),
-            true,
-            true,
-            CaptureSource::Mixed,
-            None,
-            0.0,
-        )
-        .await;
-        assert_eq!(sources.len(), 2);
-        let mut manager = audio_state.lock().await;
-        manager.stop_all().unwrap();
-        let opens = (mic.opens().len(), system.opens().len());
-        for source in &mut sources {
-            for target in [RestartTarget::PreserveBinding, RestartTarget::FollowDefault] {
-                assert!(restart_source(source, &mut manager, "test", target).is_none());
+    async fn a_live_run_reopens_a_capture_stopped_under_it() {
+        for (kind, capture, dictation_start_pos) in [
+            ("Mixed", CaptureSource::Mixed, None),
+            ("MicOnly", CaptureSource::MicOnly, Some(0)),
+        ] {
+            let (manager, ..) = rewind_on();
+            let audio_state = Arc::new(Mutex::new(manager));
+            let mixed = dictation_start_pos.is_none();
+            let (mut sources, _) = build_initial_sources_and_backfill(
+                &audio_state,
+                &config_for(kind),
+                true,
+                mixed,
+                capture,
+                dictation_start_pos,
+                0.0,
+            )
+            .await;
+            assert_eq!(sources.len(), if mixed { 2 } else { 1 });
+            audio_state.lock().await.stop_all().unwrap();
+
+            for source in &mut sources {
+                source.last_write_pos_advance = Instant::now()
+                    .checked_sub(Duration::from_secs_f32(STREAM_STALL_THRESHOLD_SECS + 1.0))
+                    .unwrap();
+                let reason = evaluate_speculative_signals(source, &audio_state).await;
+                // Windows system audio has no stall to see.
+                assert_eq!(reason.is_some(), should_stall_restart(&source.label));
+                let Some(reason) = reason else { continue };
+                let mut manager = audio_state.lock().await;
+                restart_source(
+                    source,
+                    &mut manager,
+                    &reason,
+                    RestartTarget::PreserveBinding,
+                )
+                .unwrap();
+                let status = manager.status();
+                let (running, wanted) = match source.label {
+                    AudioSourceLabel::Mic => (status.mic_active, manager.mic_wanted()),
+                    AudioSourceLabel::System => {
+                        (status.system_audio_active, manager.system_audio_wanted())
+                    }
+                };
+                assert!(running && wanted, "{kind}: {:?} stayed off", source.label);
             }
         }
-        assert_eq!((mic.opens().len(), system.opens().len()), opens);
     }
 
     fn live_source(label: AudioSourceLabel) -> SourceVadState {
-        let mut source = SourceVadState::new(label, 0, 0, 48_000, 1, 0.0);
-        source.capture_was_on = true;
-        source
+        SourceVadState::new(label, 0, 0, 48_000, 1, 0.0)
     }
 
     /// Used-up tries end a Mixed recording, so only what already counted may
@@ -6467,12 +6473,13 @@ mod tests {
             let audio_state = Arc::new(Mutex::new(manager));
             let mut source = live_source(label);
             for _ in 0..2 * STREAM_RESTART_MAX_ATTEMPTS {
-                restart_source(
+                assert!(restart_source(
                     &mut source,
                     &mut *audio_state.lock().await,
                     "device-change",
                     RestartTarget::FollowDefault,
-                );
+                )
+                .is_err());
                 assert!(!source.restart_budget_exhausted());
                 assert_eq!(
                     evaluate_speculative_signals(&mut source, &audio_state).await,
@@ -6499,9 +6506,7 @@ mod tests {
             let (mut manager, mic, system) = rewind_left_down();
             let mut source = live_source(label);
             let mut restart = |source: &mut SourceVadState, target| {
-                restart_source(source, &mut manager, "test", target)
-                    .expect("capture is on")
-                    .is_ok()
+                restart_source(source, &mut manager, "test", target).is_ok()
             };
             assert!(!restart(&mut source, RestartTarget::FollowDefault));
             assert_eq!(source.restart_attempts, 1);
@@ -6522,37 +6527,23 @@ mod tests {
             let (mut manager, ..) = rewind_left_down();
             let mut source = live_source(label);
             for _ in 0..STREAM_RESTART_MAX_ATTEMPTS {
-                restart_source(
+                assert!(restart_source(
                     &mut source,
                     &mut manager,
                     "test",
                     RestartTarget::PreserveBinding,
-                );
+                )
+                .is_err());
             }
             assert!(source.restart_budget_exhausted());
-            restart_source(
+            assert!(restart_source(
                 &mut source,
                 &mut manager,
                 "test",
                 RestartTarget::FollowDefault,
-            );
+            )
+            .is_err());
             assert_eq!(source.restart_attempts, 1);
-        }
-    }
-
-    #[test]
-    fn a_live_run_never_turns_a_stopped_capture_back_on() {
-        for label in [AudioSourceLabel::Mic, AudioSourceLabel::System] {
-            let (mut manager, mic, system) = rewind_left_down();
-            manager.stop_all().unwrap();
-            mic.fail_next_opens(0);
-            system.fail_next_opens(0);
-            let opens = (mic.opens().len(), system.opens().len());
-            for target in [RestartTarget::FollowDefault, RestartTarget::PreserveBinding] {
-                let mut source = live_source(label);
-                assert!(restart_source(&mut source, &mut manager, "test", target).is_none());
-            }
-            assert_eq!(opens, (mic.opens().len(), system.opens().len()));
         }
     }
 
