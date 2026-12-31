@@ -51,9 +51,13 @@ pub(super) fn pair_http() -> Result<reqwest::Client, String> {
         .map_err(|e| e.to_string())
 }
 
-/// T's access token as the session holds it now.
-fn current_bearer() -> Result<Option<String>, String> {
-    Ok(load_session()?.map(|s| s.bearer))
+/// The access token as it is saved now, if that is still the sign-in `began` was read from. The
+/// person may have signed out or in elsewhere meanwhile, and that token isn't for this relay.
+fn bearer_of(began: &Session) -> Result<String, PairStop> {
+    match load_session().map_err(PairStop)? {
+        Some(s) if same_account(&s, began) && s.server_url == began.server_url => Ok(s.bearer),
+        _ => Err(PairStop::new(SIGN_IN_EXPIRED)),
+    }
 }
 
 /// The clock pairing's time limits use. Tests move it forward.
@@ -170,6 +174,44 @@ async fn renew() -> Result<(), PairStop> {
         Ok(_) => Ok(()),
         Err(failure) => Err(PairStop(sign_in::not_renewed(failure))),
     }
+}
+
+/// [`renew`], unless the sign-in `began` was read from is gone. Returns its new token.
+async fn renew_for(began: &Session) -> Result<String, PairStop> {
+    bearer_of(began)?;
+    renew().await?;
+    bearer_of(began)
+}
+
+/// Whether the relay refused the access token, by an error of `http_get_roster`.
+fn token_refused(error: &str) -> bool {
+    error.starts_with("relay error 401")
+}
+
+/// What to say when the relay didn't serve the list.
+fn no_list(error: &str) -> PairStop {
+    if token_refused(error) {
+        return PairStop::new(SIGN_IN_EXPIRED);
+    }
+    tracing::warn!("pairing: the relay didn't serve the device list: {error}");
+    PairStop::new(UNREACHABLE)
+}
+
+/// `reanchor_roster` for someone who is waiting: a token that ran out is renewed once, and what
+/// went wrong is said in the words of the other requests.
+async fn list_to_build_on(
+    session: &mut Session,
+    vault_key: &[u8; 32],
+) -> Result<SignedRoster, PairStop> {
+    let mut read = read_and_save_list(session, vault_key).await;
+    if matches!(&read, Err(ListNotRead::NoAnswer(e)) if token_refused(e)) {
+        session.bearer = renew_for(session).await?;
+        read = read_and_save_list(session, vault_key).await;
+    }
+    read.map_err(|why| match why {
+        ListNotRead::NoAnswer(e) => no_list(&e),
+        ListNotRead::Refused(why) => PairStop(why),
+    })
 }
 
 /// One pairing session at the relay.
@@ -357,18 +399,18 @@ impl Mailbox {
             if now() >= deadline {
                 return Err(PairStop::new(TIMED_OUT));
             }
-            let path = format!("/pair/message?slot={slot}");
             let sent = self
-                .send_renewing(|| self.request(reqwest::Method::GET, &path))
+                .request(reqwest::Method::GET, &format!("/pair/message?slot={slot}"))?
+                .send()
                 .await;
             let mut resp = match sent {
                 Ok(resp) => resp,
-                Err(NoAnswer::Lost) if failures < SEND_TRIES => {
+                Err(_) if failures < SEND_TRIES => {
                     failures += 1;
                     tokio::time::sleep(Duration::from_secs(1)).await;
                     continue;
                 }
-                Err(why) => return Err(why.into()),
+                Err(_) => return Err(PairStop::new(UNREACHABLE)),
             };
             match resp.status().as_u16() {
                 // The relay holds a read for up to 25 seconds; this only spaces out a relay
@@ -725,7 +767,9 @@ pub(super) async fn start_trusted_at(address: RelayAddress) -> Result<TrustedPai
         );
     }
     let (vault_key, _) = shared_secrets(&session)?;
-    let roster = reanchor_roster(&mut session, &vault_key).await?;
+    let roster = list_to_build_on(&mut session, &vault_key)
+        .await
+        .map_err(|e| e.0)?;
     if !lists_self(&roster, &session)? {
         return Err(
             "This device isn't on your signed device list, so it can't add others.".to_string(),
@@ -1057,6 +1101,45 @@ pub(super) async fn cancel_trusted() {
     }
 }
 
+/// Between reads of the list after an upload's answer was unclear. What lost the answer often
+/// loses the first read too.
+const CHECK_PAUSES: [Duration; 3] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+];
+
+/// The relay's list, to see whether an upload arrived. The first read always happens; it is
+/// repeated only while the pairing has time left and Add device is open. A token that ran out is
+/// renewed once.
+async fn list_after_upload(
+    session: &mut Session,
+    deadline: Instant,
+    closed: &AtomicBool,
+) -> Result<RosterFetchResponse, PairStop> {
+    let mut read = http_get_roster(session).await;
+    if read.as_ref().is_err_and(|e| token_refused(e)) {
+        session.bearer = renew_for(session).await?;
+        read = http_get_roster(session).await;
+    }
+    for pause in CHECK_PAUSES {
+        let stop = || closed.load(Ordering::SeqCst) || now() >= deadline;
+        if read.is_ok() || stop() {
+            break;
+        }
+        tokio::time::sleep(pause).await;
+        if stop() {
+            break;
+        }
+        let left = deadline.saturating_duration_since(now());
+        match tokio::time::timeout(left, http_get_roster(session)).await {
+            Ok(again) => read = again,
+            Err(_) => break,
+        }
+    }
+    read.map_err(|e| no_list(&e))
+}
+
 enum Enrolled {
     Accepted(Box<(AcceptedRoster, Session)>),
     OtherAccount,
@@ -1093,6 +1176,10 @@ pub(super) fn arrived(
     )
     .ok()?;
     check_relay_counter_matches_signed(served.counter, roster.counter).ok()?;
+    // T has checked a newer list since it sent this one, so the relay is serving an old one.
+    if (roster.counter as i64) < session.roster_counter {
+        return None;
+    }
     let digest: [u8; 32] =
         <sha2::Sha256 as sha2::Digest>::digest(roster::canonical_bytes(&roster).ok()?).into();
     let ours = sent
@@ -1151,9 +1238,7 @@ async fn enrol(
     let mut tries = 0;
     loop {
         tries += 1;
-        let base = reanchor_roster(&mut session, &vault_key)
-            .await
-            .map_err(PairStop)?;
+        let base = list_to_build_on(&mut session, &vault_key).await?;
         if !lists_self(&base, &session).map_err(PairStop)? {
             return Err(PairStop::new(
                 "This device isn't on your signed device list any more, so it can't add others.",
@@ -1236,9 +1321,7 @@ async fn enrol(
         }
         let answer = put_paired_roster(&session, &body).await;
         // The upload may have renewed the access token.
-        if let Ok(Some(bearer)) = current_bearer() {
-            session.bearer = bearer;
-        }
+        session.bearer = bearer_of(&session)?;
         sent.push(SentList {
             roster,
             signature,
@@ -1249,11 +1332,9 @@ async fn enrol(
         let stored = if answer.is_ok() {
             sent.last().cloned()
         } else if unclear {
-            match http_get_roster(&session).await {
+            match list_after_upload(&mut session, deadline, closed).await {
                 Ok(served) => arrived(&sent, &served, &session, &vault_key, &device),
-                Err(_) if matches!(answer, Err(Upload::Unclear(_))) => {
-                    return Err(PairStop::new(UNREACHABLE))
-                }
+                Err(why) if matches!(answer, Err(Upload::Unclear(_))) => return Err(why),
                 Err(_) => None,
             }
         } else {
@@ -1309,7 +1390,7 @@ pub(super) fn accepted_from(
     })
 }
 
-enum Upload {
+pub(super) enum Upload {
     /// The list changed since T read it.
     Changed,
     OtherAccount,
@@ -1318,12 +1399,15 @@ enum Upload {
     Refused(PairStop),
 }
 
-async fn put_paired_roster(session: &Session, body: &serde_json::Value) -> Result<(), Upload> {
+pub(super) async fn put_paired_roster(
+    session: &Session,
+    body: &serde_json::Value,
+) -> Result<(), Upload> {
     let http = pair_http().map_err(|e| Upload::Refused(PairStop(e)))?;
     let send = || async {
-        let bearer = current_bearer().map_err(|e| Upload::Refused(PairStop(e)))?;
+        let bearer = bearer_of(session).map_err(Upload::Refused)?;
         http.put(format!("{}/devices/roster", base_url(&session.server_url)))
-            .bearer_auth(bearer.unwrap_or_default())
+            .bearer_auth(bearer)
             .json(body)
             .send()
             .await
@@ -1332,7 +1416,7 @@ async fn put_paired_roster(session: &Session, body: &serde_json::Value) -> Resul
     let mut resp = send().await?;
     // A token that ran out is renewed once, and the same upload sent again (§15.8).
     if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
-        renew().await.map_err(Upload::Refused)?;
+        renew_for(session).await.map_err(Upload::Refused)?;
         resp = send().await?;
     }
     let status = resp.status();
