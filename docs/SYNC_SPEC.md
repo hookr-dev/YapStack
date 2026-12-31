@@ -1468,8 +1468,10 @@ pending peer count change.
 
 **Sync stopped over the account's key.** The status carries `keyStop` (`key_stop.rs`) while this
 device can't go on with the account's key. It is kept in memory: a command that follows the key
-or a sign-in sets it, and either one succeeding, or signing out, clears it. The page then says
-"Sync stopped on this computer" with the reason, also when the sign-in has expired:
+or a sign-in sets it. It ends when the Relay's answer about the keys passes this device's checks
+and the list that came with it is saved, or by signing in or out; a request that merely worked
+doesn't end it. The page then says "Sync stopped on this computer" with the reason, also with sync
+off. If the sign-in has expired, "Sign in again" is there too:
 
 | `kind` | When | Button |
 | --- | --- | --- |
@@ -1481,9 +1483,9 @@ or a sign-in sets it, and either one succeeding, or signing out, clears it. The 
 
 One failed sign-in replaces `notConfirmed` with its own reason; it never replaces `relayWentBack`.
 An account whose key was never changed has no `keyStop`. While stopped, the Sign out and Change
-Relay dialogs say which keys are lost, the password dialog doesn't suggest signing out, and the
-notice that the Relay went back to an older recovery code is hidden, since the code can't be
-replaced then.
+Relay dialogs say that keys may be lost, the Audio backup row claims no progress, the password
+dialog doesn't suggest signing out, and the notice that the Relay went back to an older recovery
+code is hidden, since the code can't be replaced then.
 
 ### 10.4 First-run onboarding
 

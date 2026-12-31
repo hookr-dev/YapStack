@@ -16,7 +16,7 @@ use base64::Engine as _;
 use crate::cache::{cred_cache, load_session, STORAGE_UNREADABLE};
 use crate::device_list::*;
 use crate::key_follow::{follow_key_change, FollowError, Followed, RemovedDevices, SavedLists};
-use crate::key_stop::{clear_key_stop, note_not_followed, KeyStopKind};
+use crate::key_stop::{clear_key_stop, key_stop, note_not_followed, KeyStopKind};
 use crate::recovery_record::note_joined;
 use crate::relay::{http_get_roster, refusal_code};
 use crate::remembered::*;
@@ -492,14 +492,12 @@ pub fn saved_lists(store: &impl SecretStore, s: &Session) -> Result<SavedLists, 
 }
 
 /// [`follow_key_change`] with what this device saved. The list it returns still has to be saved:
-/// [`save_followed_list`]. Why it failed is kept for the status ([`crate::key_stop`]).
+/// [`save_followed_list`], which also ends a stop. Why it failed is kept for the status
+/// ([`crate::key_stop`]).
 pub async fn follow_with_saved_lists(store: &impl SessionStore) -> Result<Followed, FollowError> {
     let followed = follow_key_change(store, |s| saved_lists(store, s)).await;
-    match &followed {
-        Ok(_) => clear_key_stop(),
-        Err(e) => {
-            note_not_followed(e);
-        }
+    if let Err(e) = &followed {
+        note_not_followed(e);
     }
     followed
 }
@@ -622,11 +620,24 @@ pub async fn reanchor_roster(
 /// [`reanchor_roster`] for a command that signs with the account's key: if another device changed
 /// that key, this one follows first (CRYPTO_SPEC §16.5). Where it can't, the error says why sync
 /// stopped. If the key wasn't changed, it is the one about the list.
+///
+/// While stopped, a list that fits this device's key isn't enough to go on: the relay's answer
+/// about the keys has to pass its checks too, which ends the stop. The command doesn't wait for it.
 pub async fn reanchor_following(
     store: &impl SessionStore,
     session: &mut Session,
 ) -> Result<SignedRoster, String> {
     let read = reanchor_roster(store, session).await;
+    if read.is_ok() && key_stop().is_some() {
+        return match follow_for_command(store, session).await {
+            Ok(true) => reanchor_roster(store, session).await,
+            Ok(false) => read,
+            Err(e) => {
+                tracing::warn!("sync: still stopped: {e}");
+                read
+            }
+        };
+    }
     // Another key signed it: only then can the account's key be another one.
     if !matches!(&read, Err(e) if e == LIST_NOT_SIGNED_BY_KEY) {
         return read;
@@ -685,7 +696,8 @@ pub(crate) async fn follow_for_command(
 }
 
 /// Save the list that came with [`Followed`], and note the devices that were added
-/// (CRYPTO_SPEC §15.9). `session` is the sign-in that came with it.
+/// (CRYPTO_SPEC §15.9). `session` is the sign-in that came with it. Key and list are both confirmed
+/// then, so it ends a stop ([`crate::key_stop`]).
 pub fn save_followed_list(
     store: &impl SessionStore,
     session: &mut Session,
@@ -694,7 +706,9 @@ pub fn save_followed_list(
     let fingerprint = sha256_fingerprint(&canonical_bytes(roster)?);
     let (now, result) = save_list(store, session, roster, &fingerprint, ListSource::Served)?;
     *session = now;
-    result.map_err(NotSaved::while_signed_in)
+    result.map_err(NotSaved::while_signed_in)?;
+    clear_key_stop();
+    Ok(())
 }
 
 /// Save the list this device signed, once the relay has accepted it.

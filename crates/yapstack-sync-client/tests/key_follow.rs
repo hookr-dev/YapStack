@@ -1199,6 +1199,48 @@ fn a_command_follows_a_change_before_it_signs() {
     assert_eq!(paths, [list, "/account/keys?after=1", list, list]);
 }
 
+/// The relay gets its right data back. Its answer about the keys and a list that isn't older end the
+/// stop, not a request that worked.
+#[test]
+fn a_stop_ends_once_key_and_list_are_confirmed() {
+    use yapstack_sync_client::key_stop::{clear_key_stop, key_stop, KeyStopKind::RelayWentBack};
+    let setup = signed_in(2);
+    let store = &setup.store;
+    clear_key_stop();
+    let keys = |counter| {
+        let list = list(2, counter, &[SEED, OTHER_SEED]);
+        ok(&answer(2, &list, &keys_before(2)))
+    };
+    let seen = relay(
+        store,
+        vec![
+            served_list(1, 7),
+            ok(&plain_answer(1, 1)),
+            // The list is right again, and the keys aren't known, or come with an older list.
+            served_list(2, 7),
+            (503, String::new()),
+            served_list(2, 7),
+            keys(5),
+            served_list(2, 7),
+            keys(7),
+            served_list(2, 7),
+        ],
+    );
+    takes_list(store, 6, &[SEED, OTHER_SEED]);
+    let mut s = store.saved();
+    run(reanchor_following(store, &mut s)).unwrap_err();
+    assert_eq!(key_stop(), Some(RelayWentBack));
+    for ended in [false, false, true] {
+        let read = run(reanchor_following(store, &mut s)).unwrap();
+        assert_eq!(read.counter, 7);
+        let expected = (!ended).then_some(RelayWentBack);
+        assert_eq!(key_stop(), expected);
+    }
+    // Not stopped, it asks for the list only.
+    run(reanchor_following(store, &mut s)).unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 9);
+}
+
 /// A relay on an earlier key, or a list nobody can explain: the command says why, and nothing
 /// changes.
 #[test]

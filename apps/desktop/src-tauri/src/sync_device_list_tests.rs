@@ -1684,6 +1684,53 @@ async fn a_device_that_cannot_take_the_new_key_says_why() {
     clear_session().unwrap();
 }
 
+/// The relay is restored from before a key change, and then gets its right data back.
+#[tokio::test]
+async fn a_removal_that_works_again_ends_the_stop() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let tenant = Uuid::from_u128(77);
+    let at_epoch = |epoch: u32| SignedRoster {
+        vault_key_epoch: epoch,
+        ..list(6, &[1, 2])
+    };
+    let mut earlier = Keyring::new();
+    earlier.add(0, &KEY);
+    let keys = |epoch: u32, key: &[u8; 32]| {
+        let (device_list, signature, _) = sign_roster_for_upload(&at_epoch(epoch), key).unwrap();
+        let keyring = earlier.seal(key, tenant.as_bytes(), epoch).unwrap();
+        serde_json::json!({
+            "vault_key_epoch": epoch, "device_list": device_list, "signature": signature,
+            "wrapped_keyring": (epoch > 0).then(|| B64.encode(keyring)), "envelopes": [],
+        })
+    };
+    let (url, relay) = serve(Relay {
+        list: Some(at_epoch(0)),
+        devices: vec![(1, "active"), (2, "active")],
+        keys: Some(keys(0, &KEY)),
+        ..Default::default()
+    });
+    start_clean(&url);
+    signed_in(&url, &list(5, &[1, 2]));
+    update_session(|s| {
+        (s.epoch, s.vault_key_b64) = (1, B64.encode(OTHER_KEY));
+        s.set_keyring(&earlier);
+    })
+    .unwrap();
+    let remove = || sync_remove_device(device_fingerprint(2), PASSWORD.into());
+
+    let said = remove().await.err().unwrap();
+    assert_eq!(said, KeyStopKind::RelayWentBack.sentence());
+    assert_eq!(key_stop(), Some(KeyStopKind::RelayWentBack));
+
+    {
+        let mut relay = relay.lock().unwrap();
+        (relay.list, relay.vault_key) = (Some(at_epoch(1)), Some(OTHER_KEY));
+        relay.keys = Some(keys(1, &OTHER_KEY));
+    }
+    assert!(remove().await.unwrap().key_stop.is_none());
+    clear_session().unwrap();
+}
+
 /// The person signs in again, and the relay's earlier keys hold this device's key.
 #[tokio::test]
 async fn signing_in_again_ends_the_stop() {
