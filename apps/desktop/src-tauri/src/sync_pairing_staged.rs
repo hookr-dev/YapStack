@@ -6,10 +6,8 @@ use yapstack_sync_client::pairing::PairingHost;
 use yapstack_sync_client::pairing_staged as staged;
 #[cfg(test)]
 pub(super) use yapstack_sync_client::pairing_staged::FAIL_AT;
-pub(super) use yapstack_sync_client::pairing_staged::{
-    unix_now, StageRefused, StagedRecord, YesStopped,
-};
 pub use yapstack_sync_client::pairing_staged::{PairedYesRefusedDto, StagedQuestionDto};
+pub(super) use yapstack_sync_client::pairing_staged::{StageRefused, StagedRecord, YesStopped};
 
 pub(super) static PAIRING: PairingHost<DesktopStore, fn(&Session, &str)> = PairingHost {
     renewal: &RENEWAL,
@@ -17,6 +15,7 @@ pub(super) static PAIRING: PairingHost<DesktopStore, fn(&Session, &str)> = Pairi
     spawn: |work| {
         tauri::async_runtime::spawn(work);
     },
+    device_name: device_label,
     // A paired device that is confirmed saves the enrolled set (PD1).
     after_yes: pairing_check::save_enrolled_set,
 };

@@ -16,6 +16,7 @@ pub mod key_follow;
 pub mod keys;
 pub mod library;
 pub mod pairing;
+pub mod pairing_new;
 pub mod pairing_staged;
 pub mod probe;
 pub mod recovery_record;
