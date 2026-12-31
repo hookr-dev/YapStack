@@ -109,6 +109,9 @@ const KEYCHAIN_ACCOUNT: &str = "session-v1";
 /// changeset interval — audio is best-effort background work, not correctness-critical.
 const AUDIO_DRAIN_INTERVAL: Duration = Duration::from_secs(8);
 
+/// The pause between two earlier uploads that the relay is asked about.
+const UPLOAD_CHECK_INTERVAL: Duration = Duration::from_secs(2);
+
 /// How long the audio lane waits for the changeset drain's FIRST completed cycle before
 /// running the backfill walk anyway (boot stagger — see [`wait_for_first_drain_cycle`]).
 /// Bounded and fail-open: a drain that is slow, wedged, or not running at all must never
@@ -974,6 +977,7 @@ pub fn start_drain_if_enabled(
     start_saved_sync(live_db, runtime, db_service, move |session, vault_key| {
         spawn_drain(
             applied_announcer(app.clone()),
+            session_running(app.clone()),
             app_audio_dir(&app),
             db,
             session.server_url,
@@ -1108,10 +1112,19 @@ fn start_with_session(
     }
 }
 
+/// Whether a session is recording or saving now.
+fn session_running(app: tauri::AppHandle) -> impl Fn() -> bool + Send + 'static {
+    move || {
+        app.try_state::<crate::quit_guard::QuitGuard>()
+            .is_some_and(|guard| guard.is_busy())
+    }
+}
+
 /// [`drain::spawn_drain`] with what it needs from the desktop.
 #[allow(clippy::too_many_arguments)]
 fn spawn_drain(
     announce: impl Fn(SyncAppliedEvent) + Send + 'static,
+    session_running: impl Fn() -> bool + Send + 'static,
     // The app's own audio folder, one of the folders whose recordings this device uploads.
     app_audio: Option<PathBuf>,
     sync_db: PathBuf,
@@ -1137,7 +1150,14 @@ fn spawn_drain(
         move || {
             let (sync_db, server_url, bearer) = audio;
             spawn_audio_uploader(
-                app_audio, sync_db, server_url, bearer, vault_key, epoch, tenant_id,
+                session_running,
+                app_audio,
+                sync_db,
+                server_url,
+                bearer,
+                vault_key,
+                epoch,
+                tenant_id,
             )
         },
         sync_db,
@@ -1236,7 +1256,8 @@ fn show_uploads(
     publish_audio_lane_to(conn, lane, uploader.stuck());
 }
 
-/// Upload the next queued recording, opening it only from `dirs`. Publishes the lane into
+/// Upload the next queued recording, opening it only from `dirs`. With none, and `may_check`, ask
+/// about an earlier upload. Publishes the lane into
 /// `lane` first, so an upload in flight (a long one most of all) already counts as
 /// outstanding while it runs, not only once it is done.
 #[allow(clippy::too_many_arguments)]
@@ -1249,10 +1270,17 @@ fn upload_next_recording<T: SyncTransport + ?Sized>(
     temp_dir: &Path,
     dirs: &[PathBuf],
     lane: &PubCell<AudioLaneSnapshot>,
+    may_check: impl FnOnce() -> bool,
 ) -> Result<yapstack_sync::audio::DrainStep, yapstack_sync::SyncError> {
+    use yapstack_sync::audio::DrainStep;
     publish_audio_lane_to(conn, lane, uploader.stuck());
     let open = open_for_upload(dirs);
-    rt.block_on(uploader.drain_one(conn, transport, ctx, temp_dir, &open))
+    match rt.block_on(uploader.drain_one(conn, transport, ctx, temp_dir, &open))? {
+        DrainStep::Idle if may_check() => Ok(rt
+            .block_on(uploader.check_one(conn, transport))?
+            .unwrap_or(DrainStep::Idle)),
+        step => Ok(step),
+    }
 }
 
 /// The parts of `session_id` this device recorded. A session resumed on two devices has parts
@@ -1359,6 +1387,7 @@ fn publish_audio_lane_to(
 /// race reuse-detection, T009).
 #[allow(clippy::too_many_arguments)]
 fn spawn_audio_uploader(
+    session_running: impl Fn() -> bool + Send + 'static,
     app_audio: Option<PathBuf>,
     sync_db: PathBuf,
     server_url: String,
@@ -1486,8 +1515,18 @@ fn spawn_audio_uploader(
                         &temp_dir,
                         &dirs,
                         &AUDIO_LANE,
+                        || DRAIN_HEALTH.get() == DrainHealth::Ok && !session_running(),
                     ) {
                         Ok(DrainStep::Idle) => break,
+                        Ok(DrainStep::Checked { part_id, present }) => {
+                            if !present {
+                                tracing::warn!(
+                                    "the storage doesn't have the audio of part {part_id}; uploading it again"
+                                );
+                            }
+                            wait = UPLOAD_CHECK_INTERVAL;
+                            break;
+                        }
                         Ok(
                             DrainStep::Uploaded { .. }
                             | DrainStep::DroppedDeleted { .. }
@@ -1982,7 +2021,8 @@ pub async fn sync_enable(
             reconcile_account_binding(&db_path, current.tenant_id)?;
             let app_audio = app_audio_dir(&app);
             let mut drain = spawn_drain(
-                applied_announcer(app),
+                applied_announcer(app.clone()),
+                session_running(app),
                 app_audio,
                 db_path,
                 current.server_url.clone(),
@@ -5121,6 +5161,9 @@ mod tests {
         }
 
         /// With `long` transcripts that don't compress, so a push takes few of them at a time.
+        /// Whether a session is recording, as the uploader is told.
+        static RECORDING: AtomicBool = AtomicBool::new(false);
+
         fn start_with(url: String, long: usize) -> Device {
             let (dir, path, svc) = cutover_fixture();
             for i in 0..long {
@@ -5171,6 +5214,7 @@ mod tests {
             store_session(&session).unwrap();
             let drain = spawn_drain(
                 |_| {},
+                || RECORDING.load(Ordering::SeqCst),
                 None,
                 path.clone(),
                 session.server_url.clone(),
@@ -5383,6 +5427,64 @@ mod tests {
             }
         }
 
+        /// Earlier uploads are asked about one by one, not during a recording, and they still show
+        /// as backed up.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn earlier_uploads_are_checked_between_recordings() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            UPLOAD_WAKES.apply(&mut yapstack_sync::audio::Uploader::default());
+            let mut there = relay();
+            there.recordings = (
+                "200 OK",
+                serde_json::json!({ "already_exists": true, "object_key": "", "content_length": 0 }),
+            );
+            let (url, relay) = serve(there);
+            RECORDING.store(true, Ordering::SeqCst);
+            let mut this = start(url);
+            cycle_until(&relay, "uploaded", |r| asked_about_recordings(r) == 1).await;
+            {
+                let db = CrsqlDb::open(&this.path).unwrap();
+                for n in 1..=3 {
+                    let id = Uuid::from_u128(n).simple().to_string();
+                    db.conn()
+                        .execute(
+                            "INSERT INTO session_audio_parts (id, session_id, part_index, \
+                             file_path, format, duration_seconds, sample_rate, created_at) \
+                             VALUES (?1, '22222222222222222222222222222222', ?2, '/gone', 'wav', \
+                             1, 16000, '')",
+                            rusqlite::params![id, n as i64],
+                        )
+                        .unwrap();
+                    db.conn()
+                        .execute(
+                            "INSERT INTO _yapstack_audio_upload_queue (part_id, source_path, \
+                             session_id, priority, state, sha256, size_bytes) \
+                             VALUES (?1, '/gone', '22222222222222222222222222222222', 1, 'done', \
+                             'hash', 1)",
+                            [&id],
+                        )
+                        .unwrap();
+                }
+            }
+            tokio::time::sleep(AUDIO_DRAIN_INTERVAL + Duration::from_secs(2)).await;
+            assert_eq!(asked_about_recordings(&relay.lock().unwrap()), 1);
+
+            RECORDING.store(false, Ordering::SeqCst);
+            cycle_until(&relay, "checked", |r| asked_about_recordings(r) == 2).await;
+            let first = Instant::now();
+            cycle_until(&relay, "all checked", |r| asked_about_recordings(r) == 5).await;
+            assert!(first.elapsed() > 2 * UPLOAD_CHECK_INTERVAL);
+            let lane = AUDIO_LANE.get();
+            assert_eq!(
+                (lane.outstanding, lane.failed, lane.uploaded_total),
+                (0, 0, 4)
+            );
+            tokio::time::sleep(2 * UPLOAD_CHECK_INTERVAL).await;
+            assert_eq!(asked_about_recordings(&relay.lock().unwrap()), 5);
+            this.drain.stop();
+        }
+
         #[tokio::test(flavor = "multi_thread")]
         async fn nothing_is_uploaded_once_the_sign_in_has_ended() {
             let _slot = SESSION_SLOT.lock().await;
@@ -5512,6 +5614,7 @@ mod tests {
                     started.fetch_add(1, Ordering::SeqCst);
                     spawn_drain(
                         |_| {},
+                        || false,
                         None,
                         db,
                         s.server_url,
@@ -5571,6 +5674,7 @@ mod tests {
             start_saved_sync(&path, &runtime, &svc, move |s, vault_key| {
                 spawn_drain(
                     |_| {},
+                    || false,
                     None,
                     db,
                     s.server_url,
@@ -5890,6 +5994,7 @@ mod tests {
             start_saved_sync(&path, &runtime, &svc, move |s, vault_key| {
                 spawn_drain(
                     |_| {},
+                    || false,
                     None,
                     db,
                     s.server_url,
@@ -7872,6 +7977,7 @@ mod recording_folder_tests {
                 &temp,
                 &dirs,
                 &LANE,
+                || false,
             )
             .unwrap()
             {
@@ -7968,6 +8074,7 @@ mod recording_folder_tests {
             &temp,
             &dirs,
             &LANE,
+            || false,
         )
         .unwrap();
         assert!(
@@ -8081,6 +8188,7 @@ mod recording_folder_tests {
             &temp,
             &dirs,
             &LANE,
+            || false,
         )
         .unwrap();
         let DrainStep::Waiting { pause, .. } = step else {
