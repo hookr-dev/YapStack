@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use tempfile::TempDir;
 use yapstack_sync::schema::SYNC_TABLES;
 
-use crate::device::Device;
+use crate::device::{codes, Device};
 use crate::relay::{find_readable, Relay};
 
 /// In every text a device writes, so one search finds any of it.
@@ -31,6 +31,9 @@ pub struct World {
     temp: Option<TempDir>,
     secrets: Vec<(String, Vec<u8>)>,
     serial: usize,
+    /// When devices here signed in or paired, for the relay's limits by address.
+    sign_ins: Vec<Instant>,
+    pairings: Vec<Instant>,
 }
 
 /// One account and the relay it lives on.
@@ -56,6 +59,8 @@ impl World {
             temp: Some(temp),
             secrets: vec![("a text".to_string(), MARKER.as_bytes().to_vec())],
             serial: 0,
+            sign_ins: Vec::new(),
+            pairings: Vec::new(),
         })
     }
 
@@ -175,12 +180,29 @@ impl World {
     ) -> Result<Value, String> {
         let deadline = Instant::now() + Duration::from_secs(150);
         loop {
+            self.sign_ins.push(Instant::now());
             match self.devices[dev].call(command, args.clone()) {
                 Err(e) if e.starts_with("relay error 429") && Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_secs(5));
                 }
                 other => return other,
             }
+        }
+    }
+
+    /// Wait until the relay has room for one more pairing from this address. In the middle of a
+    /// pairing nothing can be asked again: the new device takes a refusal as the end. The relay
+    /// allows 60 messages a minute, about 12 to a pairing, and 10 sign-ins.
+    pub fn room_to_pair(&mut self) {
+        for (times, most) in [(&mut self.pairings, 3), (&mut self.sign_ins, 8)] {
+            loop {
+                times.retain(|at| at.elapsed() < Duration::from_secs(61));
+                if times.len() < most {
+                    break;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            times.push(Instant::now());
         }
     }
 
@@ -542,12 +564,13 @@ impl World {
     /// devices.
     pub fn nothing_readable(&self, url: &str) -> Result<(), String> {
         let relay = self.relay_at(url)?;
+        let secrets = [&self.secrets[..], &codes()].concat();
         for (place, bytes) in [
             ("database", relay.dump()?),
             ("storage", relay.storage()?),
             ("log", relay.log()?),
         ] {
-            if let Some((secret, form)) = find_readable(&bytes, &self.secrets) {
+            if let Some((secret, form)) = find_readable(&bytes, &secrets) {
                 return Err(format!("the relay's {place} holds {secret} ({form})"));
             }
         }
