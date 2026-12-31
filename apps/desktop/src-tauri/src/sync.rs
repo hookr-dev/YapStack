@@ -1218,7 +1218,7 @@ fn wait_to_upload(
         left -= slice;
         uploader.waited(slice);
         slices += 1;
-        if slices % 4 == 0 {
+        if slices.is_multiple_of(4) {
             each_second(uploader);
         }
     }
@@ -8048,7 +8048,8 @@ mod recording_folder_tests {
                 _: u64,
                 _: &str,
                 _: &str,
-            ) -> Result<PresignResponse, yapstack_sync::SyncError> {
+            ) -> Result<yapstack_common::sync::PresignResponse, yapstack_sync::SyncError>
+            {
                 Err(yapstack_sync::SyncError::RateLimited {
                     retry_after: Some(Duration::from_secs(3600)),
                 })
