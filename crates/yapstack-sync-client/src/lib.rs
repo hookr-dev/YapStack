@@ -9,13 +9,29 @@ pub mod binding;
 pub mod cache;
 mod cutover;
 pub mod device_list;
+pub mod device_notices;
+// The sync loop reads the list. Only tests reach this from outside.
+#[cfg(not(any(test, feature = "test-support")))]
+mod device_watch;
+#[cfg(any(test, feature = "test-support"))]
+pub mod device_watch;
 pub mod drain;
 pub mod durable;
 pub mod identity;
 pub mod key_follow;
 pub mod keys;
 pub mod library;
+pub mod new_device;
 pub mod pairing;
+// The inside of the new device's side of pairing. An app uses it through [`new_device`]; only
+// tests reach it from outside.
+#[cfg(not(any(test, feature = "test-support")))]
+mod pairing_new;
+#[cfg(any(test, feature = "test-support"))]
+pub mod pairing_new;
+#[cfg(not(any(test, feature = "test-support")))]
+mod pairing_staged;
+#[cfg(any(test, feature = "test-support"))]
 pub mod pairing_staged;
 pub mod probe;
 pub mod recovery_record;

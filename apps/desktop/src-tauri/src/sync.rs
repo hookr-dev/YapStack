@@ -943,7 +943,7 @@ async fn check_if_removed() -> Result<bool, String> {
 }
 
 async fn hold_drain_or_end_while_removed(stop: &AtomicBool) -> Result<(), String> {
-    removed::hold_drain_or_end_while_removed(&RENEWAL, REMOVED_RECHECK, mark_removed, stop).await
+    removed::hold_drain_or_end_while_removed(&RENEWAL, REMOVED_RECHECK, stop).await
 }
 
 fn expire_session_terminally() -> bool {
@@ -1123,6 +1123,18 @@ fn session_running(app: tauri::AppHandle) -> impl Fn() -> bool + Send + 'static 
     }
 }
 
+/// What the sync loop needs from the desktop.
+fn drain_host() -> DrainHost<DesktopStore, fn(&Session, &str)> {
+    DrainHost {
+        renewal: &RENEWAL,
+        version: env!("CARGO_PKG_VERSION"),
+        removed_recheck: REMOVED_RECHECK,
+        after_list_read: |s| {
+            Box::pin(async move { recovery_code::remember_after_joining(&s).await })
+        },
+    }
+}
+
 /// [`drain::spawn_drain`] with what it needs from the desktop.
 #[allow(clippy::too_many_arguments)]
 fn spawn_drain(
@@ -1138,17 +1150,9 @@ fn spawn_drain(
     tenant_id: Uuid,
     client_id: Uuid,
 ) -> Result<DrainHandle, String> {
-    let mut list_watch = ListWatch::new();
-    let host = drain::DrainHost {
-        renewal: &RENEWAL,
-        version: env!("CARGO_PKG_VERSION"),
-        removed_recheck: REMOVED_RECHECK,
-        mark_removed,
-        watch_device_list: move |rt: &tokio::runtime::Runtime, now| list_watch.tick(rt, now),
-    };
     let audio = (sync_db.clone(), server_url.clone(), bearer.clone());
     drain::spawn_drain(
-        host,
+        drain_host(),
         announce,
         move || {
             let (sync_db, server_url, bearer) = audio;

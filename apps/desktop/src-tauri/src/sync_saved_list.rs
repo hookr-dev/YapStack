@@ -32,14 +32,6 @@ pub(super) fn clear_account_anchor(server_url: &str, email: &str) -> Result<(), 
     Ok(())
 }
 
-pub(super) fn saved_members(
-    server_url: &str,
-    email: &str,
-    tenant: Option<Uuid>,
-) -> Result<(Option<Vec<AnchorMember>>, Vec<AnchorMember>), String> {
-    saved_list::saved_members(&DesktopStore, server_url, email, tenant)
-}
-
 pub(super) fn store_anchor(s: &Session, roster: Option<&SignedRoster>) -> Result<(), String> {
     saved_list::store_anchor(&DesktopStore, s, roster)
 }
