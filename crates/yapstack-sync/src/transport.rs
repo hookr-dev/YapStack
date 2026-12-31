@@ -284,12 +284,33 @@ fn check_auth(resp: Response) -> Result<Response, SyncError> {
     if let Some(e) = classify_status(resp.status()) {
         return Err(e);
     }
-    Ok(resp.error_for_status()?)
+    only_2xx(resp.error_for_status()?)
+}
+
+/// A redirect that wasn't followed is no error to `error_for_status`, but nothing was done.
+fn only_2xx(resp: Response) -> Result<Response, SyncError> {
+    if resp.status().is_success() {
+        return Ok(resp);
+    }
+    Err(SyncError::Transport(format!(
+        "the server answered {} instead of doing it",
+        resp.status()
+    )))
+}
+
+/// The answer of object storage. Its URL is a presigned capability, and errors are logged and
+/// kept, so they leave without it.
+fn from_storage(resp: Response) -> Result<Response, SyncError> {
+    only_2xx(
+        resp.error_for_status()
+            .map_err(|e| SyncError::Http(e.without_url()))?,
+    )
 }
 
 /// Turn a 429 into [`SyncError::RateLimited`], unless it is the relay's `quota_exceeded`,
-/// which waiting doesn't clear and which stays an [`SyncError::Http`].
-async fn check_rate_limit(resp: Response) -> Result<Response, SyncError> {
+/// which waiting doesn't clear and which stays an [`SyncError::Http`]. The body gets `read` to
+/// arrive.
+async fn check_rate_limit(resp: Response, read: Duration) -> Result<Response, SyncError> {
     if resp.status() != StatusCode::TOO_MANY_REQUESTS {
         return Ok(resp);
     }
@@ -299,9 +320,9 @@ async fn check_rate_limit(resp: Response) -> Result<Response, SyncError> {
         .and_then(|v| v.to_str().ok()?.trim().parse().ok())
         .map(Duration::from_secs);
     let refused = resp.error_for_status_ref().err();
-    let body: Option<serde_json::Value> = resp.json().await.ok();
+    let body = tokio::time::timeout(read, resp.json::<serde_json::Value>()).await;
     match refused {
-        Some(e) if body.is_some_and(|b| b["code"] == "quota_exceeded") => {
+        Some(e) if matches!(&body, Ok(Ok(b)) if b["code"] == "quota_exceeded") => {
             Err(SyncError::Http(e.without_url()))
         }
         _ => Err(SyncError::RateLimited { retry_after }),
@@ -461,8 +482,10 @@ impl HttpTransport {
         timeouts: Timeouts,
     ) -> Self {
         let client = client_with_limits(timeouts);
+        // An upload's body can't be sent a second time, so it can't follow a redirect.
         let upload_client = reqwest::Client::builder()
             .connect_timeout(timeouts.connect)
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_default();
         Self {
@@ -622,9 +645,7 @@ impl SyncTransport for HttpTransport {
                 in_pieces(bytes::Bytes::copy_from_slice(ciphertext)),
                 &progress,
             ));
-        send_upload(request, &progress, self.upload_idle)
-            .await?
-            .error_for_status()?;
+        from_storage(send_upload(request, &progress, self.upload_idle).await?)?;
         Ok(())
     }
 
@@ -654,7 +675,7 @@ impl SyncTransport for HttpTransport {
         if resp.status() == StatusCode::NOT_FOUND {
             return Ok(None);
         }
-        let bytes = resp.error_for_status()?.bytes().await?.to_vec();
+        let bytes = from_storage(resp)?.bytes().await?.to_vec();
         Ok(Some((
             SnapshotMeta {
                 generation: head.generation,
@@ -684,7 +705,9 @@ impl SyncTransport for HttpTransport {
             .send()
             .await
             .map_err(map_send_error)?;
-        Ok(check_auth(check_rate_limit(r).await?)?.json().await?)
+        Ok(check_auth(check_rate_limit(r, self.read).await?)?
+            .json()
+            .await?)
     }
 
     async fn put_audio(
@@ -710,20 +733,21 @@ impl SyncTransport for HttpTransport {
             ));
         let sent = async {
             let answer = send_upload(request, &progress, self.upload_idle).await?;
-            // The URL is a presigned capability, and the error is logged and kept.
-            check_rate_limit(answer)
-                .await?
-                .error_for_status()
-                .map_err(|e| SyncError::Http(e.without_url()))
+            from_storage(check_rate_limit(answer, self.read).await?)
         };
         match (sent.await, progress.sent.load(AtomicOrdering::Relaxed)) {
             (Ok(_), _) => Ok(()),
-            (Err(error @ (SyncError::Network(_) | SyncError::Http(_))), sent) if sent > 0 => {
-                Err(SyncError::UploadCut {
-                    sent,
-                    error: Box::new(error),
-                })
-            }
+            (
+                Err(
+                    error @ (SyncError::Network(_)
+                    | SyncError::Http(_)
+                    | SyncError::RateLimited { .. }),
+                ),
+                sent,
+            ) if sent > 0 => Err(SyncError::UploadCut {
+                sent,
+                error: Box::new(error),
+            }),
             (Err(e), _) => Err(e),
         }
     }
@@ -749,7 +773,10 @@ impl SyncTransport for HttpTransport {
         if resp.status() == StatusCode::NOT_FOUND {
             return Ok(false);
         }
-        let resp = check_auth(resp)?; // 401 → refreshable; other non-2xx → error_for_status
+        if let Some(e) = classify_status(resp.status()) {
+            return Err(e); // 401 → refreshable
+        }
+        let resp = from_storage(resp)?;
 
         // Publish the total up front (drives the "Fetching N%" bar) when the relay/storage
         // declares a content-length; 0 stays "unknown".

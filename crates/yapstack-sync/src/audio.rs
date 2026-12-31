@@ -820,8 +820,13 @@ const FIRST_PAUSE: Duration = Duration::from_secs(8);
 const LONGEST_PAUSE: Duration = Duration::from_secs(5 * 60);
 /// The most a server can make the lane wait with `Retry-After`.
 const LONGEST_RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
-/// A recording cut off every time after this much was sent isn't sent again by itself.
-const LARGE_SEND: u64 = 16 * 1024 * 1024;
+/// A recording that failed [`TRIES`] times isn't sent again by itself once this much was sent
+/// for it. Enough for a short recording to get through a long outage, and little on a metered
+/// connection.
+const DATA_FOR_FAILURES: u64 = 64 * 1024 * 1024;
+/// How long [`TRIES`] failures take with the usual pauses. A longer pause that the server asked
+/// for doesn't hide the trouble for longer than that.
+const HIDDEN_FOR: Duration = Duration::from_secs(8 + 16 + 32 + 64);
 
 /// Whether trying again later can help, with nothing changed on this device.
 fn is_passing(e: &SyncError) -> bool {
@@ -844,7 +849,7 @@ pub enum StuckUploads {
     None,
     /// The relay refused a recheck, so none is asked about until the next start or a retry.
     Rechecks,
-    /// The last [`TRIES`] tries failed. The lane keeps trying.
+    /// The last [`TRIES`] tries failed, or that time has passed. The lane keeps trying.
     All,
 }
 
@@ -865,15 +870,21 @@ struct Sealed {
 #[derive(Default)]
 pub struct Uploader {
     free_space: Option<Box<FreeSpaceFn>>,
-    /// At most one, and it is deleted with this.
-    sealed: Option<Sealed>,
+    /// The latest first. A second one is of another recording, set aside while that one waits
+    /// behind the others. They are deleted with this.
+    sealed: Vec<Sealed>,
     /// Failures in a row that waiting can clear, whichever recording had them.
     failures: u32,
-    /// The recording that failed last while the relay and its storage could be reached: how
-    /// often in a row, and how often after a large part of it was sent.
-    failing: Option<(String, u32, u32)>,
-    /// Recordings that failed [`TRIES`] times and wait until the others had a turn.
-    behind: HashSet<String>,
+    /// The time spent waiting since the first of `failures`.
+    waited: Duration,
+    /// The recording that failed last while the relay and its storage could be reached, and how
+    /// often in a row.
+    failing: Option<(String, u32)>,
+    /// For each recording that failed, how often and how many bytes were sent, since it was
+    /// first tried or the user asked to try again.
+    spent: HashMap<String, (u32, u64)>,
+    /// Recordings that failed [`TRIES`] times. They go after all others, and take turns.
+    behind: VecDeque<String>,
     recheck_refused: bool,
 }
 
@@ -889,25 +900,59 @@ impl Uploader {
     /// The relay can be reached again, so the pauses start over.
     pub fn relay_is_back(&mut self) {
         self.failures = 0;
+        self.waited = Duration::ZERO;
+    }
+
+    /// The lane has done nothing for `time`.
+    pub fn waited(&mut self, time: Duration) {
+        if self.failures > 0 {
+            self.waited += time;
+        }
     }
 
     /// The user asked to try again.
     pub fn retry(&mut self) {
-        self.failures = 0;
+        self.relay_is_back();
         self.failing = None;
+        self.spent.clear();
         self.behind.clear();
         self.recheck_refused = false;
     }
 
     #[must_use]
     pub fn stuck(&self) -> StuckUploads {
-        if self.failures >= TRIES {
+        if self.failures >= TRIES || self.waited >= HIDDEN_FOR {
             StuckUploads::All
         } else if self.recheck_refused {
             StuckUploads::Rechecks
         } else {
             StuckUploads::None
         }
+    }
+
+    /// Forget entries whose recording was deleted, so that none is counted until its turn comes.
+    ///
+    /// # Errors
+    /// Propagates any sqlite error.
+    pub fn drop_deleted(&mut self, conn: &Connection) -> Result<(), SyncError> {
+        ensure_queue_table(conn)?;
+        let mut gone = String::from(
+            "SELECT part_id FROM _yapstack_audio_upload_queue AS q \
+             WHERE state IN ('pending','recheck','failed') \
+             AND NOT EXISTS (SELECT 1 FROM session_audio_parts WHERE id = q.part_id)",
+        );
+        if crate::schema::table_exists(conn, "dictation_history")? {
+            gone += " AND NOT EXISTS (SELECT 1 FROM dictation_history WHERE id = q.part_id)";
+        }
+        let gone: Vec<String> = conn
+            .prepare(&gone)?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        for part_id in gone {
+            delete_entry(conn, &part_id)?;
+            self.forget(&part_id);
+        }
+        Ok(())
     }
 
     /// Process ONE queued blob (the one-in-flight throttle): pick the next entry, seal its
@@ -943,7 +988,7 @@ impl Uploader {
         // EITHER session_audio_parts or dictation_history (S3 dictation fold-in).
         if !part_source_exists(conn, &part_id)? {
             delete_entry(conn, &part_id)?;
-            self.forget_sealed(&part_id);
+            self.forget(&part_id);
             return Ok(DrainStep::DroppedDeleted { part_id });
         }
 
@@ -955,17 +1000,17 @@ impl Uploader {
         };
         match result {
             Ok(step) => {
-                self.forget_sealed(&part_id);
-                self.failures = 0;
+                self.forget(&part_id);
+                self.relay_is_back();
                 self.failing = None;
                 Ok(step)
             }
             Err(e @ SyncError::Sqlite(_)) if recheck => Err(e),
-            Err(e) if is_passing(&e) => self.try_later(conn, part_id, recheck, &e),
+            Err(e) if is_passing(&e) => self.try_later(conn, part_id, recheck, temp_dir, &e),
             Err(e) => {
                 if matches!(e, SyncError::Http(_) | SyncError::UploadCut { .. }) {
                     // An answer, so the relay and its storage are there.
-                    self.failures = 0;
+                    self.relay_is_back();
                 }
                 if recheck {
                     self.recheck_refused = true;
@@ -980,40 +1025,54 @@ impl Uploader {
         }
     }
 
-    /// The entry to try next, and whether it is a recheck. The recording that is sealed goes
-    /// first, so that a try after an outage encrypts nothing before the relay answers.
+    /// The entry to try next, and whether it is a recheck. A recording that is sealed goes
+    /// before others that haven't failed too often, so that a try after an outage encrypts
+    /// nothing before the relay answers.
     fn next(&mut self, conn: &Connection) -> Result<Option<(QueueEntry, bool)>, SyncError> {
-        if let Some(part_id) = self.sealed.as_ref().map(|s| s.entry.part_id.clone()) {
+        let kept: Vec<String> = self
+            .sealed
+            .iter()
+            .map(|s| s.entry.part_id.clone())
+            .collect();
+        for part_id in kept {
             match first_in(conn, UploadState::Pending, |id| id == part_id)? {
                 Some(entry) if !self.behind.contains(&part_id) => return Ok(Some((entry, false))),
                 Some(_) => {}
-                None => self.sealed = None,
+                None => self.sealed.retain(|s| s.entry.part_id != part_id),
             }
         }
-        loop {
-            let waits = |id: &str| !self.behind.contains(id);
-            if let Some(entry) = first_in(conn, UploadState::Pending, waits)? {
-                return Ok(Some((entry, false)));
+        let states = if self.recheck_refused {
+            &[UploadState::Pending][..]
+        } else {
+            &[UploadState::Pending, UploadState::Recheck][..]
+        };
+        for &state in states {
+            if let Some(entry) = first_in(conn, state, |id| !self.behind.iter().any(|b| b == id))? {
+                return Ok(Some((entry, state == UploadState::Recheck)));
             }
-            if !self.recheck_refused {
-                if let Some(entry) = first_in(conn, UploadState::Recheck, waits)? {
-                    return Ok(Some((entry, true)));
+        }
+        while let Some(part_id) = self.behind.front() {
+            for &state in states {
+                if let Some(entry) = first_in(conn, state, |id| id == part_id)? {
+                    return Ok(Some((entry, state == UploadState::Recheck)));
                 }
             }
-            if self.behind.is_empty() {
-                return Ok(None);
-            }
-            self.behind.clear();
+            self.behind.pop_front();
         }
+        Ok(None)
     }
 
-    fn forget_sealed(&mut self, part_id: &str) {
-        if self
-            .sealed
-            .as_ref()
-            .is_some_and(|s| s.entry.part_id == part_id)
-        {
-            self.sealed = None;
+    fn forget(&mut self, part_id: &str) {
+        self.sealed.retain(|s| s.entry.part_id != part_id);
+        self.behind.retain(|id| id != part_id);
+        self.spent.remove(part_id);
+    }
+
+    /// Without `needed` bytes to spare, no encrypted file is kept.
+    fn make_room(&mut self, needed: u64, temp_dir: &Path) {
+        let free = self.free_space.as_ref().and_then(|f| f(temp_dir));
+        if free.is_some_and(|free| free < needed.saturating_add(NO_SPACE_HEADROOM_BYTES)) {
+            self.sealed.clear();
         }
     }
 
@@ -1023,7 +1082,7 @@ impl Uploader {
         part_id: String,
         e: &SyncError,
     ) -> Result<DrainStep, SyncError> {
-        self.forget_sealed(&part_id);
+        self.forget(&part_id);
         let error = e.to_string();
         mark_failed(conn, &part_id, &error)?;
         Ok(DrainStep::Failed { part_id, error })
@@ -1034,25 +1093,36 @@ impl Uploader {
         conn: &Connection,
         part_id: String,
         recheck: bool,
+        temp_dir: &Path,
         e: &SyncError,
     ) -> Result<DrainStep, SyncError> {
         self.failures = self.failures.saturating_add(1);
-        // Not when nothing could be reached: another recording would fail the same way.
-        if matches!(e, SyncError::Http(_) | SyncError::UploadCut { .. }) {
-            let large = matches!(e, SyncError::UploadCut { sent, .. } if *sent > LARGE_SEND);
-            let (tries, large_sends) = match self.failing.take() {
-                Some((id, tries, large)) if id == part_id => (tries, large),
-                _ => (0, 0),
-            };
-            let (tries, large_sends) = (tries + 1, large_sends + u32::from(large));
-            if large_sends == TRIES {
-                self.failures = 0;
+        let (cause, sent) = match e {
+            SyncError::UploadCut { sent, error } => (&**error, *sent),
+            e => (e, 0),
+        };
+        let limited = matches!(cause, SyncError::RateLimited { .. });
+        let answered = matches!(cause, SyncError::Http(_)) || (sent > 0 && !limited);
+        if answered || sent > 0 {
+            let (tries, bytes) = self.spent.entry(part_id.clone()).or_default();
+            *tries += 1;
+            *bytes += sent;
+            if *tries >= TRIES && *bytes >= DATA_FOR_FAILURES {
+                self.relay_is_back();
                 return self.give_up(conn, part_id, e);
             }
+        }
+        // Not when nothing could be reached: another recording would fail the same way.
+        if answered {
+            let tries = match self.failing.take() {
+                Some((id, tries)) if id == part_id => tries + 1,
+                _ => 1,
+            };
             if tries == TRIES {
-                self.behind.insert(part_id.clone());
+                self.behind.retain(|id| *id != part_id);
+                self.behind.push_back(part_id.clone());
             } else {
-                self.failing = Some((part_id.clone(), tries, large_sends));
+                self.failing = Some((part_id.clone(), tries));
             }
         }
         if !recheck {
@@ -1060,19 +1130,13 @@ impl Uploader {
                 set_state(conn, &part_id, UploadState::Pending)
             })?;
         }
-        let low_disk = self.sealed.as_ref().is_some_and(|s| {
-            let free = self.free_space.as_ref().and_then(|f| f(s.file.path()));
-            free.is_some_and(|free| free < NO_SPACE_HEADROOM_BYTES)
-        });
-        if low_disk {
-            self.sealed = None;
-        }
+        self.make_room(0, temp_dir);
         let mut pause = FIRST_PAUSE
             .saturating_mul(1 << (self.failures - 1).min(6))
             .min(LONGEST_PAUSE);
         if let SyncError::RateLimited {
             retry_after: Some(asked),
-        } = e
+        } = cause
         {
             pause = pause.max((*asked).min(LONGEST_RETRY_AFTER));
         }
@@ -1098,16 +1162,22 @@ impl Uploader {
             .map_err(|e| local("open audio source", e))?;
         let meta = src.metadata().map_err(|e| local("read audio source", e))?;
         let source = (meta.len(), meta.modified().ok());
-        let usable = self.sealed.take().filter(|s| {
-            s.entry.part_id == entry.part_id
-                && s.entry.session_id == entry.session_id
-                && s.source == source
-                && s.ctx == *ctx
-                && s.file.path().exists()
-        });
-        let sealed = match usable {
+        let kept = self
+            .sealed
+            .iter()
+            .position(|s| s.entry.part_id == entry.part_id)
+            .map(|at| self.sealed.remove(at))
+            .filter(|s| {
+                s.entry.session_id == entry.session_id
+                    && s.source == source
+                    && s.ctx == *ctx
+                    && s.file.path().exists()
+            });
+        let sealed = match kept {
             Some(sealed) => sealed,
             None => {
+                self.sealed.truncate(1);
+                self.make_room(meta.len(), temp_dir);
                 set_state(conn, &entry.part_id, UploadState::Sealing)?;
                 let (file, sha256, size) = seal(ctx, temp_dir, entry, src)?;
                 Sealed {
@@ -1120,7 +1190,8 @@ impl Uploader {
                 }
             }
         };
-        let sealed = self.sealed.insert(sealed);
+        self.sealed.insert(0, sealed);
+        let sealed = &self.sealed[0];
         set_sealed(conn, &entry.part_id, &sealed.sha256, sealed.size)?;
 
         // Existence-checked presign (D8): `already_exists` → done, no bytes moved.

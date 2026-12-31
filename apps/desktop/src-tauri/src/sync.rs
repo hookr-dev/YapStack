@@ -1200,20 +1200,40 @@ fn open_for_upload(dirs: &[PathBuf]) -> impl Fn(&str, &str) -> std::io::Result<s
 }
 
 /// Do nothing for `wait`, in slices so that signing out isn't held up, or until `wakes` says that
-/// trying again is worthwhile. `sleep` is a parameter for the tests.
+/// trying again is worthwhile. `each_second` keeps what is shown up to date. `sleep` is a
+/// parameter for the tests.
 fn wait_to_upload(
     wait: Duration,
     stop: &AtomicBool,
     wakes: &UploadWakes,
     uploader: &mut yapstack_sync::audio::Uploader,
+    mut each_second: impl FnMut(&mut yapstack_sync::audio::Uploader),
     mut sleep: impl FnMut(Duration),
 ) {
     let mut left = wait;
+    let mut slices = 0u32;
     while !left.is_zero() && !stop.load(Ordering::SeqCst) && !wakes.apply(uploader) {
         let slice = left.min(Duration::from_millis(250));
         sleep(slice);
         left -= slice;
+        uploader.waited(slice);
+        slices += 1;
+        if slices % 4 == 0 {
+            each_second(uploader);
+        }
     }
+}
+
+/// [`publish_audio_lane`] without the recordings that were deleted meanwhile.
+fn show_uploads(
+    conn: &rusqlite::Connection,
+    lane: &PubCell<AudioLaneSnapshot>,
+    uploader: &mut yapstack_sync::audio::Uploader,
+) {
+    if let Err(e) = uploader.drop_deleted(conn) {
+        tracing::warn!("audio uploader: couldn't look for deleted recordings: {e}");
+    }
+    publish_audio_lane_to(conn, lane, uploader.stuck());
 }
 
 /// Upload the next queued recording, opening it only from `dirs`. Publishes the lane into
@@ -1500,12 +1520,17 @@ fn spawn_audio_uploader(
                         }
                     }
                 }
-                publish_audio_lane_to(conn, &AUDIO_LANE, uploader.stuck());
+                show_uploads(conn, &AUDIO_LANE, &mut uploader);
                 wait_to_upload(
                     wait,
                     &stop,
                     &UPLOAD_WAKES,
                     &mut uploader,
+                    |uploader| {
+                        if retrying {
+                            show_uploads(conn, &AUDIO_LANE, uploader);
+                        }
+                    },
                     std::thread::sleep,
                 );
             }
@@ -5318,6 +5343,21 @@ mod tests {
             assert_eq!(files(), 0);
         }
 
+        /// Longer than the lane's usual rest between two looks at the queue.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn the_uploader_waits_as_long_as_it_was_asked_to() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            UPLOAD_WAKES.apply(&mut yapstack_sync::audio::Uploader::default());
+            let mut busy = relay();
+            busy.recordings.0 = "429 Too Many Requests\r\nretry-after: 60";
+            let (url, relay) = serve(busy);
+            let _this = start(url);
+            cycle_until(&relay, "asked", |r| asked_about_recordings(r) == 1).await;
+            tokio::time::sleep(AUDIO_DRAIN_INTERVAL + Duration::from_secs(2)).await;
+            assert_eq!(asked_about_recordings(&relay.lock().unwrap()), 1);
+        }
+
         /// The sync loop renews the sign-in. The uploader takes the new token at its next try.
         #[tokio::test(flavor = "multi_thread")]
         async fn an_upload_after_a_failure_uses_the_renewed_sign_in() {
@@ -7974,6 +8014,101 @@ mod recording_folder_tests {
         }
     }
 
+    /// During a pause, a deleted recording leaves the count within a second. The failure shows
+    /// after about the same time as in any other outage, even if the server asked for an hour.
+    #[test]
+    fn what_is_shown_follows_during_a_long_pause() {
+        use yapstack_sync::audio::{AudioSealContext, DrainStep, Uploader};
+        static LANE: PubCell<AudioLaneSnapshot> = PubCell::new();
+        struct Busy;
+        #[async_trait::async_trait]
+        impl SyncTransport for Busy {
+            async fn push(
+                &self,
+                _: yapstack_common::sync::PushRequest,
+            ) -> Result<yapstack_common::sync::PushResponse, yapstack_sync::SyncError> {
+                unreachable!()
+            }
+            async fn pull(
+                &self,
+                _: i64,
+                _: i64,
+            ) -> Result<yapstack_common::sync::PullResponse, yapstack_sync::SyncError> {
+                unreachable!()
+            }
+            async fn completeness(
+                &self,
+            ) -> Result<yapstack_common::sync::CompletenessResponse, yapstack_sync::SyncError>
+            {
+                unreachable!()
+            }
+            async fn presign_audio(
+                &self,
+                _: &str,
+                _: u64,
+                _: &str,
+                _: &str,
+            ) -> Result<PresignResponse, yapstack_sync::SyncError> {
+                Err(yapstack_sync::SyncError::RateLimited {
+                    retry_after: Some(Duration::from_secs(3600)),
+                })
+            }
+        }
+        let mut lib = Library::new();
+        let dirs = lib.dirs();
+        yapstack_sync::audio::ensure_queue_table(&lib.conn).unwrap();
+        let mut part = String::new();
+        for n in 0..2 {
+            let path = write(&lib.own.join(format!("{ID}.{n}.wav")));
+            part = lib.part(ID, &path);
+            yapstack_sync::audio::enqueue_on_save(&lib.conn, &part, &path, ID).unwrap();
+        }
+        let ctx = AudioSealContext {
+            vault_key: [7; 32],
+            tenant_id: [1; 16],
+            epoch: 0,
+        };
+        let rt = current_thread_rt("test").unwrap();
+        let mut uploader = Uploader::default();
+        let temp = lib.own.parent().unwrap().join("upload-tmp");
+        let step = upload_next_recording(
+            &mut uploader,
+            &rt,
+            &lib.conn,
+            &Busy,
+            &ctx,
+            &temp,
+            &dirs,
+            &LANE,
+        )
+        .unwrap();
+        let DrainStep::Waiting { pause, .. } = step else {
+            panic!("{step:?}");
+        };
+        assert_eq!(pause.as_secs(), 3600);
+        let (mut slept, mut shown) = (Duration::ZERO, Vec::new());
+        wait_to_upload(
+            pause,
+            &AtomicBool::new(false),
+            &UploadWakes::new(),
+            &mut uploader,
+            |uploader| show_uploads(&lib.conn, &LANE, uploader),
+            |d| {
+                slept += d;
+                if slept == Duration::from_secs(10) {
+                    lib.conn
+                        .execute("DELETE FROM session_audio_parts WHERE id=?1", [&part])
+                        .unwrap();
+                }
+                let now = (LANE.get().outstanding, LANE.get().failed);
+                if shown.last().is_none_or(|(_, last)| *last != now) {
+                    shown.push((slept.as_secs(), now));
+                }
+            },
+        );
+        assert_eq!(shown, [(0, (2, 0)), (11, (1, 0)), (120, (0, 1)),]);
+    }
+
     /// Retry, the relay coming back and signing out each end a pause at once.
     #[test]
     fn a_pause_ends_early() {
@@ -7982,13 +8117,20 @@ mod recording_folder_tests {
         let run = |at: u32, event: &dyn Fn(&AtomicBool, &UploadWakes)| {
             let (stop, wakes) = (AtomicBool::new(false), UploadWakes::new());
             let (mut slept, mut slices) = (Duration::ZERO, 0);
-            wait_to_upload(long, &stop, &wakes, &mut Uploader::default(), |d| {
-                slept += d;
-                slices += 1;
-                if slices == at {
-                    event(&stop, &wakes);
-                }
-            });
+            wait_to_upload(
+                long,
+                &stop,
+                &wakes,
+                &mut Uploader::default(),
+                |_| {},
+                |d| {
+                    slept += d;
+                    slices += 1;
+                    if slices == at {
+                        event(&stop, &wakes);
+                    }
+                },
+            );
             slept
         };
         let quarter = Duration::from_millis(250);

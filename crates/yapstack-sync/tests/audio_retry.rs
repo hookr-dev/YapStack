@@ -13,11 +13,11 @@ use yapstack_common::sync::{
     CompletenessResponse, PresignResponse, PullResponse, PushRequest, PushResponse,
 };
 use yapstack_sync::audio::{self, AudioSealContext, DrainStep, StuckUploads, Uploader};
-use yapstack_sync::transport::{HttpTransport, MockRelay, SyncTransport};
+use yapstack_sync::transport::{HttpTransport, MockRelay, SyncTransport, Timeouts};
 use yapstack_sync::SyncError;
 
 const SESSION: &str = "11111111-1111-4111-8111-111111111111";
-const LARGE: u64 = 17 * 1024 * 1024;
+const MIB: u64 = 1024 * 1024;
 
 /// A [`MockRelay`] whose next audio requests fail as told.
 #[derive(Default)]
@@ -120,17 +120,30 @@ impl Lane {
     fn with(n: u128) -> Self {
         let lane = Self::new();
         for i in 1..=n {
-            std::fs::write(lane.file(i), format!("recording {i}")).unwrap();
-            lane.conn
-                .execute(
-                    "INSERT INTO session_audio_parts VALUES (?1, ?2)",
-                    [part(i).as_str(), SESSION],
-                )
-                .unwrap();
-            let path = lane.file(i);
-            audio::enqueue_on_save(&lane.conn, &part(i), path.to_str().unwrap(), SESSION).unwrap();
+            lane.save(i);
         }
         lane
+    }
+
+    fn save(&self, n: u128) {
+        let path = self.file(n);
+        std::fs::write(&path, format!("recording {n}")).unwrap();
+        self.conn
+            .execute(
+                "INSERT INTO session_audio_parts VALUES (?1, ?2)",
+                [part(n).as_str(), SESSION],
+            )
+            .unwrap();
+        audio::enqueue_on_save(&self.conn, &part(n), path.to_str().unwrap(), SESSION).unwrap();
+    }
+
+    async fn is_given_up(&mut self, n: u128) {
+        let step = self.step().await;
+        assert!(
+            matches!(&step, DrainStep::Failed { part_id, .. } if *part_id == part(n)),
+            "{step:?}"
+        );
+        assert_eq!(self.state(n), "failed");
     }
 
     fn file(&self, n: u128) -> PathBuf {
@@ -397,7 +410,8 @@ async fn an_upload_that_arrived_without_an_answer_is_not_sent_again() {
     assert_eq!(relay.0.inner.audio_refcount(&asked[0]), 1);
 }
 
-/// One recording that always fails lets the others go, and is tried again after them.
+/// One recording that always fails lets the others go, also those saved later, and is tried
+/// again after them. It isn't encrypted again for that.
 #[tokio::test]
 async fn a_recording_that_always_fails_goes_behind_the_others() {
     let mut lane = Lane::with(3);
@@ -406,49 +420,209 @@ async fn a_recording_that_always_fails_goes_behind_the_others() {
         lane.waits(1).await;
     }
     lane.uploads(2).await;
-    assert_eq!(lane.sealed_files(), 0, "one file at a time");
     lane.uploads(3).await;
-    for _ in 0..7 {
-        lane.waits(1).await;
+    for new in 4..=6 {
+        for _ in 0..new {
+            lane.waits(1).await;
+        }
+        lane.save(new);
+        lane.uploads(new).await;
         assert_eq!(lane.sealed_files(), 1);
     }
+    for _ in 0..5 {
+        lane.waits(1).await;
+    }
     assert_eq!(lane.uploader.stuck(), StuckUploads::All);
-    assert_eq!(
-        lane.hashes(),
-        4,
-        "encrypted again only after the others went"
-    );
+    assert_eq!(lane.hashes(), 6);
     *lane.relay.broken.lock().unwrap() = None;
     lane.uploads(1).await;
+    assert_eq!(lane.sealed_files(), 0);
+}
+
+/// Neither blocks the other, and neither is encrypted again: at most two files.
+#[tokio::test]
+async fn two_recordings_that_always_fail_take_turns() {
+    let mut lane = Lane::with(3);
+    lane.uploads(1).await;
+    for turn in 0..6 {
+        for _ in 0..5 {
+            let failing = 2 + turn % 2;
+            *lane.relay.broken.lock().unwrap() = Some((part(failing), 100));
+            lane.waits(failing).await;
+        }
+    }
+    assert_eq!((lane.hashes(), lane.sealed_files()), (3, 2));
+    *lane.relay.broken.lock().unwrap() = None;
+    lane.uploads(2).await;
+    lane.uploads(3).await;
+}
+
+/// Two recordings can have the same length and time.
+#[tokio::test]
+async fn a_kept_file_is_never_used_for_another_recording() {
+    let mut lane = Lane::with(2);
+    let saved = std::time::SystemTime::now();
+    for n in 1..=2 {
+        let file = std::fs::File::options().write(true).open(lane.file(n));
+        file.unwrap().set_modified(saved).unwrap();
+    }
+    *lane.relay.broken.lock().unwrap() = Some((part(1), 100));
+    for _ in 0..5 {
+        lane.waits(1).await;
+    }
+    lane.uploads(2).await;
+    let asked = lane.relay.hashes.lock().unwrap().clone();
+    assert_ne!(asked[4], asked[5]);
 }
 
 /// Sending it every few minutes would use up a metered connection. Tries that don't reach the
 /// relay in between neither count nor start the count over.
 #[tokio::test]
-async fn a_large_recording_cut_off_every_time_is_given_up() {
-    let mut lane = Lane::with(2);
-    *lane.relay.broken.lock().unwrap() = Some((part(1), LARGE));
-    for n in 0..4 {
-        lane.waits(1).await;
-        lane.presign_fails(n % 2);
-        if n % 2 == 1 {
-            lane.waits(1).await;
+async fn a_recording_is_given_up_once_its_failures_used_too_much_data() {
+    // (sent each time, tries)
+    for (sent, tries) in [(300 * MIB, 5), (17 * MIB, 5), (10 * MIB, 7), (MIB, 64)] {
+        let mut lane = Lane::with(2);
+        lane.conn
+            .execute(
+                "DELETE FROM _yapstack_audio_upload_queue WHERE part_id=?1",
+                [part(2)],
+            )
+            .unwrap();
+        for again in 0..2 {
+            *lane.relay.broken.lock().unwrap() = Some((part(1), sent));
+            for n in 1..tries {
+                lane.waits(1).await;
+                if n % 3 == 0 {
+                    lane.presign_fails(1);
+                    lane.waits(1).await;
+                }
+            }
+            lane.is_given_up(1).await;
+            assert_eq!(lane.sealed_files(), 0);
+            assert_eq!(lane.step().await, DrainStep::Idle, "{again}");
+            audio::retry_failed(&lane.conn).unwrap();
+            lane.uploader.retry();
         }
+        *lane.relay.broken.lock().unwrap() = None;
+        lane.uploads(1).await;
     }
-    let step = lane.step().await;
-    assert!(matches!(step, DrainStep::Failed { .. }), "{step:?}");
-    assert_eq!(lane.state(1), "failed");
-    assert_eq!(lane.sealed_files(), 0);
-    lane.uploads(2).await;
-    assert_eq!(lane.step().await, DrainStep::Idle);
+}
 
-    // Not when it is cut off early once in a while.
+/// Also when the storage takes all of it each time and only then says it is busy.
+#[tokio::test]
+async fn data_sent_to_a_busy_storage_counts() {
     let mut lane = Lane::with(1);
-    for sent in [LARGE, LARGE, 10, LARGE, LARGE, LARGE] {
-        lane.relay.put.lock().unwrap().push_back(Some(cut(sent)));
-        lane.waits(1).await;
+    for _ in 0..5 {
+        let error = Box::new(SyncError::RateLimited {
+            retry_after: Some(Duration::from_secs(400)),
+        });
+        let sent = 20 * MIB;
+        let cut = SyncError::UploadCut { sent, error };
+        lane.relay.put.lock().unwrap().push_back(Some(cut));
     }
-    assert_eq!(lane.state(1), "pending");
+    for _ in 0..4 {
+        assert_eq!(lane.waits(1).await, 400);
+    }
+    lane.is_given_up(1).await;
+}
+
+/// The storage sent the upload elsewhere, so it has nothing, whatever that other place answers.
+#[tokio::test]
+async fn an_upload_that_is_redirected_was_not_stored() {
+    use yapstack_sync::snapshot::SnapshotMeta;
+    for status in [300, 301, 302, 303, 304, 307, 308] {
+        let elsewhere = server(vec![Some((200, "", String::new())); 3]);
+        let location: &'static str = format!("location: {elsewhere}/y?signature=s3cret\r\n").leak();
+        let storage = server(vec![Some((status, location, String::new())); 2]);
+        let json = |fields: &str| {
+            let body = format!(r#"{{"upload_url":"{storage}/x?signature=s3cret",{fields}}}"#);
+            Some((200, "content-type: application/json\r\n", body))
+        };
+        let relay = server(vec![
+            json(r#""already_exists":false,"object_key":"k","content_length":1"#),
+            json(r#""already_exists":false,"object_key":"k","content_length":1,"generation":1"#),
+        ]);
+        let relay = HttpTransport::new(relay, "t");
+        let mut lane = Lane::with(1);
+        let step = lane.step_with(&relay).await;
+        assert!(
+            matches!(step, DrainStep::Failed { .. }),
+            "{status}: {step:?}"
+        );
+        assert!(!format!("{step:?}").contains("s3cret"), "{step:?}");
+        assert_eq!(lane.state(1), "failed");
+
+        let meta = SnapshotMeta {
+            generation: 1,
+            baseline_seq: 1,
+        };
+        let snapshot = relay.put_snapshot(meta, b"x").await;
+        let why = format!("{snapshot:?}");
+        assert!(why.contains(&status.to_string()), "{status}: {why}");
+    }
+}
+
+/// A busy server that never finishes its answer doesn't hold up the lane, or signing out.
+#[tokio::test]
+async fn a_refusal_that_never_ends_is_given_up_on() {
+    let limits = Timeouts {
+        connect: Duration::from_secs(5),
+        read: Duration::from_millis(400),
+        upload_idle: Duration::from_secs(5),
+    };
+    for from_storage in [false, true] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for sock in listener.incoming() {
+                let mut sock = sock.unwrap();
+                let mut request = [0; 4096];
+                let _ = sock.read(&mut request);
+                let _ = sock.write_all(
+                    b"HTTP/1.1 429 X\r\nretry-after: 100\r\ncontent-length: 50\r\n\r\n{",
+                );
+                held.push(sock);
+            }
+        });
+        if from_storage {
+            let presigned = format!(
+                r#"{{"already_exists":false,"upload_url":"{url}/x","object_key":"k","content_length":1}}"#
+            );
+            url = server(vec![Some((
+                200,
+                "content-type: application/json\r\n",
+                presigned,
+            ))]);
+        }
+        let mut lane = Lane::with(1);
+        let relay = HttpTransport::with_timeouts(url, "t", limits);
+        let step = tokio::time::timeout(Duration::from_secs(10), lane.step_with(&relay)).await;
+        assert!(
+            matches!(step, Ok(DrainStep::Waiting { pause, .. }) if pause.as_secs() == 100),
+            "from storage: {from_storage}: {step:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn deleted_recordings_leave_the_queue_during_a_pause() {
+    let mut lane = Lane::with(3);
+    std::fs::rename(lane.file(1), lane.dir.path().join("elsewhere")).unwrap();
+    lane.is_given_up(1).await;
+    lane.presign_fails(1);
+    lane.waits(2).await;
+    lane.uploader.drop_deleted(&lane.conn).unwrap();
+    let status = audio::lane_status(&lane.conn).unwrap();
+    assert_eq!((status.failed, status.pending), (1, 2));
+    lane.conn
+        .execute("DELETE FROM session_audio_parts WHERE id<>?1", [part(3)])
+        .unwrap();
+    lane.uploader.drop_deleted(&lane.conn).unwrap();
+    let status = audio::lane_status(&lane.conn).unwrap();
+    assert_eq!((status.failed, status.pending), (0, 1));
+    assert_eq!(lane.sealed_files(), 0);
+    lane.uploads(3).await;
 }
 
 #[tokio::test]

@@ -984,20 +984,25 @@ dictation_history.id`.
   stalled, a 401 from the relay (only the changeset lane renews the sign-in), 408, 429 and every
   5xx but 507. A 429 `quota_exceeded` is a refusal; any other is a rate limit, and a longer
   `Retry-After` is kept, up to an hour. A success, **Retry**, or a clean sync cycle after a failed
-  one starts the pauses over. After 5 in a row, everything waiting is shown as failed while the
-  lane keeps trying. Nothing is tried once sync needs a new sign-in. An outage must not turn into
+  one starts the pauses over. After 5 in a row, or after the 2 minutes they usually take if a
+  server asked for a longer pause, everything waiting is shown as failed while the lane keeps
+  trying. Nothing is tried once sync needs a new sign-in. An outage must not turn into
   a list of failures that only the user can clear.
 - **Everything else** (a refusal, a full relay, a local file error) fails that recording after one
-  try, and the next one goes.
-- **The sealed file is kept between tries**, at most one, in `audio-upload-tmp/`. Sealing again
+  try, and the next one goes. So does a redirect from storage: uploads follow none, and only a 2xx
+  means that the recording was stored.
+- **The sealed file is kept between tries**, in `audio-upload-tmp/`. A second one is kept for a
+  recording that went behind the others, so that taking turns seals nothing again. Sealing again
   gives a new hash, which the relay counts against the quotas as another upload. With the same
   hash, the presign also shows cheaply that the relay is back, and finds an upload whose answer was
   lost. It is dropped if the recording, its key or the account changed, if less than 256 MiB is
   free, and when the lane stops; a start sweeps what a crash left.
 - **One recording can't hold up the rest.** After 5 failures in a row that aren't just an
-  unreachable server, it goes behind the others. If more than 16 MiB was sent each time, it fails
-  instead: something cuts off long uploads, and sending it every 5 minutes would use up a metered
-  connection.
+  unreachable server, it goes behind the others, also behind those saved later.
+- **Data used by failures is limited.** A recording that failed 5 times is marked failed once 64 MiB
+  were sent for it since its first try or **Retry**. Something cuts off its upload, and sending it
+  every 5 minutes would use up a metered connection. Up to 12 MiB, a recording gets more than 5
+  tries; a larger one gets 5, because a single drop says little.
 - A `recheck` (§6.4.1) follows the same pauses. A refusal stops all of them until the next start or
   **Retry**, and they are shown as failed.
 - Replacing a recording: a retry after a restart or a change seals afresh, so it has a new hash

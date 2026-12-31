@@ -92,7 +92,7 @@ The renderer listens for `transcription-engine-dropped`, but nothing in Rust emi
 | `yapstack.db.cutover-journal`, `.crr-staging`, `.pre-sync-backup` | Rust | Rust | One cutover or its recovery |
 | `sync-session.enc` (keys in the OS keychain) | Rust | Rust | Until sign-out |
 | `audio-fetch-cache/`, `audio-fetch-tmp/` | Rust | Rust | Cache, cleared on demand |
-| `audio-upload-tmp/`: at most one encrypted recording | Rust | Rust | Until it is uploaded or the upload lane stops; swept at its start |
+| `audio-upload-tmp/`: at most two encrypted recordings | Rust | Rust | Until it is uploaded or the upload lane stops; swept at its start |
 | `audio/{session}.{part}.{wav,mp3}` or the custom save location | Rust | Rust; renderer deletes through commands | Until the session is deleted |
 | `models/<variant>` and the CoreML compile cache | Rust | Rust | Until the model is deleted |
 | Logs and `yapstack-panic.log` | Rust (renderer forwards through `log`) | Renderer `LogsPanel` | Rolling daily |
