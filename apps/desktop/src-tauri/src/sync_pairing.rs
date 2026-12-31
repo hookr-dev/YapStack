@@ -572,7 +572,8 @@ impl TrustedSession {
 /// The address T puts in its code, in the one accepted form, or what is wrong with it.
 pub(super) fn code_address(server_url: &str) -> Result<RelayAddress, String> {
     let address = RelayAddress::from_saved(server_url).map_err(|p| p.to_string())?;
-    if address.is_this_computer() {
+    // The devices of the two-device scenarios (`tests/sync_e2e`) are all on this computer.
+    if address.is_this_computer() && !cfg!(feature = "sync-e2e") {
         return Err(
             "Your relay address means this computer, so another computer can't reach it. Use an \
              address that works from your other computer."

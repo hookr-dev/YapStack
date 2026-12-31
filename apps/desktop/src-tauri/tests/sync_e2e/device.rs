@@ -5,6 +5,7 @@ use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver};
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -13,6 +14,66 @@ pub const DEVICE_FLAG: &str = "--device";
 
 /// Longer than any single command should take in a debug build on a busy machine.
 const CALL_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// The codes and numbers of pairings. They must appear in no output, log or kept file, so
+/// everything outside this module has only a stand-in, which is an index into this list. Equal
+/// values have equal stand-ins.
+static HIDDEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn hidden() -> MutexGuard<'static, Vec<String>> {
+    HIDDEN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn stand_in(value: &str) -> String {
+    let mut all = hidden();
+    let at = all.iter().position(|v| v == value).unwrap_or_else(|| {
+        all.push(value.to_string());
+        all.len() - 1
+    });
+    format!("<hidden {at}>")
+}
+
+fn behind(stand_in: &str) -> Option<String> {
+    let at = stand_in.strip_prefix("<hidden ")?.strip_suffix('>')?;
+    hidden().get(at.parse::<usize>().ok()?).cloned()
+}
+
+/// Put stand-ins into what a sync command returned.
+fn hide(reply: &mut Value) {
+    match reply {
+        Value::Array(all) => all.iter_mut().for_each(hide),
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                match value {
+                    Value::String(text)
+                        if ["code", "number", "pairedNumber"].contains(&name.as_str()) =>
+                    {
+                        *text = stand_in(text);
+                    }
+                    other => hide(other),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The stand-in for another number than the one behind `number`.
+pub fn wrong_number(number: &str) -> Result<String, String> {
+    let right: u16 = behind(number)
+        .and_then(|n| n.parse().ok())
+        .ok_or("no number of four digits")?;
+    Ok(stand_in(&format!("{:04}", (right + 1) % 10_000)))
+}
+
+/// The pairing codes shown so far, to search a relay for.
+pub fn codes() -> Vec<(String, Vec<u8>)> {
+    let all = hidden();
+    let codes = all.iter().filter(|v| v.len() > 4);
+    codes
+        .map(|c| ("a pairing code".to_string(), c.as_bytes().to_vec()))
+        .collect()
+}
 
 pub struct Device {
     pub name: String,
@@ -94,9 +155,14 @@ impl Device {
     }
 
     /// Call one of the app's commands. `Err` is the command's own error, word for word, or
-    /// says that the device is gone.
+    /// says that the device is gone. Stand-ins ([`HIDDEN`]) in `args` are filled in.
     pub fn call(&mut self, command: &str, mut args: Value) -> Result<Value, String> {
         args["call"] = json!(command);
+        for arg in args.as_object_mut().into_iter().flatten() {
+            if let Some(value) = arg.1.as_str().and_then(behind) {
+                *arg.1 = json!(value);
+            }
+        }
         let name = self.name.clone();
         let process = self
             .process
@@ -106,7 +172,11 @@ impl Device {
         if sent.is_err() {
             return Err(self.describe_death());
         }
-        self.reply()
+        let mut reply = self.reply()?;
+        if command.starts_with("sync_") {
+            hide(&mut reply);
+        }
+        Ok(reply)
     }
 
     fn reply(&mut self) -> Result<Value, String> {
@@ -114,7 +184,7 @@ impl Device {
         match process.replies.recv_timeout(CALL_TIMEOUT) {
             Ok(line) => {
                 let mut reply: Value =
-                    serde_json::from_str(&line).map_err(|e| format!("{e}: {line}"))?;
+                    serde_json::from_str(&line).map_err(|e| format!("not a reply: {e}"))?;
                 match reply["err"].as_str() {
                     Some(e) => Err(e.to_string()),
                     None => Ok(reply["ok"].take()),
@@ -188,6 +258,29 @@ impl Device {
             .ok_or_else(|| format!("device {} has no saved {field}", self.name))
     }
 
+    /// Whether the device's log holds a pairing's code or number.
+    pub fn log_tells(&self) -> Result<bool, String> {
+        let log =
+            std::fs::read_to_string(self.root.join("device.log")).map_err(|e| e.to_string())?;
+        let all = hidden();
+        // The time at the start of a line can have the same four digits.
+        let mut words = log
+            .lines()
+            .filter_map(|l| l.split_once(' '))
+            .flat_map(|(_, said)| said.split(|c: char| !c.is_ascii_alphanumeric()));
+        Ok(words.any(|w| w.len() == 4 && all.iter().any(|v| v == w))
+            || all.iter().any(|v| v.len() > 4 && log.contains(v)))
+    }
+
+    /// The saved numbers of paired devices don't stay in the folder of a failed run.
+    fn forget_numbers(&self) -> Option<()> {
+        let file = self.audio_dir.with_file_name("sync-dev-creds.json");
+        let mut all: Value = serde_json::from_slice(&std::fs::read(&file).ok()?).ok()?;
+        all.as_object_mut()?
+            .retain(|entry, _| !entry.starts_with("paired-numbers-"));
+        std::fs::write(&file, all.to_string()).ok()
+    }
+
     pub fn bearer(&self) -> Result<String, String> {
         self.credential("session-v1", "bearer")
     }
@@ -200,6 +293,7 @@ impl Device {
 impl Drop for Device {
     fn drop(&mut self) {
         self.kill();
+        self.forget_numbers();
     }
 }
 

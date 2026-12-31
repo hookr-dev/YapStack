@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Stands between one device and a real relay: it loses an answer, or holds a request at an
-//! exact moment. Until the apps can follow a key change it also sends the headers they lack.
+//! Stands between one device and a real relay: it loses an answer, holds a request at an exact
+//! moment, or delivers one after its sender gave up. Until the apps can follow a key change it also sends the headers they lack.
 
 use std::io::{copy, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -20,6 +20,8 @@ pub enum At {
 enum Then {
     /// The connection ends there.
     Lose,
+    /// The connection ends there a moment later, and the request is kept.
+    Keep(Sender<Vec<u8>>),
     /// Say that it is there, then wait to go on.
     Hold(Sender<()>, Receiver<()>),
 }
@@ -41,6 +43,7 @@ struct Rules {
 
 pub struct Proxy {
     pub url: String,
+    relay: String,
     rules: Arc<Mutex<Rules>>,
 }
 
@@ -48,6 +51,29 @@ pub struct Proxy {
 pub struct Held {
     there: Receiver<()>,
     _go_on: Sender<()>,
+}
+
+/// A request whose sender got no answer, and which the relay hasn't seen.
+pub struct Late {
+    relay: String,
+    kept: Receiver<Vec<u8>>,
+}
+
+impl Late {
+    /// Send it to the relay now. Returns the status of the answer, which nobody else gets.
+    pub fn deliver(self) -> Result<u16, String> {
+        let request = self.kept.try_recv().map_err(|_| "no such request yet")?;
+        let send = || -> std::io::Result<String> {
+            let mut relay = TcpStream::connect(&self.relay)?;
+            relay.write_all(&request)?;
+            let mut answer = Vec::new();
+            relay.read_to_end(&mut answer)?;
+            Ok(String::from_utf8_lossy(&answer).into_owned())
+        };
+        let answer = send().map_err(|e| e.to_string())?;
+        let status = answer.split(' ').nth(1).and_then(|s| s.parse().ok());
+        status.ok_or_else(|| "the relay's answer has no status".to_string())
+    }
 }
 
 impl Held {
@@ -71,15 +97,17 @@ impl Proxy {
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let rules = Arc::<Mutex<Rules>>::default();
         let shared = rules.clone();
+        let to = relay.clone();
         std::thread::spawn(move || {
             for client in listener.incoming().flatten() {
-                let (relay, rules) = (relay.clone(), shared.clone());
+                let (relay, rules) = (to.clone(), shared.clone());
                 // A connection that breaks is the device's to report.
                 std::thread::spawn(move || forward(client, &relay, &rules));
             }
         });
         Ok(Self {
             url: format!("http://localhost:{port}"),
+            relay,
             rules,
         })
     }
@@ -109,6 +137,20 @@ impl Proxy {
         });
     }
 
+    /// Lose the next such request, and keep it to deliver late.
+    pub fn delay(&self, request: &str) -> Late {
+        let (keep, kept) = channel();
+        self.rules().stops.push(Stop {
+            request: request.into(),
+            at: At::Request,
+            then: Then::Keep(keep),
+        });
+        Late {
+            relay: self.relay.clone(),
+            kept,
+        }
+    }
+
     /// Hold the next such request, or its answer.
     pub fn hold(&self, request: &str, at: At) -> Held {
         let (arrived, there) = channel();
@@ -125,8 +167,8 @@ impl Proxy {
     }
 }
 
-/// Whether the request goes on.
-fn passes(rules: &Mutex<Rules>, line: &str, at: At) -> bool {
+/// Whether `request` goes on.
+fn passes(rules: &Mutex<Rules>, line: &str, at: At, request: &[u8]) -> bool {
     let mut held = rules.lock().unwrap_or_else(|e| e.into_inner());
     if held.away && at == At::Request {
         return false;
@@ -141,6 +183,12 @@ fn passes(rules: &Mutex<Rules>, line: &str, at: At) -> bool {
     drop(held);
     match stop.then {
         Then::Lose => false,
+        Then::Keep(keep) => {
+            let _ = keep.send(request.to_vec());
+            // Whole seconds are signed, so what the sender signs next isn't the same again.
+            std::thread::sleep(Duration::from_millis(1100));
+            false
+        }
         Then::Hold(arrived, go_on) => {
             let _ = arrived.send(());
             // The other end never sends: it ends.
@@ -182,18 +230,17 @@ fn forward(mut client: TcpStream, relay: &str, rules: &Mutex<Rules>) -> std::io:
         request += &format!("{name}: {value}\r\n");
     }
     request += "\r\n";
-    let mut body = Vec::new();
-    (&client).take(length).read_to_end(&mut body)?;
+    let mut request = request.into_bytes();
+    (&client).take(length).read_to_end(&mut request)?;
 
-    if !passes(rules, &line, At::Request) {
+    if !passes(rules, &line, At::Request, &request) {
         return client.shutdown(Shutdown::Both);
     }
     let mut upstream = TcpStream::connect(relay)?;
-    upstream.write_all(request.as_bytes())?;
-    upstream.write_all(&body)?;
+    upstream.write_all(&request)?;
     let mut first = [0];
     upstream.read_exact(&mut first)?;
-    if !passes(rules, &line, At::Answer) {
+    if !passes(rules, &line, At::Answer, &request) {
         return client.shutdown(Shutdown::Both);
     }
     client.write_all(&first)?;
