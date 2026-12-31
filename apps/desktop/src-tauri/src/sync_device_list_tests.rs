@@ -1697,10 +1697,11 @@ async fn a_removal_that_works_again_ends_the_stop() {
     earlier.add(0, &KEY);
     let keys = |epoch: u32, key: &[u8; 32]| {
         let (device_list, signature, _) = sign_roster_for_upload(&at_epoch(epoch), key).unwrap();
-        let keyring = earlier.seal(key, tenant.as_bytes(), epoch).unwrap();
+        // Epoch 0 has no earlier keys.
+        let keyring = (epoch > 0).then(|| earlier.seal(key, tenant.as_bytes(), epoch).unwrap());
         serde_json::json!({
             "vault_key_epoch": epoch, "device_list": device_list, "signature": signature,
-            "wrapped_keyring": (epoch > 0).then(|| B64.encode(keyring)), "envelopes": [],
+            "wrapped_keyring": keyring.map(|k| B64.encode(k)), "envelopes": [],
         })
     };
     let (url, relay) = serve(Relay {
