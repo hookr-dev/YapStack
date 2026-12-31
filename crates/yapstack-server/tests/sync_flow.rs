@@ -711,6 +711,24 @@ async fn audio_presign_reports_already_exists_only_when_object_present() {
         "stored object is the exact ciphertext blob"
     );
     let _ = get_url;
+
+    // An app that checks an upload asks this address for one byte and reads the size.
+    let one_byte = |url: String| client.get(url).header("range", "bytes=0-0").send();
+    let there = one_byte(loc).await.unwrap();
+    assert_eq!(there.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        there.headers()["content-range"],
+        format!("bytes 0-0/{size}")
+    );
+    let (part, sha) = (Uuid::new_v4(), "ab".repeat(32));
+    let presign =
+        format!("/audio/presign?sha256={sha}&size={size}&part_id={part}&session_id={sess}");
+    post(&app, &presign, Some(&tok), json!({})).await;
+    let resp = get(&app, &format!("/audio/part/{part}"), &tok).await;
+    let loc = resp.headers()["location"].to_str().unwrap().to_string();
+    assert!(loc.contains(&sha));
+    let missing = one_byte(loc).await.unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 }
 
 /// Read the refcount for a hash as the tenant (RLS-scoped).

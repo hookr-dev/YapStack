@@ -149,6 +149,22 @@ Prerequisites:
 
 ---
 
+## 14. Undocking with Rewind on
+
+**Setup.** Dock with an audio output that is the system default, Rewind on, no recording. Play some audio.
+
+**Action.** Undock. macOS often changes the default output twice within a second.
+
+**Expect.**
+- Both rows on the status card stay live, or come back within about 6 s. A failed first try shows only in the log: `direct System restart failed (try 1/4)`.
+- A recording started afterwards has both sides.
+- If all tries fail, one toast says system audio stopped, and the next output change tries again.
+- Pausing Rewind right after undocking keeps it paused.
+
+Repeat with the microphone on the dock, and on Windows.
+
+---
+
 ## Reading the broker logs
 
 The most common failure mode is "the failover ran but bound to the wrong device." With the logging promotions, the diagnosis flow is:

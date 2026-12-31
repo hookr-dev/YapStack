@@ -38,6 +38,8 @@ pub struct SystemAudioCapture {
     /// Stored on successful start so the default-device-drift watchdog can
     /// compare the currently-bound device against the system default.
     last_device_name: Option<String>,
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fake: Option<Arc<crate::fake::FakeDevices>>,
 }
 
 impl SystemAudioCapture {
@@ -49,6 +51,8 @@ impl SystemAudioCapture {
             stream_error: Arc::new(AtomicBool::new(false)),
             last_device_id: None,
             last_device_name: None,
+            #[cfg(any(test, feature = "test-support"))]
+            fake: None,
         }
     }
 
@@ -58,7 +62,14 @@ impl SystemAudioCapture {
     }
 
     /// Queries the default output device's config without starting capture.
-    pub fn query_device_config() -> Result<DeviceStreamConfig> {
+    pub fn query_device_config(&self) -> Result<DeviceStreamConfig> {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.fake.is_some() {
+            return Ok(DeviceStreamConfig {
+                sample_rate: 48_000,
+                channels: 2,
+            });
+        }
         let host = cpal::default_host();
         let device = host
             .default_output_device()
@@ -73,6 +84,15 @@ impl SystemAudioCapture {
     pub fn start(&mut self, buffer: Arc<AudioRingBuffer>) -> Result<()> {
         if self.is_running {
             return Err(AudioError::AlreadyRunning);
+        }
+
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(fake) = &self.fake {
+            let id = fake.open(None)?;
+            self.is_running = true;
+            self.last_device_id = Some(id.clone());
+            self.last_device_name = Some(id);
+            return Ok(());
         }
 
         if !self.is_available() {

@@ -21,6 +21,7 @@ use yapstack_crypto::pairing::{
     Refusal, RelayAddress, TrustedComparing, TrustedGranted, TrustedMatched, TrustedWaiting,
     TypedDigits,
 };
+use yapstack_sync_client::pairing;
 use zeroize::Zeroizing;
 
 fn hex(bytes: &[u8]) -> String {
@@ -29,27 +30,19 @@ fn hex(bytes: &[u8]) -> String {
 
 // ----- The relay -----
 
+#[cfg(test)]
+pub(super) use yapstack_sync_client::pairing::skew_clock;
+pub(super) use yapstack_sync_client::pairing::{
+    capped_body, end_sign_in, now, pair_http, shown_device_name, PairingIdentity, MAX_REPLY_BYTES,
+};
 /// Every `/pair/` request names the session here, so proxy access logs don't collect it.
 const PAIR_SESSION_HEADER: &str = "x-yapstack-pair-session";
 
 /// Each side's limit, from the moment the code is made or read.
 pub(super) const SESSION_LIMIT: Duration = Duration::from_secs(5 * 60);
 
-/// The longest a mailbox read waits at the relay, plus room for the network.
-const READ_WAIT: Duration = Duration::from_secs(35);
-
 /// A request that failed on the way is sent again with the same bytes, at most this often.
 const SEND_TRIES: usize = 3;
-
-/// Pairing requests follow no redirect (§15.3): one could take a token to another address than
-/// the one shown.
-pub(super) fn pair_http() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(READ_WAIT)
-        .build()
-        .map_err(|e| e.to_string())
-}
 
 /// The sign-in as it is saved now, if that is still the one `began` was read from. The person may
 /// have signed out or in elsewhere meanwhile, and that sign-in isn't for this relay.
@@ -63,57 +56,6 @@ fn sign_in_of(began: &Session) -> Result<Session, PairStop> {
 /// The access token as it is saved now, if that is still [`sign_in_of`] `began`.
 fn bearer_of(began: &Session) -> Result<String, PairStop> {
     sign_in_of(began).map(|s| s.bearer)
-}
-
-/// The clock pairing's time limits use. Tests move it forward.
-pub(super) fn now() -> Instant {
-    #[cfg(test)]
-    {
-        Instant::now() + Duration::from_secs(SKEW.load(std::sync::atomic::Ordering::SeqCst))
-    }
-    #[cfg(not(test))]
-    {
-        Instant::now()
-    }
-}
-
-/// How far tests moved the clock; nothing outside tests.
-pub(super) fn clock_skew() -> Duration {
-    #[cfg(test)]
-    {
-        Duration::from_secs(SKEW.load(std::sync::atomic::Ordering::SeqCst))
-    }
-    #[cfg(not(test))]
-    {
-        Duration::ZERO
-    }
-}
-
-#[cfg(test)]
-static SKEW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Moves pairing's clock forward, for tests of the time limits.
-#[cfg(test)]
-pub(super) fn skew_clock(by: Duration) {
-    SKEW.store(by.as_secs(), std::sync::atomic::Ordering::SeqCst);
-}
-
-/// The longest answer read from `/sync/info`, a roster upload or `/auth/pair/finish`.
-pub(super) const MAX_REPLY_BYTES: usize = 1024 * 1024;
-
-/// A reply's body, refused past `max` bytes whether or not it says its length.
-pub(super) async fn capped_body(mut resp: reqwest::Response, max: usize) -> Option<Vec<u8>> {
-    if resp.content_length().is_some_and(|n| n > max as u64) {
-        return None;
-    }
-    let mut body = Vec::new();
-    while let Some(chunk) = resp.chunk().await.ok()? {
-        if body.len() + chunk.len() > max {
-            return None;
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Some(body)
 }
 
 /// The relay's answer to the account password.
@@ -505,38 +447,6 @@ pub(super) async fn pairing_offer(server_url: &str) -> PairingOfferDto {
     }
 }
 
-// ----- The device's name -----
-
-/// The control and direction characters a device name loses (§15.4, "The device's name").
-fn is_direction_or_control(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
-}
-
-/// Characters that show nothing.
-fn is_invisible(c: char) -> bool {
-    c.is_whitespace()
-        || matches!(c,
-            '\u{00AD}' | '\u{034F}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}'
-            | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{206F}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}'
-            | '\u{FFA0}' | '\u{FFF0}'..='\u{FFF8}' | '\u{1BCA0}'..='\u{1BCA3}'
-            | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}')
-}
-
-/// How a paired or waiting device's name is shown, on both devices: the same characters
-/// removed, and "Unnamed device" when nothing visible is left.
-pub(super) fn shown_device_name(label: &str) -> String {
-    let kept: String = label
-        .chars()
-        .filter(|c| !is_direction_or_control(*c))
-        .collect();
-    if kept.chars().all(is_invisible) {
-        return "Unnamed device".to_string();
-    }
-    kept
-}
-
 // ----- Used codes -----
 
 const USED_SESSIONS: &str = "pair-used-sessions-v1";
@@ -731,7 +641,8 @@ impl TrustedSession {
 /// The address T puts in its code, in the one accepted form, or what is wrong with it.
 pub(super) fn code_address(server_url: &str) -> Result<RelayAddress, String> {
     let address = RelayAddress::from_saved(server_url).map_err(|p| p.to_string())?;
-    if address.is_this_computer() {
+    // The devices of the two-device scenarios (`tests/sync_e2e`) are all on this computer.
+    if address.is_this_computer() && !cfg!(feature = "sync-e2e") {
         return Err(
             "Your relay address means this computer, so another computer can't reach it. Use an \
              address that works from your other computer."
@@ -1647,61 +1558,16 @@ impl NewSession {
     }
 }
 
-/// The identity N pairs with. Erased on drop.
-pub(super) struct PairingIdentity {
-    pub seed: Zeroizing<[u8; 32]>,
-    pub client_id: Uuid,
-    /// N had this identity before; otherwise it was made for this pairing.
-    pub existed: bool,
-    /// The device's own id when pairing began, also when it pairs as a new device: the
-    /// starting point that Yes and the start-up rules check (§15.4).
-    pub started_with: Option<Uuid>,
-}
-
-/// The id and key made for pairing, as saved until Yes copies them.
-#[derive(Serialize, Deserialize)]
-struct SavedPairingIdentity {
-    #[serde(flatten)]
-    identity: DeviceIdentity,
-    /// Saved by "Start again as a new device": pairing uses this id in place of the device's
-    /// own, which Yes then replaces. Kept across restarts, and forgotten with the id.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    as_new_device: bool,
-}
-
-fn saved_pairing_identity() -> Result<Option<SavedPairingIdentity>, String> {
-    store_get(PAIRING_IDENTITY_ENTRY)?
-        .map(|json| {
-            serde_json::from_str(&json)
-                .map_err(|_| "This device's pairing key couldn't be read.".to_string())
-        })
-        .transpose()
-}
-
-/// Makes and saves a new id and key for pairing.
-fn new_pairing_identity(as_new_device: bool) -> Result<DeviceIdentity, String> {
-    let mut seed = Zeroizing::new([0u8; 32]);
-    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, seed.as_mut());
-    let saved = SavedPairingIdentity {
-        identity: DeviceIdentity {
-            client_id: Uuid::new_v4(),
-            device_sk_b64: B64.encode(*seed),
-        },
-        as_new_device,
-    };
-    store_set(
-        PAIRING_IDENTITY_ENTRY,
-        &serde_json::to_string(&saved).map_err(|e| e.to_string())?,
-    )?;
-    Ok(saved.identity)
-}
-
 /// "Start again as a new device" (PC15), after the other computer said this device's own id
 /// belongs to another account. A fresh id is made and saved for the next pairing, so the
 /// choice holds across a restart.
 pub(super) fn start_as_new_device() -> Result<(), String> {
     forget_pairing_identity();
-    new_pairing_identity(true).map(|_| ())
+    pairing::new_pairing_identity(&DesktopStore, true).map(|_| ())
+}
+
+pub(super) fn forget_pairing_identity() {
+    pairing::forget_pairing_identity(&DesktopStore)
 }
 
 static NEW: tokio::sync::Mutex<Option<NewSession>> = tokio::sync::Mutex::const_new(None);
@@ -1745,61 +1611,6 @@ pub(super) async fn read_code(text: &str) -> Result<NewPairingDto, String> {
     Ok(dto)
 }
 
-/// The identity N pairs with: its own if it has one, or one made for pairing and saved.
-fn pairing_identity() -> Result<PairingIdentity, String> {
-    // A key that is there but can't be read is a fault to show, not a reason to become a new
-    // device.
-    let own = load_identity()?;
-    let started_with = own.as_ref().map(|id| id.client_id);
-    // With an id of its own, a pairing entry that can't be read is dropped below, not shown.
-    let saved = match own {
-        Some(_) => saved_pairing_identity().ok().flatten(),
-        None => saved_pairing_identity()?,
-    };
-    let as_new_device = saved.as_ref().is_some_and(|s| s.as_new_device);
-    if let Some(id) = own.filter(|_| !as_new_device) {
-        forget_pairing_identity();
-        let seed = id
-            .seed()
-            .map_err(|_| "This device's key couldn't be read.".to_string())?;
-        return Ok(PairingIdentity {
-            seed: Zeroizing::new(seed),
-            client_id: id.client_id,
-            existed: true,
-            started_with,
-        });
-    }
-    // An id and key made for an earlier attempt are used again, so that the entry the other
-    // computer added then is reused (§15.4 step 6). They are saved before M3 and kept apart
-    // from the device's identity until Yes.
-    let id = match saved {
-        Some(saved) => saved.identity,
-        None => new_pairing_identity(false)?,
-    };
-    let seed = id
-        .seed()
-        .map_err(|_| "This device's pairing key couldn't be read.".to_string())?;
-    Ok(PairingIdentity {
-        seed: Zeroizing::new(seed),
-        client_id: id.client_id,
-        existed: false,
-        started_with,
-    })
-}
-
-/// The id and key made for pairing a device that had none, until Yes copies them.
-const PAIRING_IDENTITY_ENTRY: &str = "pairing-identity-v1";
-
-/// Forget the id and key made for pairing: Yes copied them, No drops them, or the device has
-/// its own. Deleted only when there is one: every sign-in comes here, and a credential delete
-/// is logged.
-pub(super) fn forget_pairing_identity() {
-    if matches!(store_get(PAIRING_IDENTITY_ENTRY), Ok(None)) {
-        return;
-    }
-    let _ = store_delete(PAIRING_IDENTITY_ENTRY, DELETE_REASON_PAIRING_RECORD);
-}
-
 /// Steps 4 to 13, once the person accepted the relay.
 pub(super) async fn accept_relay() -> Result<NewPairingDto, String> {
     let (code, session_id, started, cancelled) = {
@@ -1813,7 +1624,7 @@ pub(super) async fn accept_relay() -> Result<NewPairingDto, String> {
     let server_url = code.relay().as_str().to_string();
     let mailbox = Mailbox::new(&server_url, &session_id, false)?;
     tauri::async_runtime::spawn(async move {
-        let identity = match pairing_identity() {
+        let identity = match pairing::pairing_identity(&DesktopStore) {
             Ok(identity) => identity,
             Err(e) => {
                 if let Some(n) = NEW.lock().await.as_mut() {
@@ -2105,17 +1916,6 @@ pub(super) fn check_against_grant(
         return Err(stop());
     }
     Ok((roster, fingerprint))
-}
-
-/// Every stop after `pair/finish` ends that sign-in at the relay.
-pub(super) async fn end_sign_in(server_url: &str, refresh_token: &str) {
-    let Ok(http) = pair_http() else { return };
-    let _ = http
-        .post(format!("{}/auth/sign-out", base_url(server_url)))
-        .timeout(Duration::from_secs(10))
-        .json(&serde_json::json!({ "refresh_token": refresh_token }))
-        .send()
-        .await;
 }
 
 /// Where N is.

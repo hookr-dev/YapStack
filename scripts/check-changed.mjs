@@ -54,6 +54,7 @@ const MECHANICAL = [
   ["node", "scripts/check-tauri-versions.mjs"],
   ["node", "scripts/check-lockfile-singletons.mjs"],
   ["node", "scripts/check-ledgers.mjs"],
+  ["node", "scripts/check-scenario-feature.mjs"],
 ];
 
 const matches = (path, prefix) => (prefix.endsWith("/") ? path.startsWith(prefix) : path === prefix);

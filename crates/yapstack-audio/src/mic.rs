@@ -30,6 +30,8 @@ pub struct MicrophoneCapture {
     /// keeps its binding, an explicit-but-disappeared pick falls over
     /// to the new default, a follow-default binding always fails over.
     bound_is_default: bool,
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fake: Option<Arc<crate::fake::FakeDevices>>,
 }
 
 impl MicrophoneCapture {
@@ -41,11 +43,20 @@ impl MicrophoneCapture {
             last_device_id: None,
             last_device_name: None,
             bound_is_default: false,
+            #[cfg(any(test, feature = "test-support"))]
+            fake: None,
         }
     }
 
     /// Queries the device's default input configuration without starting capture.
-    pub fn query_device_config(device_id: Option<&str>) -> Result<DeviceStreamConfig> {
+    pub fn query_device_config(&self, device_id: Option<&str>) -> Result<DeviceStreamConfig> {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.fake.is_some() {
+            return Ok(DeviceStreamConfig {
+                sample_rate: 48_000,
+                channels: 1,
+            });
+        }
         let device = resolve_input_device(device_id, None)?;
         let supported = device.default_input_config()?;
         Ok(DeviceStreamConfig {
@@ -57,6 +68,16 @@ impl MicrophoneCapture {
     pub fn start(&mut self, device_id: Option<&str>, buffer: Arc<AudioRingBuffer>) -> Result<()> {
         if self.is_running {
             return Err(AudioError::AlreadyRunning);
+        }
+
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(fake) = &self.fake {
+            let id = fake.open(device_id)?;
+            self.is_running = true;
+            self.last_device_id = Some(id.clone());
+            self.last_device_name = Some(id);
+            self.bound_is_default = device_id.is_none();
+            return Ok(());
         }
 
         let device = resolve_input_device(device_id, None)?;
@@ -111,6 +132,17 @@ impl MicrophoneCapture {
     /// only meaningful under default-tracking mode.
     pub fn bound_is_default(&self) -> bool {
         self.bound_is_default
+    }
+
+    /// The ID of the system's current default input, if there is one.
+    pub(crate) fn default_device_id(&self) -> Option<String> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(fake) = &self.fake {
+            return Some(fake.default_id());
+        }
+        crate::device::default_input_device()
+            .ok()
+            .and_then(|info| info.id)
     }
 
     /// Overrides the `bound_is_default` flag. `restart_mic` writes the

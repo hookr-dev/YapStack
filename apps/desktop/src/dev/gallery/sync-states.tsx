@@ -98,6 +98,11 @@ const FIXTURES: SyncFixture[] = [
     }),
   },
   { id: "error", label: "Error, with failed recordings", sync: status({ lastError: "A queued change (#1182, ~31 MiB on the wire) is too large to sync and was held back.", audioUploadFailed: 2 }) },
+  { id: "audio-missing", label: "Audio missing", sync: status({ audioMissing: 1 }) },
+  { id: "audio-missing-only", label: "Audio missing, nothing backed up", sync: status({ audioMissing: 3, audioUploadedTotal: 0 }) },
+  { id: "audio-missing-several", label: "Several missing", sync: status({ audioMissing: 3 }) },
+  { id: "audio-missing-failed", label: "Audio missing, others failed", sync: status({ audioMissing: 3, audioUploadFailed: 2 }) },
+  { id: "audio-missing-failed-one", label: "One missing, one failed", sync: status({ audioMissing: 1, audioUploadFailed: 1 }) },
   { id: "unreadable", label: "Unreadable changes", sync: status({ cryptoQuarantined: 3 }) },
   { id: "removed", label: "This device was removed", sync: status({ removed: true, roster: [office, laptop] }) },
   {

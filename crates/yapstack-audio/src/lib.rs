@@ -2,6 +2,8 @@ pub mod capture;
 pub mod device;
 pub mod error;
 pub mod export;
+#[cfg(any(test, feature = "test-support"))]
+pub mod fake;
 pub mod levels;
 pub mod manager;
 pub mod mic;
