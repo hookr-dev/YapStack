@@ -551,7 +551,7 @@ async fn a_restored_relay_is_asked_about_every_recording_again() {
     yapstack_sync::audio::enqueue(a.db.conn(), "part", "/recording.wav", "session", 0).unwrap();
     let queue = "_yapstack_audio_upload_queue";
     a.db.conn()
-        .execute(&format!("UPDATE {queue} SET state='done'"), [])
+        .execute(&format!("UPDATE {queue} SET state='done', sha256='00'"), [])
         .unwrap();
     let state = || -> String {
         a.db.conn()

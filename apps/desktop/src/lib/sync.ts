@@ -239,6 +239,9 @@ export interface SyncStatus {
   audioBackfillOutstanding: number;
   /** Audio blobs that failed to upload (needs attention; app-start + manual retry). */
   audioUploadFailed: number;
+  /** Recordings made on this device whose audio is neither here nor on the relay. Optional so
+   *  older status snapshots read as 0. */
+  audioMissing?: number;
   /** Cumulative recordings the relay confirms it holds for this device. */
   audioUploadedTotal: number;
   /** Whether the one-time idempotent backfill walk has completed on this device. */
@@ -1114,6 +1117,12 @@ type AudioLaneFields = Pick<
   | "audioUploadedTotal"
   | "audioBackfillComplete"
 >;
+
+export function missingAudioLabel(s: Pick<SyncStatus, "audioMissing">): string | null {
+  const n = s.audioMissing ?? 0;
+  if (n <= 0) return null;
+  return n === 1 ? "1 recording's audio is missing" : `${n} recordings' audio is missing`;
+}
 
 /**
  * Derive the audio-upload lane's steady-state line for the Sync panel. Precedence:

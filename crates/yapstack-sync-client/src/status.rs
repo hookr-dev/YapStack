@@ -513,6 +513,8 @@ pub struct AudioLaneSnapshot {
     pub backfill_outstanding: u64,
     /// Entries the uploader marked `failed` (needs attention; app-start + manual retry).
     pub failed: u64,
+    /// Recordings whose audio is on neither this device nor the relay. Not in `failed`.
+    pub missing: u64,
     /// Cumulative blobs the relay confirms it holds for this device (queue rows in `done`).
     pub uploaded_total: u64,
     /// Whether the idempotent backfill walk has completed on this device (D9).
