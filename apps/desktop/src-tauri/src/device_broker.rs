@@ -26,7 +26,7 @@
 //! [`RETRY_PAUSES`]: right after undocking, the OS can refuse a new stream
 //! for a moment. Pending retries live in the broker's own loop, so a newer
 //! default-device change simply replaces them and no lock is held during a
-//! pause. During a live session the session's watchdog retries instead.
+//! pause. They end when a live session starts: it owns the streams then.
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -230,8 +230,8 @@ impl<S: Surroundings> Broker<S> {
         // System restart. Each dispatch is `IsAlive`-gated to absorb the
         // AirPods/Bluetooth revert window. A bare `DeviceListChanged` must
         // not restart anything, not even a stream that is down: opening the
-        // loopback adds and removes a device itself, so a failing restart
-        // would keep triggering the next one.
+        // loopback can change the device list itself, so a failing restart
+        // could keep triggering the next one.
         if state.default_input {
             self.restart_or_plan_retry(AudioSourceLabel::Mic, 0).await;
         }
@@ -495,8 +495,8 @@ enum RoutingDecision {
     SentThroughInbox,
     /// Nothing was queued but a live session is there: mid-stop, where a
     /// direct restart would race the loop's snapshotted final-flush
-    /// positions, or started since a retry was planned, where its own
-    /// watchdog revives a stream that is down.
+    /// positions, or started since a retry was planned, where its start has
+    /// already tried to bring the stream back.
     SkipLiveSession,
     /// No live session, and the person doesn't have this capture on.
     SkipNotWanted,
@@ -1116,8 +1116,8 @@ mod tests {
         }
     }
 
-    /// Opening the loopback changes the device list by itself, so reacting to
-    /// that would let a failing restart trigger the next one for ever.
+    /// Opening the loopback can change the device list by itself, so reacting
+    /// to that could let a failing restart trigger the next one for ever.
     #[tokio::test(start_paused = true)]
     async fn a_device_list_change_alone_does_not_start_new_tries() {
         for rig in Rig::both() {

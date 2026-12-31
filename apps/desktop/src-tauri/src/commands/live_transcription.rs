@@ -2736,8 +2736,7 @@ async fn check_stream_health(
 }
 
 /// Symptom-based stream-failure detection, gated by the speculative-restart
-/// cooldown in the caller. Layer 1 is the cpal error-callback flag, or a
-/// stream that an earlier failed restart left down (instant);
+/// cooldown in the caller. Layer 1 is the cpal error-callback flag (instant);
 /// Layer 2 is the write-position stall watchdog (~2 s). Default-device
 /// changes are handled by the device broker, not here. Returns the first
 /// reason that fires, or `None` if none do.
@@ -2754,17 +2753,6 @@ async fn evaluate_speculative_signals(
     };
     if has_error {
         return Some("stream error callback fired".into());
-    }
-
-    // A failed restart left the stream down. On Windows no other signal
-    // shows this for system audio, whose position is no sign of health.
-    let status = manager.status();
-    let down = match source.label {
-        AudioSourceLabel::Mic => manager.mic_wanted() && !status.mic_active,
-        AudioSourceLabel::System => manager.system_audio_wanted() && !status.system_audio_active,
-    };
-    if down {
-        return Some("stream is not running".into());
     }
 
     // Layer 2: write_pos stall detection. `should_stall_restart` skips Windows
@@ -6403,24 +6391,40 @@ mod tests {
         source
     }
 
-    /// Also covers system audio on Windows, where a stalled position alone
-    /// never counts: the position has only just been seen here.
+    /// Used-up tries end a Mixed recording, so only what already counted may
+    /// count: failed device changes don't add up, and a stream they left down
+    /// is no signal by itself. On Windows system audio then never uses up its
+    /// tries, and the recording goes on with the mic.
     #[tokio::test]
-    async fn the_watchdog_sees_a_stream_a_failed_restart_left_down() {
+    async fn failed_device_changes_add_no_way_to_end_a_recording() {
         for label in [AudioSourceLabel::Mic, AudioSourceLabel::System] {
-            let (manager, ..) = rewind_on();
-            let audio_state = Arc::new(Mutex::new(manager));
-            let mut source = live_source(label);
-            assert_eq!(
-                evaluate_speculative_signals(&mut source, &audio_state).await,
-                None
-            );
-
             let (manager, ..) = rewind_left_down();
             let audio_state = Arc::new(Mutex::new(manager));
-            assert!(evaluate_speculative_signals(&mut source, &audio_state)
-                .await
-                .is_some());
+            let mut source = live_source(label);
+            for _ in 0..2 * STREAM_RESTART_MAX_ATTEMPTS {
+                restart_source(
+                    &mut source,
+                    &mut *audio_state.lock().await,
+                    "device-change",
+                    RestartTarget::FollowDefault,
+                );
+                assert!(!source.restart_budget_exhausted());
+                assert_eq!(
+                    evaluate_speculative_signals(&mut source, &audio_state).await,
+                    None
+                );
+            }
+
+            // Only a stall counts, where it is a sign of trouble at all.
+            source.last_write_pos_advance = Instant::now()
+                .checked_sub(Duration::from_secs_f32(STREAM_STALL_THRESHOLD_SECS + 1.0))
+                .unwrap();
+            assert_eq!(
+                evaluate_speculative_signals(&mut source, &audio_state)
+                    .await
+                    .is_some(),
+                should_stall_restart(&label)
+            );
         }
     }
 

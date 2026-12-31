@@ -485,7 +485,8 @@ Two coordinated paths recover from a Stream that's gone bad: a *symptom-based* i
 **In-loop watchdog (`check_stream_health()`, every 300 ms tick):**
 1. **cpal error callback flag** (instant) — each capture stream stores an `Arc<AtomicBool>` (`stream_error`) the cpal error callback flips on any stream error. Checked via `mic_has_stream_error()` / `system_has_stream_error()`.
 2. **`write_pos` stall watchdog** (~2 s latency) — `SourceVadState` tracks `last_seen_write_pos` and `last_write_pos_advance`. Stall when `write_pos` hasn't advanced for `STREAM_STALL_THRESHOLD_SECS` (2.0 s).
-3. **Stream down** (instant) — capture is wanted but its stream isn't running, because an earlier restart failed. On Windows this is the only sign for system audio, whose position proves nothing.
+
+The stall watchdog skips system audio on Windows, where nothing arrives while nothing plays. So when a restart of system audio fails in the middle of a Windows recording, the recording goes on without it until the next default-device change.
 
 **Watchdog fields on `SourceVadState`**:
 - `last_seen_write_pos: usize`, `last_write_pos_advance: Instant`, `restart_attempts: u32`.
@@ -499,7 +500,7 @@ Two coordinated paths recover from a Stream that's gone bad: a *symptom-based* i
   - `DefaultOutputChanged` / `DefaultSystemOutputChanged` → coalesce both into one System audio restart.
 - Dispatch is `kAudioDevicePropertyDeviceIsAlive`-gated (one re-check at +250 ms) to absorb the AirPods/Bluetooth revert window — replaces the previous unconditional 200 ms `thread::sleep` workaround.
 - Routing: prefers a `RestartIntent` channel into the live-transcription loop when a session is active, so `SourceVadState.cursor`, Silero stream state, and the session-WAV flush position are reset by the loop's existing bookkeeping. Falls back to `AudioManager::restart_*` directly when no live loop is running but a non-live Capture is.
-- A failed direct restart is tried again after each of `RETRY_PAUSES`, and then again on the next default-device change. The audio lock is free during the pauses. A newer default-device change replaces pending retries, and a live session takes them over. When the last retry fails, the broker emits one `stream-health` event. A bare device-list change never triggers a restart, because opening the loopback changes the list itself.
+- A failed direct restart is tried again after each of `RETRY_PAUSES`, and then again on the next default-device change. The audio lock is free during the pauses. A newer default-device change replaces pending retries, and they end when a recording starts, which tries once itself before its first read. When the last retry fails, the broker emits one `stream-health` event. A bare device-list change never triggers a restart, because opening the loopback can change the list itself.
 
 **Wanted is not the same as running.** `AudioManager` keeps, per Source, whether the person has capture on (`mic_wanted()`, `system_audio_wanted()`). A failed restart leaves it set and only `stop_all` clears it. Follow-up restarts (broker, watchdog) act on it under the same lock as the restart, so a dead stream is brought back and a stopped one never is.
 
