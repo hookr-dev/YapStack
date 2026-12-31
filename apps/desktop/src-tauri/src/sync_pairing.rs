@@ -183,6 +183,37 @@ async fn renew_for(began: &Session) -> Result<String, PairStop> {
     bearer_of(began)
 }
 
+/// Whether the relay refused the access token, by an error of `http_get_roster`.
+fn token_refused(error: &str) -> bool {
+    error.starts_with("relay error 401")
+}
+
+/// What to say when the relay didn't serve the list.
+fn no_list(error: &str) -> PairStop {
+    if token_refused(error) {
+        return PairStop::new(SIGN_IN_EXPIRED);
+    }
+    tracing::warn!("pairing: the relay didn't serve the device list: {error}");
+    PairStop::new(UNREACHABLE)
+}
+
+/// `reanchor_roster` for someone who is waiting: a token that ran out is renewed once, and what
+/// went wrong is said in the words of the other requests.
+async fn list_to_build_on(
+    session: &mut Session,
+    vault_key: &[u8; 32],
+) -> Result<SignedRoster, PairStop> {
+    let mut read = read_and_save_list(session, vault_key).await;
+    if matches!(&read, Err(ListNotRead::NoAnswer(e)) if token_refused(e)) {
+        session.bearer = renew_for(session).await?;
+        read = read_and_save_list(session, vault_key).await;
+    }
+    read.map_err(|why| match why {
+        ListNotRead::NoAnswer(e) => no_list(&e),
+        ListNotRead::Refused(why) => PairStop(why),
+    })
+}
+
 /// One pairing session at the relay.
 #[derive(Clone)]
 pub(super) struct Mailbox {
@@ -735,7 +766,9 @@ pub(super) async fn start_trusted_at(address: RelayAddress) -> Result<TrustedPai
         );
     }
     let (vault_key, _) = shared_secrets(&session)?;
-    let roster = reanchor_roster(&mut session, &vault_key).await?;
+    let roster = list_to_build_on(&mut session, &vault_key)
+        .await
+        .map_err(|e| e.0)?;
     if !lists_self(&roster, &session)? {
         return Err(
             "This device isn't on your signed device list, so it can't add others.".to_string(),
@@ -1165,9 +1198,7 @@ async fn enrol(
     let mut tries = 0;
     loop {
         tries += 1;
-        let base = reanchor_roster(&mut session, &vault_key)
-            .await
-            .map_err(PairStop)?;
+        let base = list_to_build_on(&mut session, &vault_key).await?;
         if !lists_self(&base, &session).map_err(PairStop)? {
             return Err(PairStop::new(
                 "This device isn't on your signed device list any more, so it can't add others.",

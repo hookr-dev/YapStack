@@ -2219,3 +2219,88 @@ async fn a_read_after_signing_in_elsewhere_sends_nothing() {
     assert_eq!(other.lock().unwrap().requests, 0);
     clear_session().unwrap();
 }
+
+/// What T ends with, and the words if it stopped.
+fn stopped(at: TrustedPairingDto) -> String {
+    let TrustedPairingDto::Stopped { reason } = at else {
+        panic!("{at:?}")
+    };
+    reason
+}
+
+/// T's access token ran out before it reads the list: when Add device opens, when it adds the
+/// device, or when it reads the list again for its second upload. It is renewed once.
+#[tokio::test]
+async fn a_token_that_ran_out_is_renewed_to_read_the_list() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(Relay {
+        ran_out: true,
+        t_bearer: Some("t-access-2".into()),
+        ..relay_with_list()
+    });
+    trusted_at(&url);
+    let address = pc::RelayAddress::from_saved(&url).unwrap();
+    let at = start_trusted_at(address).await.unwrap();
+    assert!(matches!(at, TrustedPairingDto::Showing { .. }), "{at:?}");
+    assert_eq!(relay.lock().unwrap().renewals, ["t-refresh"]);
+
+    for (answers, reads_before) in [(vec![], 0), (vec![Answer::Changed], 1)] {
+        let uploads = answers.len() + 1;
+        let (at, relay, n) = added_with(|relay| {
+            relay.answers = answers;
+            relay.t_bearer = Some("t-access".into());
+            let mut reads = 0;
+            relay.hook = Some(Box::new(move |relay, request, _| {
+                if request.starts_with("GET /devices/roster") {
+                    if reads == reads_before {
+                        relay.ran_out = true;
+                        relay.t_bearer = Some("t-access-2".into());
+                    }
+                    reads += 1;
+                }
+                None
+            }));
+        })
+        .await;
+        assert!(matches!(at, TrustedPairingDto::Added { .. }), "{at:?}");
+        assert_eq!(relay.lock().unwrap().uploads.len(), uploads);
+        assert_eq!(relay.lock().unwrap().renewals, ["t-refresh"]);
+        assert!(matches!(n.await.unwrap(), Ok(Flow::Staged(..))));
+    }
+    clear_session().unwrap();
+}
+
+/// T can't read the list. It says so in the same words as everywhere else in pairing.
+#[tokio::test]
+async fn a_list_that_cannot_be_read_says_why() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let refused = json(401, serde_json::json!({ "code": "unauthorized" }));
+    let broken = json(503, serde_json::json!({ "error": "unavailable" }));
+    for (reply, renewals, why) in [
+        (None, 0, UNREACHABLE),
+        (broken, 0, UNREACHABLE),
+        (refused, 1, SIGN_IN_EXPIRED),
+    ] {
+        let no_list = |relay: &mut Relay| {
+            let reply = reply.clone();
+            relay.hook = Some(Box::new(move |_, request, _| {
+                request
+                    .starts_with("GET /devices/roster")
+                    .then(|| reply.clone())
+            }));
+        };
+        let (url, relay) = serve(relay_with_list());
+        no_list(&mut relay.lock().unwrap());
+        trusted_at(&url);
+        let address = pc::RelayAddress::from_saved(&url).unwrap();
+        assert_eq!(start_trusted_at(address).await.unwrap_err(), why);
+        assert_eq!(relay.lock().unwrap().renewals.len(), renewals);
+
+        let (at, relay, n) = added_with(no_list).await;
+        assert_eq!(stopped(at), why);
+        assert!(relay.lock().unwrap().uploads.is_empty());
+        assert_eq!(relay.lock().unwrap().renewals.len(), renewals);
+        n.abort();
+    }
+    clear_session().unwrap();
+}
