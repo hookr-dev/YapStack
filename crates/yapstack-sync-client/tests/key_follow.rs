@@ -414,6 +414,18 @@ fn a_relay_without_the_route_is_fine_only_at_epoch_0() {
     assert!(seen.lock().unwrap()[1].starts_with("GET /sync/info "));
     drop(setup);
 
+    // Only a relay that sent the account's keys lets an unsent entry that none opens be dropped.
+    for (answers, every_key) in [
+        (no_route(), false),
+        (vec![ok(&plain_answer(0, 0))], true),
+        (vec![ok(&plain_answer(0, 1))], true),
+    ] {
+        let setup = signed_in(0);
+        relay(&setup.store, answers);
+        let cipher = follow(&setup.store).ok().unwrap().cipher().unwrap();
+        assert_eq!(cipher.has_every_key(), every_key);
+    }
+
     let setup = signed_in(2);
     relay(&setup.store, no_route());
     assert_eq!(

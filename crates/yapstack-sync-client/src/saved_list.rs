@@ -931,8 +931,15 @@ pub fn store_signed_in(
         }
     }
     let live_here = live.as_ref().filter(|s| s.tenant_id == session.tenant_id);
+    // Above epoch 0 and with the key proven, as §7.4 has it.
+    let proven = |s: &Session| {
+        let known = list_key(s);
+        known.is_some() && check_saved_key(known.as_deref(), s.epoch, session, &served).is_ok()
+    };
     let mut removed = match live_here {
-        Some(s) if holds_newer_keys || session.epoch > 0 => still_removed(&anchors, s)?,
+        Some(s) if (holds_newer_keys || session.epoch > 0) && proven(s) => {
+            still_removed(&anchors, s)?
+        }
         _ => removed_devices(&anchors),
     };
     // This device's own key coming back is a recovery, not a threat.
@@ -949,12 +956,7 @@ pub fn store_signed_in(
     }
     if accepted {
         store_session_and_cache_locked(store, &stored)?;
-        let kept = if holds_newer_keys {
-            removed_devices(&anchors)
-        } else {
-            Vec::new()
-        };
-        replace_anchor_keeping(store, &stored, roster, &kept)?;
+        replace_anchor_keeping(store, &stored, roster, &removed_devices(&anchors))?;
         if !knew_account {
             note_joined(store, &stored);
         }
@@ -1384,6 +1386,89 @@ mod tests {
         );
         store.set("session", &session).unwrap();
         takes(&store, &new).unwrap();
+    }
+
+    /// A saved list under another spelling, as an earlier version left it.
+    fn saved_under_another_spelling(
+        store: &Flaky,
+        counter: i64,
+        change: impl FnOnce(&mut AccountAnchor),
+    ) {
+        let s = sample_session();
+        let names = anchor_names(&s.server_url, &s.email);
+        let mut a: AccountAnchor =
+            serde_json::from_str(&store.get(&names[0]).unwrap().unwrap()).unwrap();
+        (a.roster_counter, a.roster_fingerprint) = (counter, Some("another".into()));
+        change(&mut a);
+        store
+            .set(&names[1], &serde_json::to_string(&a).unwrap())
+            .unwrap();
+    }
+
+    fn sign_out(store: &Flaky) {
+        store.clear_session_from_store().unwrap();
+        *cred_cache().write().unwrap() = Default::default();
+    }
+
+    /// Accepting a list deletes the other spellings, and what they knew as removed stays known.
+    #[test]
+    fn an_accepted_list_forgets_no_removal() {
+        let _turn = empty_cache();
+        for signed_out in [false, true] {
+            let store = Flaky::default();
+            takes(&store, &signed(9, &[1, 3])).unwrap();
+            saved_under_another_spelling(&store, 5, |a| {
+                a.removed = members_of(&signed(1, &[2]).1);
+            });
+            if signed_out {
+                sign_out(&store);
+            }
+            let restored = signed(7, &[1, 3]);
+            stops(&store, &restored, ListRefused::Older.sentence(), true);
+            accept_refused_list(false).unwrap();
+            takes(&store, &restored).unwrap();
+
+            let back = signed(8, &[1, 2, 3]);
+            stops(
+                &store,
+                &back,
+                ListRefused::BringsBackRemoved.sentence(),
+                true,
+            );
+            assert!(accept_refused_list(false).is_err(), "asks separately");
+        }
+    }
+
+    /// The device is on the furthest list this install took, so it doesn't count as removed there.
+    /// That holds for a proven key only: with another one the person sees it marked.
+    #[test]
+    fn a_device_taken_back_is_marked_as_removed_under_an_unproven_key() {
+        let _turn = empty_cache();
+        let store = Flaky::default();
+        takes(&store, &signed(9, &[1, 2])).unwrap();
+        saved_under_another_spelling(&store, 5, |a| {
+            a.removed = members_of(&signed(1, &[2]).1);
+        });
+        let new = |earlier: &[(u32, u8)]| signed_with([6; 32], 1, earlier, 10, &[1, 2]);
+        stops(&store, &new(&[]), ListRefused::OtherKey.sentence(), true);
+        let shown = refused_device_list().unwrap().devices;
+        let marks: Vec<_> = shown.iter().map(|d| d.mark).collect();
+        assert_eq!(marks, [ServedDeviceMark::Known, ServedDeviceMark::Removed]);
+        takes(&store, &new(&[(0, 9)])).unwrap();
+    }
+
+    /// After a restore the relay's number can be 0 again, while this device still has other keys.
+    #[test]
+    fn earlier_keys_count_as_newer_ones_at_epoch_0_too() {
+        let _turn = empty_cache();
+        let store = Flaky::default();
+        takes(&store, &signed_with([9; 32], 0, &[(1, 1)], 7, &[1, 2])).unwrap();
+        let other = signed_with([6; 32], 0, &[], 8, &[1, 2]);
+        stops(&store, &other, OTHER_KEY_IN_PLACE, false);
+        // Without them the person is asked.
+        let store = Flaky::default();
+        takes(&store, &signed(7, &[1, 2])).unwrap();
+        stops(&store, &other, ListRefused::OtherKey.sentence(), true);
     }
 
     /// Every account makes a key of its own.

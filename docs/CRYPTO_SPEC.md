@@ -2454,8 +2454,8 @@ not, is refused too: every account has keys of its own.
 
 **A sign-in in place** is one over the sign-in of the same account that is still there. The key is
 also compared with that sign-in's own, because the user can have forgotten the anchor. The earlier
-keys of both are kept. Accepting a list keeps every key and every device that any anchor had as
-removed, and an unsent change is sealed again only after the sign-in is stored.
+keys of both are kept. Accepting a list keeps every key and, signed out too, every device that any
+anchor had as removed. An unsent change is sealed again only after the sign-in is stored.
 
 The key is compared with **every** anchor of the address and email that isn't forgotten, whatever
 tenant it names: the relay chooses the tenant, and with a recovery code the salt too. A forgotten
@@ -2478,6 +2478,10 @@ a keyring under a key of their own that contain that earlier key. That is no pro
 that has moved on, because its own key isn't in there. It is one for an install that still has the
 earlier key, but there the wrap stops it: they would need the password or the recovery code to make
 one that opens.
+
+Saving a list without that prompt overwrites one entry and keeps only the removed devices of the
+furthest list saved for the account, so a removal known only from the overwritten entry, if that one
+was behind, is forgotten.
 
 ### 16.3 Rotation
 
