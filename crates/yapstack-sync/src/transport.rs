@@ -284,7 +284,49 @@ fn check_auth(resp: Response) -> Result<Response, SyncError> {
     if let Some(e) = classify_status(resp.status()) {
         return Err(e);
     }
-    Ok(resp.error_for_status()?)
+    only_2xx(resp.error_for_status()?)
+}
+
+/// A redirect that wasn't followed is no error to `error_for_status`, but nothing was done.
+fn only_2xx(resp: Response) -> Result<Response, SyncError> {
+    if resp.status().is_success() {
+        return Ok(resp);
+    }
+    Err(SyncError::Transport(format!(
+        "the server answered {} instead of doing it",
+        resp.status()
+    )))
+}
+
+/// The answer of object storage. Its URL is a presigned capability, and errors are logged and
+/// kept, so they leave without it.
+fn from_storage(resp: Response) -> Result<Response, SyncError> {
+    only_2xx(
+        resp.error_for_status()
+            .map_err(|e| SyncError::Http(e.without_url()))?,
+    )
+}
+
+/// Turn a 429 into [`SyncError::RateLimited`], unless it is the relay's `quota_exceeded`,
+/// which waiting doesn't clear and which stays an [`SyncError::Http`]. The body gets `read` to
+/// arrive.
+async fn check_rate_limit(resp: Response, read: Duration) -> Result<Response, SyncError> {
+    if resp.status() != StatusCode::TOO_MANY_REQUESTS {
+        return Ok(resp);
+    }
+    let retry_after = resp
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok()?.trim().parse().ok())
+        .map(Duration::from_secs);
+    let refused = resp.error_for_status_ref().err();
+    let body = tokio::time::timeout(read, resp.json::<serde_json::Value>()).await;
+    match refused {
+        Some(e) if matches!(&body, Ok(Ok(b)) if b["code"] == "quota_exceeded") => {
+            Err(SyncError::Http(e.without_url()))
+        }
+        _ => Err(SyncError::RateLimited { retry_after }),
+    }
 }
 
 // --------------------------------------------------------------- HTTP transport
@@ -339,6 +381,8 @@ pub fn client_with_limits(timeouts: Timeouts) -> reqwest::Client {
 struct UploadProgress {
     start: Instant,
     last_ms: AtomicU64,
+    /// Bytes of the body taken so far.
+    sent: AtomicU64,
 }
 
 impl UploadProgress {
@@ -346,10 +390,12 @@ impl UploadProgress {
         Arc::new(Self {
             start: Instant::now(),
             last_ms: AtomicU64::new(0),
+            sent: AtomicU64::new(0),
         })
     }
 
-    fn moved(&self) {
+    fn moved(&self, bytes: usize) {
+        self.sent.fetch_add(bytes as u64, AtomicOrdering::Relaxed);
         let ms = u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.last_ms.store(ms, AtomicOrdering::Relaxed);
     }
@@ -381,7 +427,9 @@ where
 {
     use futures_util::StreamExt;
     let progress = Arc::clone(progress);
-    reqwest::Body::wrap_stream(body.inspect(move |_| progress.moved()))
+    reqwest::Body::wrap_stream(body.inspect(move |piece| {
+        progress.moved(piece.as_ref().map_or(0, bytes::Bytes::len));
+    }))
 }
 
 /// Send an upload, giving up once it has gone `idle` without moving.
@@ -434,8 +482,10 @@ impl HttpTransport {
         timeouts: Timeouts,
     ) -> Self {
         let client = client_with_limits(timeouts);
+        // An upload's body can't be sent a second time, so it can't follow a redirect.
         let upload_client = reqwest::Client::builder()
             .connect_timeout(timeouts.connect)
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_default();
         Self {
@@ -595,9 +645,7 @@ impl SyncTransport for HttpTransport {
                 in_pieces(bytes::Bytes::copy_from_slice(ciphertext)),
                 &progress,
             ));
-        send_upload(request, &progress, self.upload_idle)
-            .await?
-            .error_for_status()?;
+        from_storage(send_upload(request, &progress, self.upload_idle).await?)?;
         Ok(())
     }
 
@@ -627,7 +675,7 @@ impl SyncTransport for HttpTransport {
         if resp.status() == StatusCode::NOT_FOUND {
             return Ok(None);
         }
-        let bytes = resp.error_for_status()?.bytes().await?.to_vec();
+        let bytes = from_storage(resp)?.bytes().await?.to_vec();
         Ok(Some((
             SnapshotMeta {
                 generation: head.generation,
@@ -644,21 +692,22 @@ impl SyncTransport for HttpTransport {
         part_id: &str,
         session_id: &str,
     ) -> Result<PresignResponse, SyncError> {
-        let r = check_auth(
-            self.client
-                .post(format!("{}/audio/presign", self.base_url))
-                .bearer_auth(self.bearer())
-                .query(&[
-                    ("sha256", sha256),
-                    ("size", &size.to_string()),
-                    ("part_id", part_id),
-                    ("session_id", session_id),
-                ])
-                .send()
-                .await
-                .map_err(map_send_error)?,
-        )?;
-        Ok(r.json().await?)
+        let r = self
+            .client
+            .post(format!("{}/audio/presign", self.base_url))
+            .bearer_auth(self.bearer())
+            .query(&[
+                ("sha256", sha256),
+                ("size", &size.to_string()),
+                ("part_id", part_id),
+                ("session_id", session_id),
+            ])
+            .send()
+            .await
+            .map_err(map_send_error)?;
+        Ok(check_auth(check_rate_limit(r, self.read).await?)?
+            .json()
+            .await?)
     }
 
     async fn put_audio(
@@ -682,10 +731,25 @@ impl SyncTransport for HttpTransport {
                 tokio_util::io::ReaderStream::new(file),
                 &progress,
             ));
-        send_upload(request, &progress, self.upload_idle)
-            .await?
-            .error_for_status()?;
-        Ok(())
+        let sent = async {
+            let answer = send_upload(request, &progress, self.upload_idle).await?;
+            from_storage(check_rate_limit(answer, self.read).await?)
+        };
+        match (sent.await, progress.sent.load(AtomicOrdering::Relaxed)) {
+            (Ok(_), _) => Ok(()),
+            (
+                Err(
+                    error @ (SyncError::Network(_)
+                    | SyncError::Http(_)
+                    | SyncError::RateLimited { .. }),
+                ),
+                sent,
+            ) if sent > 0 => Err(SyncError::UploadCut {
+                sent,
+                error: Box::new(error),
+            }),
+            (Err(e), _) => Err(e),
+        }
     }
 
     async fn get_audio_streaming(
@@ -709,7 +773,10 @@ impl SyncTransport for HttpTransport {
         if resp.status() == StatusCode::NOT_FOUND {
             return Ok(false);
         }
-        let resp = check_auth(resp)?; // 401 → refreshable; other non-2xx → error_for_status
+        if let Some(e) = classify_status(resp.status()) {
+            return Err(e); // 401 → refreshable
+        }
+        let resp = from_storage(resp)?;
 
         // Publish the total up front (drives the "Fetching N%" bar) when the relay/storage
         // declares a content-length; 0 stays "unknown".
@@ -1603,7 +1670,10 @@ pub(crate) mod timeout_tests {
         let put = tokio::time::timeout(HANG, t.put_audio(&url, &path, size as u64))
             .await
             .expect("the upload waited without a limit");
-        assert!(matches!(put, Err(SyncError::Network(_))), "{put:?}");
+        assert!(
+            matches!(put, Err(SyncError::UploadCut { sent, .. }) if sent > 0),
+            "{put:?}"
+        );
         let pieces = (0..size / UPLOAD_PIECE)
             .map(|_| Ok::<_, std::io::Error>(bytes::Bytes::from(vec![0u8; UPLOAD_PIECE])));
         let progress = UploadProgress::new();

@@ -262,6 +262,7 @@ describe("isSelfApproved", () => {
 
 describe("deriveAudioBackup", () => {
   const base = {
+    phase: "connected" as const,
     audioUploadOutstanding: 0,
     audioBackfillOutstanding: 0,
     audioUploadFailed: 0,
@@ -287,6 +288,14 @@ describe("deriveAudioBackup", () => {
     });
     expect(d.state).toBe("failed");
     expect(d.label).toBe("3 recordings failed to back up");
+  });
+
+  it("doesn't say it is backing up once the sign-in has ended", () => {
+    const ended = { ...base, phase: "auth_expired" as const, audioUploadedTotal: 7 };
+    expect(deriveAudioBackup({ ...ended, audioUploadOutstanding: 2 }).label).toBe(
+      "Sign in again to sync",
+    );
+    expect(deriveAudioBackup(ended).label).toBe("7 recordings backed up");
   });
 
   it("in-flight uploads show a count, singular/plural", () => {

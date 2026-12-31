@@ -272,15 +272,6 @@ impl Device {
             || all.iter().any(|v| v.len() > 4 && log.contains(v)))
     }
 
-    /// The saved numbers of paired devices don't stay in the folder of a failed run.
-    fn forget_numbers(&self) -> Option<()> {
-        let file = self.audio_dir.with_file_name("sync-dev-creds.json");
-        let mut all: Value = serde_json::from_slice(&std::fs::read(&file).ok()?).ok()?;
-        all.as_object_mut()?
-            .retain(|entry, _| !entry.starts_with("paired-numbers-"));
-        std::fs::write(&file, all.to_string()).ok()
-    }
-
     pub fn bearer(&self) -> Result<String, String> {
         self.credential("session-v1", "bearer")
     }
@@ -293,8 +284,43 @@ impl Device {
 impl Drop for Device {
     fn drop(&mut self) {
         self.kill();
-        self.forget_numbers();
+        if let Err(e) = forget_numbers(&self.root) {
+            println!("   numbers may be left in {}: {e}", self.root.display());
+        }
     }
+}
+
+/// Delete the numbers of pairings from a device's folder, whose process must have ended: the saved
+/// ones of paired devices, and the sealed record of a pairing whose question waits, because its
+/// key is in the same folder.
+pub fn forget_numbers(root: &Path) -> Result<(), String> {
+    let apps = root.join("home/Library/Application Support");
+    if !apps.is_dir() {
+        return Ok(());
+    }
+    let said = |e: std::io::Error| e.to_string();
+    for app in std::fs::read_dir(apps).map_err(said)? {
+        let app = app.map_err(said)?;
+        if !app.file_type().map_err(said)?.is_dir() {
+            continue;
+        }
+        for file in std::fs::read_dir(app.path()).map_err(said)? {
+            let file = file.map_err(said)?;
+            let name = file.file_name();
+            if name.to_string_lossy().starts_with("pairing-staged") {
+                std::fs::remove_file(file.path()).map_err(said)?;
+            } else if name == "sync-dev-creds.json" {
+                let text = std::fs::read(file.path()).map_err(said)?;
+                // Cut off by the kill: nothing in it can be told apart, so all of it goes.
+                let mut all: Value = serde_json::from_slice(&text).unwrap_or_else(|_| json!({}));
+                if let Some(entries) = all.as_object_mut() {
+                    entries.retain(|entry, _| !entry.starts_with("paired-numbers-"));
+                }
+                std::fs::write(file.path(), all.to_string()).map_err(said)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The rules macOS enforces on a device. Breaking a file rule kills the process, so a wrong
