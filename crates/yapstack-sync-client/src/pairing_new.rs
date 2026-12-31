@@ -375,6 +375,8 @@ pub async fn new_flow<S: SessionStore, F: Fn(&Session, &str)>(
         &session_id,
         client_id,
         &proof,
+        deadline,
+        &cancelled,
     )
     .await?;
     ends_at(6).await;
@@ -467,25 +469,69 @@ pub struct PairFinished {
     pub signature: String,
 }
 
+/// The first pause when the relay is busy and doesn't say for how long. Each one after it is twice
+/// as long, up to [`LONGEST_BUSY_PAUSE`].
+const BUSY_PAUSE: Duration = Duration::from_secs(2);
+const LONGEST_BUSY_PAUSE: Duration = Duration::from_secs(15);
+
+/// Waits until the relay may be asked again, and stops when the person leaves or the pairing's time
+/// is over.
+async fn wait_while_busy(
+    pause: Duration,
+    deadline: Instant,
+    cancelled: &AtomicBool,
+) -> Result<(), PairStop> {
+    let asked = now();
+    loop {
+        if cancelled.load(Ordering::SeqCst) {
+            return Err(PairStop::new(MAKE_A_NEW_CODE));
+        }
+        if now() >= deadline {
+            return Err(PairStop::new(TIMED_OUT));
+        }
+        if now().saturating_duration_since(asked) >= pause {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Signs N in. A relay that is busy (429) didn't look at the request, so the same one is sent again
+/// while the pairing has time left.
 async fn pair_finish(
     server_url: &str,
     email: &str,
     session_id: &[u8; 16],
     client_id: Uuid,
     proof: &[u8; 64],
+    deadline: Instant,
+    cancelled: &AtomicBool,
 ) -> Result<PairFinished, PairStop> {
     let http = pair_http().map_err(PairStop)?;
-    let resp = http
-        .post(format!("{}/auth/pair/finish", base_url(server_url)))
-        .json(&serde_json::json!({
-            "email": email,
-            "session_id": hex(session_id),
-            "client_id": client_id,
-            "proof": B64.encode(proof),
-        }))
-        .send()
-        .await
-        .map_err(|_| PairStop::new(UNREACHABLE))?;
+    let mut pause = BUSY_PAUSE;
+    let resp = loop {
+        let resp = http
+            .post(format!("{}/auth/pair/finish", base_url(server_url)))
+            .json(&serde_json::json!({
+                "email": email,
+                "session_id": hex(session_id),
+                "client_id": client_id,
+                "proof": B64.encode(proof),
+            }))
+            .send()
+            .await
+            .map_err(|_| PairStop::new(UNREACHABLE))?;
+        if resp.status() != reqwest::StatusCode::TOO_MANY_REQUESTS {
+            break resp;
+        }
+        let asked_for = resp
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok()?.trim().parse().ok())
+            .map(Duration::from_secs);
+        wait_while_busy(asked_for.unwrap_or(pause), deadline, cancelled).await?;
+        pause = (pause * 2).min(LONGEST_BUSY_PAUSE);
+    };
     if !resp.status().is_success() {
         return Err(PairStop::new(MAKE_A_NEW_CODE));
     }
