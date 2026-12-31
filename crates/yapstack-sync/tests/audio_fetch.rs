@@ -63,8 +63,8 @@ fn db() -> Connection {
     conn
 }
 
-fn open(path: &str, _owner_id: &str) -> std::io::Result<std::fs::File> {
-    std::fs::File::open(path)
+fn open(entry: &audio::QueueEntry) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(&entry.source_path)
 }
 
 fn write_file(dir: &std::path::Path, name: &str, bytes: &[u8]) -> String {

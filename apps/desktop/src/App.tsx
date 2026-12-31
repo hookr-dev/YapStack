@@ -50,6 +50,12 @@ function syncWindowBackground() {
 const params = new URLSearchParams(window.location.search);
 const windowType = params.get("window");
 
+/** True from the start of a recording until it is saved: capture must stay on. */
+function isRecording() {
+  const { activeSessionId, creatingSession } = useAppStore.getState();
+  return activeSessionId !== null || creatingSession;
+}
+
 function MainApp() {
   const theme = useAppStore((s) => s.settings.theme);
   useGlobalShortcuts();
@@ -145,14 +151,15 @@ function MainApp() {
   }, []);
 
   // Close-to-minimize: hide window instead of destroying it. The first close
-  // with Rewind on explains that the mic stays open first.
+  // with Rewind on explains that the mic stays open first. It offers to pause
+  // Rewind, so during a recording it waits for a later close.
   const [closeNotice, setCloseNotice] = useState(false);
   useEffect(() => {
     const appWindow = getCurrentWindow();
     const unlisten = appWindow.onCloseRequested(async (event) => {
       event.preventDefault();
       const { settings, captureStatus } = useAppStore.getState();
-      if (!settings.closeNoticeShown && captureStatus?.state === "Capturing") {
+      if (!settings.closeNoticeShown && captureStatus?.state === "Capturing" && !isRecording()) {
         setCloseNotice(true);
         return;
       }
@@ -166,6 +173,8 @@ function MainApp() {
 
   const chooseOnClose = async (choice: FirstCloseChoice) => {
     setCloseNotice(false);
+    // A recording started (by shortcut or tray) while the notice was open.
+    if (choice === "pause" && isRecording()) return;
     useAppStore.getState().updateSettings({ closeNoticeShown: true });
     if (choice === "quit") {
       void exit(0);

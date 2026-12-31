@@ -13,6 +13,7 @@ import { AGENT_STATES } from "./agent-states";
 import { COPIED_LINE_STATES } from "./copied-line-states";
 import { INSIGHT_STATES } from "./insight-states";
 import { STATS_STATES } from "./stats-states";
+import { SESSION_AUDIO_STATES } from "./session-audio-states";
 import { SESSION_STATS_STATES } from "./session-stats-states";
 import { RECOVERY_CODE_STATES } from "./recovery-code-states";
 import { SIDEBAR_SYNC_STATES, SYNC_STATES } from "./sync-states";
@@ -210,6 +211,7 @@ export const GALLERY: GalleryGroup[] = [
   { title: "Copied lines", states: COPIED_LINE_STATES },
   { title: "Stats", states: STATS_STATES },
   { title: "Session stats", states: SESSION_STATS_STATES },
+  { title: "Session audio that isn't here", states: SESSION_AUDIO_STATES },
   {
     title: "Toasts",
     states: ([

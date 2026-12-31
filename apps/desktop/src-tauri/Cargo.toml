@@ -143,6 +143,10 @@ async-trait = { workspace = true }
 tauri = { version = "2", features = ["test"] }
 tempfile = { workspace = true }
 toml = "0.9"
+# Paused time, so the device broker's retry pauses pass at once.
+tokio = { workspace = true, features = ["test-util"] }
+# Fake audio devices. Only here, so that no built app has them.
+yapstack-audio = { path = "../../../crates/yapstack-audio", features = ["test-support"] }
 # The in-memory secret store and sample sign-in. Only here, so that no built app has them.
 yapstack-sync-client = { path = "../../../crates/yapstack-sync-client", features = ["test-support"] }
 

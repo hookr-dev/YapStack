@@ -45,12 +45,15 @@ pub enum StoredAudio {
 }
 
 impl StoredAudio {
-    /// Whether this is the upload with this hash and size. `None` if it doesn't tell.
+    /// Whether this is the upload with this hash and size. `None` if it doesn't tell, as when
+    /// another upload of the recording is there.
     #[must_use]
     pub fn is_upload(&self, sha256: &str, size: u64) -> Option<bool> {
         match self {
             Self::Stored { address, size: s } if address.contains(sha256) => Some(*s == size),
-            Self::Absent { address } if address.contains(sha256) => Some(false),
+            // Also at the address of an earlier upload: alpha.15 and later keep giving that one
+            // until they see the new file.
+            Self::Absent { .. } => Some(false),
             _ => None,
         }
     }
