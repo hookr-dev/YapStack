@@ -594,6 +594,22 @@ pub fn recheck_uploaded(conn: &Connection) -> Result<(), SyncError> {
     Ok(())
 }
 
+/// Whether this part's audio is known to be on neither this device nor the relay.
+///
+/// # Errors
+/// Propagates any sqlite error.
+pub fn is_missing(conn: &Connection, part_id: &str) -> Result<bool, SyncError> {
+    if !crate::schema::table_exists(conn, "_yapstack_audio_upload_queue")? {
+        return Ok(false);
+    }
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM _yapstack_audio_upload_queue \
+         WHERE part_id = ?1 AND state = 'missing')",
+        [part_id],
+        |r| r.get(0),
+    )?)
+}
+
 /// Queue the missing recordings that `is_here` finds on this device again.
 ///
 /// # Errors

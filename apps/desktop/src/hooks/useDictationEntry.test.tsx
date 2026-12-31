@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import {
   tauriCoreMock,
@@ -124,6 +124,25 @@ describe("useDictationEntry auto-fetch (S3.5 mount trigger)", () => {
     await vi.advanceTimersByTimeAsync(1_500);
     expect(prepareCalls()).toHaveLength(2);
     expect(vi.mocked(toast.error)).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it("says missing audio is missing, without asking again until play is pressed", async () => {
+    vi.useFakeTimers();
+    vi.mocked(commands.audioFilesExist).mockResolvedValue([false]);
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === "audio_prepare_part" ? { state: "missing" } : null,
+    );
+    const { result, unmount } = renderHook(() => useDictationEntry(makeEntry()));
+    await act(() => vi.advanceTimersByTimeAsync(4 * ON_DEVICE_REPROBE_MS));
+    expect(prepareCalls()).toHaveLength(1);
+    expect(result.current.fetchState).toEqual({ kind: "missing" });
+    expect(vi.mocked(toast.error)).not.toHaveBeenCalled();
+
+    await act(() => result.current.handlePlayAudio());
+    expect(vi.mocked(toast.error)).toHaveBeenCalledWith(
+      "Audio is missing. It isn't on this device or your Relay.",
+    );
     unmount();
   });
 

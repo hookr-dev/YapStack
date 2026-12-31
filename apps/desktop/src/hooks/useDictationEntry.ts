@@ -14,6 +14,8 @@ import { markdownToBasicHtml } from "@/lib/ai";
 import {
   deriveTrackFetch,
   syncCommands,
+  AUDIO_MISSING,
+  AUDIO_MISSING_WHY,
   AUTH_EXPIRED_FETCH_COPY,
   ON_DEVICE_REPROBE_MS,
   type TrackFetch,
@@ -144,17 +146,19 @@ export function useDictationEntry(entry: DbDictationHistory) {
         // auto-prefetch leaves the terminal on fetchState instead.
         if (!opts.quiet) {
           toast.error(
-            track.kind === "on_device"
-              ? "Audio isn't backed up to sync yet"
-              : track.kind === "unreachable"
-                ? "Can't reach Relay"
-                : track.kind === "auth_expired"
-                  ? AUTH_EXPIRED_FETCH_COPY
-                  : track.kind === "verification_failed"
-                    ? "Audio failed verification"
-                    : track.kind === "no_space"
-                      ? "Not enough disk space to fetch audio"
-                      : "Couldn't fetch audio from sync",
+            track.kind === "missing"
+              ? `${AUDIO_MISSING}. ${AUDIO_MISSING_WHY}`
+              : track.kind === "on_device"
+                ? "Audio isn't backed up to sync yet"
+                : track.kind === "unreachable"
+                  ? "Can't reach Relay"
+                  : track.kind === "auth_expired"
+                    ? AUTH_EXPIRED_FETCH_COPY
+                    : track.kind === "verification_failed"
+                      ? "Audio failed verification"
+                      : track.kind === "no_space"
+                        ? "Not enough disk space to fetch audio"
+                        : "Couldn't fetch audio from sync",
           );
         }
         return;

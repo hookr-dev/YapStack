@@ -572,7 +572,7 @@ export const syncCommands = {
   /** S3 fetch-on-demand: resolve a missing part in D2 order (cache → fetch), joining the
    *  single in-flight download (one per part; concurrent views coalesce). Poll this while a
    *  track is fetching; it returns progress or a terminal state. `NotOnServer` stays the
-   *  honest "audio is on <device>" case. `highPriority` (session view = true) puts the part
+   *  honest "audio is not on this device" case. `highPriority` (session view = true) puts the part
    *  in the queue's HIGH class ahead of background dictation prefetches, and promotes an
    *  already-queued normal part in place. */
   prepareAudioPart: (
@@ -651,6 +651,8 @@ export type AudioPartPrepare =
   // Admitted but waiting for a global download permit (cap 2, FIFO).
   | { state: "queued" }
   | { state: "not_on_server" }
+  // On neither this device nor the relay.
+  | { state: "missing" }
   | { state: "unreachable" }
   // The relay rejected the bearer mid-fetch (401). Self-healing: the drain refreshes the
   // token and the cleared slot makes the next re-probe a real re-attempt.
@@ -690,6 +692,7 @@ export type TrackFetch =
       totalParts: number;
     }
   | { kind: "queued" } // admitted, no part started yet (global cap busy)
+  | { kind: "missing" } // a part is on neither this device nor the relay
   | { kind: "on_device" } // at least one part has no server copy — can't assemble YET (auto re-probed)
   | { kind: "unreachable" } // can't reach the sync server
   | { kind: "auth_expired" } // bearer rejected mid-fetch; re-probed until the drain refreshes it
@@ -700,7 +703,7 @@ export type TrackFetch =
 /**
  * Reduce the per-part prepare states (of the MISSING parts only, in part_index order —
  * locally-present parts are excluded by the caller) into one track state. Precedence puts
- * the states that BLOCK assembly first: verification failure → unreachable → auth_expired →
+ * the states that BLOCK assembly first: missing (nothing can complete the track) → verification failure → unreachable → auth_expired →
  * no_space → generic error → still fetching → queued → any part with no server copy
  * (`on_device`). `auth_expired` sits below unreachable (connectivity outranks a stale
  * credential) and above the generic error (it has its own self-healing copy). `on_device`
@@ -712,6 +715,7 @@ export type TrackFetch =
  */
 export function deriveTrackFetch(parts: AudioPartPrepare[]): TrackFetch {
   if (parts.length === 0) return { kind: "ready" };
+  if (parts.some((p) => p.state === "missing")) return { kind: "missing" };
   if (parts.some((p) => p.state === "verification_failed")) {
     return { kind: "verification_failed" };
   }
@@ -816,6 +820,8 @@ export function deriveFetchGlyph(track: TrackFetch | null): FetchGlyph {
       return { kind: "busy", label: "Waiting to fetch…" };
     case "fetching":
       return { kind: "busy", label: formatTrackFetchLabel(track) };
+    case "missing":
+      return { kind: "blocked", label: `${AUDIO_MISSING}. ${AUDIO_MISSING_WHY}` };
     case "on_device":
       return { kind: "blocked", label: "Audio isn't backed up to sync yet" };
     case "unreachable":
@@ -882,6 +888,9 @@ export function formatNoSpace(needed: number): string {
  *  auth-expired "reconnecting" cadence (the drain refreshes the bearer on its own). */
 export const ON_DEVICE_REPROBE_MS = 30_000;
 
+export const AUDIO_MISSING = "Audio is missing";
+export const AUDIO_MISSING_WHY = "It isn't on this device or your Relay.";
+
 /** The auth-expired bar/toast copy — self-healing, no user action required. */
 export const AUTH_EXPIRED_FETCH_COPY = "Sync session expired — reconnecting…";
 
@@ -890,7 +899,7 @@ export const AUTH_EXPIRED_FETCH_COPY = "Sync session expired — reconnecting…
  * waiting for a permit, slow (30s) while the server lacks a blob (still-uploading re-probe —
  * the fetch self-starts when the upload lands) or while the bearer is expired (each re-probe
  * re-attempts with the freshly-persisted token once the drain refreshes it), and stop
- * (`null`) on ready + the terminals that need a user action (retry / free space /
+ * (`null`) on ready, on missing audio + the terminals that need a user action (retry / free space /
  * verification). Pure so the cadence is unit-testable.
  */
 export function nextPollDelayMs(track: TrackFetch): number | null {

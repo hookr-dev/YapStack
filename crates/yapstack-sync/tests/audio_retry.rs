@@ -1281,6 +1281,10 @@ async fn audio_that_is_nowhere_is_missing_until_its_file_is_back() {
     let status = audio::lane_status(&lane.conn).unwrap();
     assert_eq!((status.missing, status.failed), (1, 0));
     assert_eq!((status.outstanding(), status.done), (0, 1));
+    let known_missing = |lane: &Lane, n| audio::is_missing(&lane.conn, &part(n)).unwrap();
+    assert!(known_missing(&lane, 1));
+    assert!(!known_missing(&lane, 2), "it is uploaded");
+    assert!(!known_missing(&lane, 9), "never queued on this device");
 
     assert_eq!(audio::retry_failed(&lane.conn).unwrap(), 0);
     assert_eq!(lane.returned(), 0);
@@ -1298,6 +1302,7 @@ async fn audio_that_is_nowhere_is_missing_until_its_file_is_back() {
         .unwrap();
     lane.uploader.drop_deleted(&lane.conn).unwrap();
     assert_eq!(audio::lane_status(&lane.conn).unwrap().missing, 0);
+    assert!(!known_missing(&lane, 1));
 }
 
 /// Without proof from the storage it stays a failure, as for any file that can't be opened.

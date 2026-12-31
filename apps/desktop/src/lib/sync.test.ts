@@ -566,6 +566,18 @@ describe("deriveTrackFetch (S3 player state machine)", () => {
     ).toEqual({ kind: "verification_failed" });
   });
 
+  it("is missing as soon as one part is, whatever the others do", () => {
+    expect(
+      deriveTrackFetch([
+        ready(),
+        { state: "verification_failed" },
+        fetching(1, 2),
+        { state: "not_on_server" },
+        { state: "missing" },
+      ]),
+    ).toEqual({ kind: "missing" });
+  });
+
   it("surfaces a generic error message", () => {
     expect(
       deriveTrackFetch([{ state: "error", message: "disk full" }, fetching(1, 2)]),
@@ -656,6 +668,10 @@ describe("deriveFetchGlyph (compact play affordances)", () => {
   });
 
   it("blocks (never silently) on every terminal, carrying the reason", () => {
+    expect(deriveFetchGlyph({ kind: "missing" })).toEqual({
+      kind: "blocked",
+      label: "Audio is missing. It isn't on this device or your Relay.",
+    });
     expect(deriveFetchGlyph({ kind: "on_device" })).toEqual({
       kind: "blocked",
       label: "Audio isn't backed up to sync yet",
@@ -732,6 +748,7 @@ describe("nextPollDelayMs (auto-fetch cadence)", () => {
   });
   it("stops on ready and on the terminals that need a user action", () => {
     expect(nextPollDelayMs({ kind: "ready" })).toBeNull();
+    expect(nextPollDelayMs({ kind: "missing" })).toBeNull();
     expect(nextPollDelayMs({ kind: "unreachable" })).toBeNull();
     expect(nextPollDelayMs({ kind: "no_space", needed: 1 })).toBeNull();
     expect(nextPollDelayMs({ kind: "verification_failed" })).toBeNull();

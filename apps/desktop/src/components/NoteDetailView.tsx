@@ -27,6 +27,8 @@ import {
   formatNoSpace,
   nextPollDelayMs,
   syncCommands,
+  AUDIO_MISSING,
+  AUDIO_MISSING_WHY,
   AUTH_EXPIRED_FETCH_COPY,
   type AudioPartPrepare,
   type TrackFetch,
@@ -157,7 +159,7 @@ export function canMarkSessionCompleted(
 
 export interface AudioAvailability {
   /** Parts to hand to `<AudioPlayer>`, in original order. Empty when the track
-   *  is unavailable and the honest "audio is on <device>" state renders. */
+   *  is unavailable and the honest "audio is not on this device" state renders. */
   playableParts: AudioPart[];
   /** True when at least one expected part's file is absent on this device —
    *  the sync case where the metadata arrived but the audio bytes did not. */
@@ -330,14 +332,14 @@ function AudioRowPlaceholder() {
 /**
  * The honest missing-audio bar for a synced session whose bytes are not on this device (S3).
  * With auto-fetch (S3.5) the happy path never needs a click: the bar shows queued/fetching
- * progress with a cancel X. Renders one of: the classic disabled "audio is on <device>"
- * (sync off — nothing to fetch); a re-start affordance (only reachable after the user
+ * progress with a cancel X. Renders one of: the classic disabled "audio is not on this
+ * device" (sync off — nothing to fetch); "Audio is missing" (nowhere to fetch it from); a re-start affordance (only reachable after the user
  * cancelled); "Waiting to fetch…" (admission-queued); "Fetching [part K of M —] N%" with
  * cancel; or a terminal error / on-device / no-space state with Retry where a retry can
  * help. Never silent. Pure presentational — all wiring is passed in.
  */
 function AudioFetchBar({
-  deviceLabel,
+  recordedOn,
   syncEnabled,
   active,
   track,
@@ -345,7 +347,8 @@ function AudioFetchBar({
   onCancel,
   onRetry,
 }: {
-  deviceLabel: string;
+  /** The other device this was recorded on, or null when that's this device or unknown. */
+  recordedOn: string | null;
   syncEnabled: boolean;
   /** Auto-fetch armed (or manually re-started) — false only after a user cancel. */
   active: boolean;
@@ -357,18 +360,18 @@ function AudioFetchBar({
   // Same shell (and therefore the same height) as the player and the placeholder, so any
   // of these states can replace any other without moving the transcript underneath.
   const barCls = `${AUDIO_ROW_CLASS} text-muted-foreground`;
+  const unavailable = (text: string, title?: string) => (
+    <div className={barCls}>
+      <Button variant="ghost" size="icon-xs" disabled aria-label="Audio unavailable" title={title}>
+        <Play className="h-4 w-4" />
+      </Button>
+      <span className="min-w-0 truncate text-xs">{text}</span>
+    </div>
+  );
+  const notHere = `Audio is not on this device${recordedOn ? `. Recorded on ${recordedOn}.` : ""}`;
 
   // Sync off (or no relay): the audio can only be fetched via sync — stay honest & disabled.
-  if (!syncEnabled) {
-    return (
-      <div className={barCls}>
-        <Button variant="ghost" size="icon-xs" disabled aria-label="Audio unavailable" title="Audio is not on this device">
-          <Play className="h-4 w-4" />
-        </Button>
-        <span className="text-xs">Audio is on {deviceLabel}</span>
-      </div>
-    );
-  }
+  if (!syncEnabled) return unavailable(notHere);
 
   // Only reachable after an explicit user cancel (auto-fetch is otherwise always armed):
   // offer to start it again.
@@ -378,7 +381,7 @@ function AudioFetchBar({
         <Button variant="ghost" size="icon-xs" onClick={onFetch} aria-label="Fetch and play audio" title="Fetch audio from sync">
           <Play className="h-4 w-4" />
         </Button>
-        <span className="text-xs">Audio is on {deviceLabel} — click to fetch</span>
+        <span className="text-xs">Audio is not on this device — click to fetch</span>
       </div>
     );
   }
@@ -432,15 +435,10 @@ function AudioFetchBar({
   if (track.kind === "on_device") {
     // The server doesn't (fully) hold the track yet; the poll re-probes every 30s and the
     // fetch self-starts when the source device's upload lands.
-    return (
-      <div className={barCls}>
-        <Button variant="ghost" size="icon-xs" disabled aria-label="Audio unavailable" title="Not yet backed up to sync — retries automatically">
-          <Play className="h-4 w-4" />
-        </Button>
-        <span className="text-xs">Audio is on {deviceLabel}</span>
-      </div>
-    );
+    return unavailable(notHere, "Not yet backed up to sync — retries automatically");
   }
+
+  if (track.kind === "missing") return unavailable(AUDIO_MISSING, AUDIO_MISSING_WHY);
 
   if (track.kind === "auth_expired") {
     // Self-healing: the drain refreshes the bearer and the poll re-probes on the slow
@@ -855,10 +853,10 @@ export function NoteDetailView() {
   const isEditable = isActiveSession || session.status === "completed";
   const isManual = session.session_type === "manual";
   const isTranscription = !isManual;
-  const audioDeviceLabel =
+  const recordedOn =
     syncStatus?.roster.find(
-      (r) => r.fingerprint === session.recording_device_id,
-    )?.label ?? "another device";
+      (r) => r.fingerprint === session.recording_device_id && !r.isSelf,
+    )?.label ?? null;
 
   const chatBar = selectedSessionId ? (
     <AIContextProvider
@@ -948,7 +946,7 @@ export function NoteDetailView() {
           // Metadata synced from another device but the audio bytes did not. S3: offer
           // fetch-on-demand (progress + cancel) instead of a dead disabled control.
           <AudioFetchBar
-            deviceLabel={audioDeviceLabel}
+            recordedOn={recordedOn}
             syncEnabled={syncEnabled}
             active={fetchArmed}
             track={displayTrack}

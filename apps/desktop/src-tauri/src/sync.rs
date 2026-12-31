@@ -2630,11 +2630,13 @@ pub enum AudioPreparePartDto {
     /// Admitted but not yet started — the global concurrency cap (2) is busy and this part
     /// waits in the FIFO admission queue. The player renders "waiting".
     Queued,
-    /// The relay has no blob for this part (source device hasn't uploaded it) — the
-    /// honest "audio is on <device>" state. NOT a stable terminal anymore: the slot is
-    /// cleared so the player's 30s re-probe re-attempts, and the fetch starts by itself
-    /// once the source device's upload lands.
+    /// The relay has no blob for this part (source device hasn't uploaded it). NOT a stable
+    /// terminal anymore: the slot is cleared so the player's 30s re-probe re-attempts, and the
+    /// fetch starts by itself once the source device's upload lands.
     NotOnServer,
+    /// The audio is on neither this device nor the relay, as the upload queue recorded it. The
+    /// player stops asking.
+    Missing,
     /// The cache volume positively reported insufficient space (disk precheck) — `needed`
     /// bytes is the full clean-disk budget for the "Not enough disk space (need ~X)" copy.
     /// Slot cleared, so a retry after freeing space starts fresh.
@@ -2803,6 +2805,35 @@ fn volume_free_space(path: &Path) -> Option<u64> {
     }
 }
 
+/// The part's state when it needs no new download, else `None`.
+fn known_without_fetching(
+    conn: &rusqlite::Connection,
+    part_id: &str,
+    cache_path: &Path,
+    high: bool,
+) -> Result<Option<AudioPreparePartDto>, String> {
+    // D2 step 1: a present cache file wins outright.
+    if yapstack_sync::audio::cache_hit(cache_path) {
+        return Ok(Some(AudioPreparePartDto::Ready {
+            path: cache_path.to_string_lossy().into_owned(),
+        }));
+    }
+
+    // Coalesce onto an existing slot (queued or in flight) without re-reading the keychain.
+    // A high-priority poll of a part that is still admission-queued in the NORMAL class
+    // promotes it (e.g. the user opens a session whose dictation-prefetched parts queued
+    // earlier) — a no-op for running/terminal/already-high slots.
+    if let Some(slot) = fetch_registry().get(part_id) {
+        if high {
+            fetch_registry().promote(part_id);
+        }
+        return Ok(Some(slot_to_dto(part_id, &slot, cache_path)));
+    }
+
+    let missing = yapstack_sync::audio::is_missing(conn, part_id).map_err(|e| e.to_string())?;
+    Ok(missing.then_some(AudioPreparePartDto::Missing))
+}
+
 /// S3 fetch-on-demand entry point (polled per missing part). Resolves D2 order, joins the
 /// single in-flight fetch (starting it on the first call), and returns the current state.
 /// `high_priority` (default false) puts the part in the queue's HIGH class — the session
@@ -2826,30 +2857,18 @@ pub fn audio_prepare_part(
     let Some((session_id, ext)) = resolve_part_identity(&conn, &part_id) else {
         return Err(format!("unknown audio part: {part_id}"));
     };
-    drop(conn);
 
     let cache_path = fetch_cache_path(&db_path, &part_id, &ext)?;
     let cache_dir = fetch_cache_dir(&db_path);
 
-    // D2 step 1: a present cache file wins outright. Register the cache dir as trusted so the
-    // audio-stream:// handler serves it, then hand back the path.
-    if yapstack_sync::audio::cache_hit(&cache_path) {
-        crate::register_trusted_audio_dir(&app, &cache_dir);
-        return Ok(AudioPreparePartDto::Ready {
-            path: cache_path.to_string_lossy().into_owned(),
-        });
-    }
-
-    // Coalesce onto an existing slot (queued or in flight) without re-reading the keychain.
-    // A high-priority poll of a part that is still admission-queued in the NORMAL class
-    // promotes it (e.g. the user opens a session whose dictation-prefetched parts queued
-    // earlier) — a no-op for running/terminal/already-high slots.
-    if let Some(slot) = fetch_registry().get(&part_id) {
-        if high {
-            fetch_registry().promote(&part_id);
+    if let Some(known) = known_without_fetching(&conn, &part_id, &cache_path, high)? {
+        if matches!(known, AudioPreparePartDto::Ready { .. }) {
+            // So that the audio-stream:// handler serves it.
+            crate::register_trusted_audio_dir(&app, &cache_dir);
         }
-        return Ok(slot_to_dto(&part_id, &slot, &cache_path));
+        return Ok(known);
     }
+    drop(conn);
 
     // Build the deferred starter: when the registry admits this part (immediately if a
     // permit is free, else FIFO after a running fetch finishes) it spawns the ONE download
@@ -4709,6 +4728,29 @@ mod tests {
             chrono::Utc::now().to_rfc2822(),
             body.len()
         );
+    }
+
+    #[test]
+    fn missing_audio_is_not_fetched_but_a_downloaded_copy_plays() {
+        let dir = tempfile::tempdir().unwrap();
+        let cached = dir.path().join("part.wav");
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let known = |part: &str| known_without_fetching(&conn, part, &cached, true).unwrap();
+        assert!(known("part").is_none(), "nothing was queued here yet");
+
+        yapstack_sync::audio::ensure_queue_table(&conn).unwrap();
+        yapstack_sync::audio::enqueue(&conn, "part", "/gone.wav", "s", 0).unwrap();
+        assert!(known("part").is_none());
+        let update = "UPDATE _yapstack_audio_upload_queue SET state='missing'";
+        conn.execute(update, []).unwrap();
+        assert!(matches!(known("part"), Some(AudioPreparePartDto::Missing)));
+        assert!(known("other").is_none());
+
+        std::fs::write(&cached, b"audio").unwrap();
+        assert!(matches!(
+            known("part"),
+            Some(AudioPreparePartDto::Ready { .. })
+        ));
     }
 
     mod waiting_for_approval {
