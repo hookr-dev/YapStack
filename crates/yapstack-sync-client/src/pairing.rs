@@ -29,23 +29,25 @@ pub type Background = Pin<Box<dyn Future<Output = ()> + Send>>;
 ///
 /// What the app does itself:
 ///
-/// - Start sync after a Yes ([`crate::pairing_staged::answer_yes`]).
-/// - Call [`crate::pairing_staged::drop_staged_for_sign_in`] after every sign-in with a password, a
+/// - Start sync after a Yes ([`crate::new_device::answer_yes`]).
+/// - Call [`crate::new_device::drop_staged_for_sign_in`] after every sign-in with a password, a
 ///   recovery code or a new account.
 /// - Read the account's device list when sync starts and every 15 minutes (§15.9).
 ///
 /// For an app on a phone:
 ///
 /// - **Settle the staged record at every start**, before sync starts
-///   ([`crate::pairing_staged::apply_start_rules`]). While the storage can't be read it changes
+///   ([`crate::new_device::apply_start_rules`]). While the storage can't be read it changes
 ///   nothing, so call it again once it can.
 /// - **Being suspended can cut work in the background short.** Two things run there. One ends a
 ///   sign-in at the relay that this device has already dropped: if that is lost, the sign-in ends
-///   when its 30 days are over. The other is the pairing itself ([`crate::pairing_new`]). While
-///   the app is suspended it stands still, and when the app goes on, so does it, until its limit
-///   or the relay's ends it. If the app is ended before the record is staged, nothing of the
-///   pairing is left but the id made for it, and the next code uses that id again. The other
-///   computer may have added this device by then, and says that it didn't finish.
+///   when its 30 days are over. The other is the pairing itself
+///   ([`crate::new_device::accept_relay`]). While the app is suspended it stands still, and when
+///   the app goes on, so does it, until its limit or the relay's ends it. If the app is ended
+///   before the record is staged, nothing of the pairing is left but the id made for it, and the
+///   next code uses that id again. The other computer may have added this device by then, and says
+///   that it didn't finish. If the relay had signed this device in already, that sign-in can stay
+///   open there for up to 30 days (§15.4).
 /// - **Keep the staged record on the device**, as the sign-in: not in a backup, and with its key
 ///   in the same store. Mark the folder, not the file: each write replaces the file.
 pub struct PairingHost<S: 'static, F: 'static> {
@@ -529,7 +531,7 @@ fn saved_pairing_identity(
 }
 
 /// Makes and saves a new id and key for pairing.
-pub fn new_pairing_identity(
+pub(crate) fn new_pairing_identity(
     store: &impl SecretStore,
     as_new_device: bool,
 ) -> Result<DeviceIdentity, String> {
@@ -550,7 +552,7 @@ pub fn new_pairing_identity(
 }
 
 /// The identity N pairs with: its own if it has one, or one made for pairing and saved.
-pub fn pairing_identity(store: &impl SessionStore) -> Result<PairingIdentity, String> {
+pub(crate) fn pairing_identity(store: &impl SessionStore) -> Result<PairingIdentity, String> {
     // A key that is there but can't be read is a fault to show, not a reason to become a new
     // device.
     let own = load_identity(store)?;
@@ -597,9 +599,19 @@ const PAIRING_IDENTITY_ENTRY: &str = "pairing-identity-v1";
 /// Forget the id and key made for pairing: Yes copied them, No drops them, or the device has
 /// its own. Deleted only when there is one: every sign-in comes here, and a credential delete
 /// is logged.
-pub fn forget_pairing_identity(store: &impl SecretStore) {
+pub(crate) fn forget_pairing_identity(store: &impl SecretStore) {
     if matches!(store.get(PAIRING_IDENTITY_ENTRY), Ok(None)) {
         return;
     }
     let _ = store.delete(PAIRING_IDENTITY_ENTRY, DELETE_REASON_PAIRING_RECORD);
+}
+
+/// Test seam: what only the pairing itself does.
+#[cfg(any(test, feature = "test-support"))]
+pub mod unchecked {
+    use super::*;
+
+    pub fn forget_pairing_identity(store: &impl SecretStore) {
+        super::forget_pairing_identity(store)
+    }
 }

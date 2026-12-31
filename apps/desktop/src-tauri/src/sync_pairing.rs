@@ -18,7 +18,9 @@ use yapstack_crypto::pairing::{
     self as pc, AcceptedRoster, AccountToShare, Refusal, RelayAddress, TrustedComparing,
     TrustedGranted, TrustedMatched, TrustedWaiting, TypedDigits,
 };
-use yapstack_sync_client::{pairing, pairing_new};
+#[cfg(test)]
+use yapstack_sync_client::pairing_new;
+use yapstack_sync_client::{new_device, pairing};
 use zeroize::Zeroizing;
 
 // ----- The relay -----
@@ -1086,30 +1088,30 @@ pub(super) fn paired_numbers_json(mut numbers: Vec<PairedNumber>) -> Result<Stri
 
 // ----- N: the device that reads the code -----
 
+pub use yapstack_sync_client::new_device::NewPairingDto;
+pub(super) use yapstack_sync_client::new_device::{cancel_new, new_status};
 #[cfg(test)]
 pub(super) use yapstack_sync_client::pairing::PairingIdentity;
-pub use yapstack_sync_client::pairing_new::NewPairingDto;
 #[cfg(test)]
 pub(super) use yapstack_sync_client::pairing_new::{
-    begin_new, check_against_grant, forget_new, Flow, PairFinished,
+    begin_new, check_against_grant, forget_new, Flow, PairFinished, ENDED, END_AT,
 };
-pub(super) use yapstack_sync_client::pairing_new::{cancel_new, new_status};
 
 pub(super) fn start_as_new_device() -> Result<(), String> {
-    pairing_new::start_as_new_device(&DesktopStore)
+    new_device::start_as_new_device(&DesktopStore)
 }
 
 #[cfg(test)]
 pub(super) fn forget_pairing_identity() {
-    pairing::forget_pairing_identity(&DesktopStore)
+    pairing::unchecked::forget_pairing_identity(&DesktopStore)
 }
 
 pub(super) async fn read_code(text: &str) -> Result<NewPairingDto, String> {
-    pairing_new::read_code(&PAIRING, text).await
+    new_device::read_code(&PAIRING, text).await
 }
 
 pub(super) async fn accept_relay() -> Result<NewPairingDto, String> {
-    pairing_new::accept_relay(&PAIRING).await
+    new_device::accept_relay(&PAIRING).await
 }
 
 #[cfg(test)]

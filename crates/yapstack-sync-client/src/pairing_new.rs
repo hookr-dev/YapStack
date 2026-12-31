@@ -161,6 +161,23 @@ pub fn start_as_new_device(store: &impl SecretStore) -> Result<(), String> {
     new_pairing_identity(store, true).map(|_| ())
 }
 
+/// Test seam: the point of the pairing at which its task stands still, as if the app had ended
+/// there. 0 is nowhere.
+#[cfg(any(test, feature = "test-support"))]
+pub static END_AT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+#[cfg(any(test, feature = "test-support"))]
+pub static ENDED: AtomicBool = AtomicBool::new(false);
+
+async fn ends_at(point: u8) {
+    #[cfg(any(test, feature = "test-support"))]
+    if END_AT.load(Ordering::SeqCst) == point {
+        ENDED.store(true, Ordering::SeqCst);
+        std::future::pending::<()>().await;
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    let _ = point;
+}
+
 static NEW: tokio::sync::Mutex<Option<NewSession>> = tokio::sync::Mutex::const_new(None);
 
 /// Step 3: read a pasted or scanned code. N sends nothing yet.
@@ -315,6 +332,7 @@ pub async fn new_flow<S: SessionStore, F: Fn(&Session, &str)>(
     } = identity;
     let server_url = code.relay().as_str().to_string();
     let (m1, waiting) = pc::NewWaiting::start(code)?;
+    ends_at(1).await;
     mailbox.write(1, &m1).await?;
     let m2 = mailbox.read(2, deadline).await?;
     let identity = pc::DeviceIdentity {
@@ -323,9 +341,12 @@ pub async fn new_flow<S: SessionStore, F: Fn(&Session, &str)>(
         label: &label,
         platform: std::env::consts::OS,
     };
+    ends_at(2).await;
     let (m3, committed) = waiting.read_commitment(&m2, &identity)?;
     mailbox.write(3, &m3).await?;
+    ends_at(3).await;
     let m4 = mailbox.read(4, deadline).await?;
+    ends_at(4).await;
     let showing: NewShowing = committed.read_reveal(&m4)?;
     let number = showing.digits().to_string();
     let name = shown_device_name(showing.device_name());
@@ -339,6 +360,7 @@ pub async fn new_flow<S: SessionStore, F: Fn(&Session, &str)>(
         }
     }
     let m5 = mailbox.read(5, deadline).await?;
+    ends_at(5).await;
     let granted = match showing.read_grant(&m5)? {
         GrantReply::Granted(g) => g,
         GrantReply::Refused(Refusal::OtherAccount) => return Ok(Flow::OtherAccount),
@@ -355,6 +377,7 @@ pub async fn new_flow<S: SessionStore, F: Fn(&Session, &str)>(
         &proof,
     )
     .await?;
+    ends_at(6).await;
     let public_key = SigningKey::from_bytes(&seed).verifying_key().to_bytes();
     let checked = check_against_grant(granted.grant(), &finished, client_id, &public_key);
     let (roster, roster_fingerprint) = match checked {
@@ -405,6 +428,7 @@ pub async fn new_flow<S: SessionStore, F: Fn(&Session, &str)>(
         renewed_at: unix_now(),
     };
     // Step 12 ends with the staged record; M6 goes only after it (§15.4).
+    ends_at(7).await;
     match stage(app, &record) {
         Ok(()) => {}
         Err(refused) => {
@@ -417,7 +441,9 @@ pub async fn new_flow<S: SessionStore, F: Fn(&Session, &str)>(
             };
         }
     }
+    ends_at(8).await;
     let _ = mailbox.write(6, &m6).await;
+    ends_at(9).await;
     Ok(Flow::Staged(StagedQuestionDto {
         number,
         name,
