@@ -2481,7 +2481,13 @@ one that opens.
 
 Saving a list without that prompt overwrites one entry and keeps only the removed devices of the
 furthest list saved for the account, so a removal known only from the overwritten entry, if that one
-was behind, is forgotten.
+was behind, is forgotten. The same goes for the removed devices of another account at the same
+address that the person forgot, if its entry is the one overwritten.
+
+A sign-in is saved before its anchor. If the app stops between the two and the person signs out
+before the next list check, the sign-in's higher counter is lost, because signing out leaves the
+anchor on the last list whose devices it knows: with the sign-in at 12 and the anchor at 9, list 11
+is then taken without the prompt.
 
 ### 16.3 Rotation
 
