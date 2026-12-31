@@ -252,68 +252,9 @@ pub(super) fn sign_out_at_relay(s: &Session) {
     tauri::async_runtime::spawn(send);
 }
 
-// ----- A device was added -----
+// ----- A device was added: the sync loop reads the list, tests do it here -----
 
-/// When sync starts and every 15 minutes while it runs: read and verify the signed list, so a
-/// device added elsewhere is noticed (§15.9). Pairing adds devices that never wait.
-pub(super) struct ListWatch {
-    next: Option<Instant>,
-    in_flight: Option<tokio::task::JoinHandle<()>>,
-}
-
-/// A read that takes longer is dropped; the next one is due 15 minutes later.
-const LIST_READ_LIMIT: Duration = Duration::from_secs(60);
-
-pub(super) const LIST_WATCH_INTERVAL: Duration = Duration::from_secs(15 * 60);
-
-impl ListWatch {
-    pub(super) fn new() -> Self {
-        Self {
-            next: None,
-            in_flight: None,
-        }
-    }
-
-    /// Whether a read is running.
-    #[cfg(test)]
-    pub(super) fn reading(&self) -> bool {
-        self.in_flight.as_ref().is_some_and(|h| !h.is_finished())
-    }
-
-    /// Whether a read is due now, at the first tick and then every interval.
-    pub(super) fn due(&mut self, now: Instant) -> bool {
-        if self.next.is_some_and(|next| now < next) {
-            return false;
-        }
-        self.next = Some(now + LIST_WATCH_INTERVAL);
-        true
-    }
-
-    /// Starts a read when one is due and none is running. Never waits on the network, so a
-    /// relay that stops answering can't hold up the sync loop, sign-out or turning sync off.
-    pub(super) fn tick(&mut self, rt: &tokio::runtime::Runtime, now: Instant) {
-        if self.in_flight.as_ref().is_some_and(|h| !h.is_finished()) {
-            return;
-        }
-        if !self.due(now) {
-            return;
-        }
-        self.in_flight = Some(rt.spawn(async {
-            match tokio::time::timeout(LIST_READ_LIMIT, read_list()).await {
-                Ok(Err(e)) => tracing::warn!("sync: couldn't check the device list: {e}"),
-                Err(_) => tracing::warn!("sync: checking the device list took too long"),
-                Ok(Ok(())) => {}
-            }
-        }));
-    }
-}
-
+#[cfg(test)]
 pub(super) async fn read_list() -> Result<(), String> {
-    let Some(mut session) = load_session()? else {
-        return Ok(());
-    };
-    let vault_key = session.vault_key()?;
-    reanchor_roster(&mut session, &vault_key).await?;
-    recovery_code::remember_after_joining(&session).await;
-    Ok(())
+    yapstack_sync_client::device_watch::read_list(&DesktopStore, drain_host().after_list_read).await
 }

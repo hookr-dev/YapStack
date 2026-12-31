@@ -8,6 +8,7 @@ use uuid::Uuid;
 use yapstack_common::auth::DeviceInfo;
 
 use crate::cache::load_session;
+use crate::remembered::mark_removed;
 use crate::renewal::*;
 use crate::secrets::SessionStore;
 use crate::status::*;
@@ -86,13 +87,12 @@ async fn hold_drain_while_removed(
 pub async fn hold_drain_or_end_while_removed(
     app: &RenewalHost<impl SessionStore, impl Fn(&Session, &str)>,
     recheck_every: Duration,
-    mark_removed: impl Fn(&Session) -> Result<(), String>,
     stop: &AtomicBool,
 ) -> Result<(), String> {
     let held = hold_drain_while_removed(app, recheck_every, stop).await;
     if held.is_err() {
         if let Ok(Some(s)) = load_session(&app.store) {
-            let _ = mark_removed(&s);
+            let _ = mark_removed(&app.store, &s);
         }
         expire_session_terminally(&app.store);
     }
