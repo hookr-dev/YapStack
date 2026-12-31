@@ -54,7 +54,8 @@ jobs:
       - name: Repo-hygiene checks
         # The MECHANICAL list in scripts/check-changed.mjs, the same one
         # `pnpm check` runs: the path-scope test, Tauri version alignment,
-        # lockfile singletons and numbered-ledger uniqueness.
+        # lockfile singletons, numbered-ledger uniqueness and no app with
+        # `sync-e2e`.
         run: node scripts/check-changed.mjs --mechanical
 
       - name: Check changelog fragments
@@ -195,15 +196,14 @@ jobs:
         # sign-in's token runs out. Only tests may have it, through `[dev-dependencies]`, which
         # this leaves out. `--target all` includes dependencies for other systems.
         # `sync-e2e` is for the two-device scenarios: with it the app makes pairing codes for a
-        # relay on this computer. Nothing that builds an app may name it, and no feature an app has
-        # may turn it on.
+        # relay on this computer. scripts/check-scenario-feature.mjs, which runs on every PR, looks for it in
+        # whatever builds an app; this looks at the features an app really gets.
         run: |
           tree=$(cargo tree --locked --workspace --features yapstack-desktop/sync,yapstack-mobile-ffi/full,yapstack-mobile-ffi/sync \
             -e normal,build --target all --prefix none -f '{p} [{f}]' | grep -E '^yapstack-(sync-client|desktop) ')
           echo "$tree"
           grep -q '^yapstack-desktop .*sync' <<<"$tree"
           if grep -E 'test-support|sync-e2e' <<<"$tree"; then exit 1; fi
-          if git grep -n 'sync-e2e' -- .github scripts '*package.json' '*tauri*.json' '*.sh' ':!.github/workflows/ci-checks.yml'; then exit 1; fi
 
       - name: Clippy (desktop, schema and sync client, sync)
         run: cargo clippy -p yapstack-desktop -p yapstack-schema -p yapstack-sync-client --features yapstack-desktop/sync --all-targets -- -D warnings
