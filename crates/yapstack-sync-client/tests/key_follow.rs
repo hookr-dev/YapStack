@@ -949,7 +949,7 @@ fn a_removed_device_stops_a_change_unless_the_furthest_list_has_it_again() {
     /// The anchor that has the other device as removed, at counter 7, and the one that has it as
     /// a member, at counter 8.
     type Arrange = fn(&Store, &AccountAnchor, &AccountAnchor);
-    let cases: [(&str, bool, Arrange); 14] = [
+    let cases: [(&str, bool, Arrange); 15] = [
         ("removed, nothing since", false, |store, gone, _| {
             update_session(store, |s| s.roster_counter = 7).unwrap();
             put_anchor(store, 0, gone);
@@ -1003,6 +1003,23 @@ fn a_removed_device_stops_a_change_unless_the_furthest_list_has_it_again() {
                     s.roster_fingerprint.clone_from(&gone.roster_fingerprint);
                 })
                 .unwrap();
+            },
+        ),
+        (
+            "only another account's list has devices",
+            false,
+            |store, gone, back| {
+                let bare = change(gone, |a| {
+                    a.members = None;
+                    a.roster_counter = back.roster_counter;
+                    a.roster_fingerprint.clone_from(&back.roster_fingerprint);
+                });
+                put_anchor(store, 0, &bare);
+                put_anchor(
+                    store,
+                    1,
+                    &change(back, |a| a.tenant_id = Uuid::from_u128(1)),
+                );
             },
         ),
         ("two lists with one counter", false, |store, gone, _| {
