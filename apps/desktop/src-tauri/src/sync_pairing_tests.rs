@@ -2166,6 +2166,7 @@ async fn unreadable_storage_sends_nothing() {
     let _slot = tests::SESSION_SLOT.lock().await;
     let (url, relay) = serve(relay_with_list());
     trusted_at(&url);
+    let session = load_session().unwrap().unwrap();
     let mailbox = Mailbox::new(&url, &[8; 16], true).unwrap();
     reset_cache_for_test();
     REFUSE_READS.store(true, Ordering::SeqCst);
@@ -2174,12 +2175,16 @@ async fn unreadable_storage_sends_nothing() {
     let password = mailbox.password_wrap("key").await;
     let deadline = Instant::now() + Duration::from_secs(5);
     let read = mailbox.read(1, deadline).await.unwrap_err().0;
+    let uploaded = put_paired_roster(&session, &serde_json::json!({})).await;
     mailbox.cancel().await;
     assert_eq!(
         [opened.as_str(), &wrote, &read],
         [cache::STORAGE_UNREADABLE; 3]
     );
     assert!(matches!(password, PasswordAnswer::Stop(said) if said == cache::STORAGE_UNREADABLE));
+    assert!(
+        matches!(uploaded, Err(Upload::Refused(PairStop(said))) if said == cache::STORAGE_UNREADABLE)
+    );
     assert_eq!(relay.lock().unwrap().requests, 0);
 
     // The sign-in is in memory, and the storage can't be read when it has to be renewed.
@@ -2404,5 +2409,28 @@ async fn a_token_that_ran_out_is_renewed_to_check_the_upload() {
     let renewals = relay.lock().unwrap().renewals.clone();
     assert_eq!(renewals, ["t-refresh"]);
     assert!(matches!(n.await.unwrap(), Ok(Flow::Staged(..))));
+    clear_session().unwrap();
+}
+
+/// The relay took the upload, but T can't save the new list, here because the account's key changed
+/// on this device meanwhile. Then the other device gets no keys.
+#[tokio::test]
+async fn an_upload_that_cannot_be_saved_gets_no_grant() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (at, relay, n) = added_with(|relay| {
+        relay.hook = Some(Box::new(|_, request, _| {
+            if request.starts_with("PUT /devices/roster") {
+                let mut s = load_session().unwrap().unwrap();
+                s.epoch = 1;
+                store_session(&s).unwrap();
+            }
+            None
+        }));
+    })
+    .await;
+    assert_eq!(stopped(at), saved_list::ListRefused::OtherEpoch.sentence());
+    assert_eq!(relay.lock().unwrap().uploads.len(), 1);
+    assert!(!relay.lock().unwrap().slots.contains_key(&5), "no M5");
+    n.abort();
     clear_session().unwrap();
 }

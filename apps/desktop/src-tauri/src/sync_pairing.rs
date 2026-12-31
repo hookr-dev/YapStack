@@ -1389,7 +1389,7 @@ pub(super) fn accepted_from(
     })
 }
 
-enum Upload {
+pub(super) enum Upload {
     /// The list changed since T read it.
     Changed,
     OtherAccount,
@@ -1398,7 +1398,10 @@ enum Upload {
     Refused(PairStop),
 }
 
-async fn put_paired_roster(session: &Session, body: &serde_json::Value) -> Result<(), Upload> {
+pub(super) async fn put_paired_roster(
+    session: &Session,
+    body: &serde_json::Value,
+) -> Result<(), Upload> {
     let http = pair_http().map_err(|e| Upload::Refused(PairStop(e)))?;
     let send = || async {
         let bearer = bearer_of(session).map_err(Upload::Refused)?;
