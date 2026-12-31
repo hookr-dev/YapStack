@@ -538,6 +538,7 @@ fn merge_waits_out_a_concurrent_writer_instead_of_failing() {
 
     // The app's writer holds the write lock for a beat, then commits.
     let writer_path = path.clone();
+    let (lock, locked) = std::sync::mpsc::channel();
     let writer = std::thread::spawn(move || {
         let w = Connection::open(&writer_path).unwrap();
         w.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
@@ -545,10 +546,13 @@ fn merge_waits_out_a_concurrent_writer_instead_of_failing() {
             .unwrap();
         w.execute_batch("BEGIN IMMEDIATE;").unwrap();
         w.execute("INSERT INTO app_t(id) VALUES(1)", []).unwrap();
+        lock.send(()).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(300));
         w.execute_batch("COMMIT;").unwrap();
     });
-    std::thread::sleep(std::time::Duration::from_millis(50));
+    locked
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("the writer never took the lock");
 
     // The merge must WAIT for the writer and then apply — never fail on contention.
     let (applied, quarantined) = merge_changeset(dst.conn(), &cs).unwrap();

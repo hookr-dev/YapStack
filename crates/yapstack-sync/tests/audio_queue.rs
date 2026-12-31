@@ -441,6 +441,7 @@ fn backfill_walk_completes_once_contention_clears() {
     // busy_timeout, then releases it.
     let holding = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let release = holding.clone();
+    let (lock, locked) = std::sync::mpsc::channel();
     let holder = std::thread::spawn(move || {
         writer.execute_batch("BEGIN IMMEDIATE;").unwrap();
         writer
@@ -449,13 +450,16 @@ fn backfill_walk_completes_once_contention_clears() {
                 [],
             )
             .unwrap();
+        lock.send(()).unwrap();
         while release.load(std::sync::atomic::Ordering::SeqCst) {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         writer.execute_batch("COMMIT;").unwrap();
     });
-    // Let the holder actually take the lock, then release it while the walk is retrying.
-    std::thread::sleep(std::time::Duration::from_millis(50));
+    // Once the holder has the lock, release it while the walk is retrying.
+    locked
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("the holder never took the lock");
     let releaser = holding.clone();
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(250));
