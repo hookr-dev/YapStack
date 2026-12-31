@@ -976,7 +976,9 @@ dictation_history.id`.
   pass covers every local part.
 - Uploader: one blob at a time, seal to a temp file beside the DB, content-address,
   `POST /audio/presign` (existence-checked; a dead PUT yields a fresh URL, never a
-  phantom done), streaming PUT with pinned length. States `pending → sealing →
+  phantom done), streaming PUT with pinned length, then the same presign again: a recording is
+  `done` only once the relay says `already_exists`. Asking again with the same hash reserves
+  nothing. States `pending → sealing →
   uploading → done | failed`; in-flight rows re-arm and failed rows retry at start and
   via **Retry** in settings. Deleted parts drop silently.
 - **A failure that can pass** puts the recording back to `pending` and pauses the whole lane:
@@ -991,9 +993,14 @@ dictation_history.id`.
 - **Everything else** (a refusal, a full relay, a local file error) fails that recording after one
   try, and the next one goes. So does a redirect from storage: uploads follow none, and only a 2xx
   means that the recording was stored.
+- **An upload that the relay doesn't see** is a failure that can pass. The next try asks before it
+  sends anything, so a file that shows up late isn't sent twice. After 5 uploads without the file
+  showing up the recording is marked failed, whatever its size, and the pauses stay long for the
+  next one. A relay that can't reach its own storage gives the same answer as a missing file.
 - **The sealed file is kept between tries**, in `audio-upload-tmp/`. A second one is kept for a
-  recording that went behind the others, so that taking turns seals nothing again. Sealing again
-  gives a new hash, which the relay counts against the quotas as another upload. With the same
+  recording that went behind the others, so two that keep failing can take turns without being
+  sealed again. With more, each is sealed again when its turn comes. Sealing again gives a new
+  hash, which the relay counts against the quotas as another upload. With the same
   hash, the presign also shows cheaply that the relay is back, and finds an upload whose answer was
   lost. It is dropped if the recording, its key or the account changed, if less than 256 MiB is
   free, and when the lane stops; a start sweeps what a crash left.
@@ -1005,6 +1012,14 @@ dictation_history.id`.
   tries; a larger one gets 5, because a single drop says little.
 - A `recheck` (§6.4.1) follows the same pauses. A refusal stops all of them until the next start or
   **Retry**, and they are shown as failed.
+- **Earlier uploads are checked once per device**, because `done` used to need no confirmation. When
+  nothing is left to upload, no session is recording or saving, and sync isn't failing, the
+  uploader asks about one `done` recording every 2 s, in the order of their ids. The last one asked
+  about is in `_yapstack_sync_meta` (`audio_uploads_checked_through`, `all` at the end), so a restart
+  goes on from there. They stay `done` meanwhile. A missing one goes back to `pending`, but only if
+  the relay sees one of the 3 latest other uploads at that moment: otherwise it may not be able to
+  look, and sending the library again would use up the quotas. Without that proof, or after a
+  refusal, the check rests until the next confirmed upload or start.
 - Replacing a recording: a retry after a restart or a change seals afresh, so it has a new hash
   and nothing announces its PUT. The relay keeps serving the part's existing blob and holds the
   new one as pending (`audio_objects.pending_sha256`). It switches, and releases the old

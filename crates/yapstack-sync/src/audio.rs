@@ -60,6 +60,10 @@ pub const PRIORITY_BACKFILL: i64 = 1;
 
 const WALK_DONE_KEY: &str = "audio_backfill_walk_completed_at";
 
+/// How far [`Uploader::check_one`] has come: the last part, or [`ALL_CHECKED`].
+const CHECKED_KEY: &str = "audio_uploads_checked_through";
+const ALL_CHECKED: &str = "all";
+
 /// Total attempts (first try + retries) a background-lane DB write makes before giving up
 /// on a BUSY/locked database. See [`with_busy_retry`].
 const BUSY_RETRY_ATTEMPTS: u32 = 5;
@@ -206,6 +210,8 @@ pub enum DrainStep {
     DroppedDeleted { part_id: String },
     /// The relay was asked whether it still has an uploaded blob. If not, it's queued again.
     Rechecked { part_id: String, present: bool },
+    /// The same for one that isn't in the `recheck` state; see [`Uploader::check_one`].
+    Checked { part_id: String, present: bool },
     /// Trying again won't help. The entry is marked `failed` and surfaced via [`lane_status`];
     /// for a recheck, all of them stop instead ([`StuckUploads::Rechecks`]).
     Failed { part_id: String, error: String },
@@ -831,7 +837,10 @@ const HIDDEN_FOR: Duration = Duration::from_secs(8 + 16 + 32 + 64);
 /// Whether trying again later can help, with nothing changed on this device.
 fn is_passing(e: &SyncError) -> bool {
     match e {
-        SyncError::Network(_) | SyncError::Unauthorized | SyncError::RateLimited { .. } => true,
+        SyncError::Network(_)
+        | SyncError::Unauthorized
+        | SyncError::RateLimited { .. }
+        | SyncError::NotStored => true,
         SyncError::UploadCut { error, .. } => is_passing(error),
         SyncError::Http(e) => match e.status().map(|s| s.as_u16()) {
             Some(status) => status == 408 || (status >= 500 && status != 507),
@@ -880,12 +889,21 @@ pub struct Uploader {
     /// The recording that failed last while the relay and its storage could be reached, and how
     /// often in a row.
     failing: Option<(String, u32)>,
-    /// For each recording that failed, how often and how many bytes were sent, since it was
-    /// first tried or the user asked to try again.
-    spent: HashMap<String, (u32, u64)>,
+    /// For each recording that failed, since it was first tried or the user asked to try again.
+    spent: HashMap<String, Spent>,
     /// Recordings that failed [`TRIES`] times. They go after all others, and take turns.
     behind: VecDeque<String>,
     recheck_refused: bool,
+    /// [`Uploader::check_one`] has nothing to do until the next confirmed upload.
+    check_rests: bool,
+}
+
+#[derive(Default)]
+struct Spent {
+    tries: u32,
+    /// How many of them the storage took, without the relay seeing the file there.
+    not_stored: u32,
+    bytes: u64,
 }
 
 impl Uploader {
@@ -949,8 +967,23 @@ impl Uploader {
             .query_map([], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
         for part_id in gone {
-            delete_entry(conn, &part_id)?;
-            self.forget(&part_id);
+            self.drop_entry(conn, &part_id)?;
+        }
+        Ok(())
+    }
+
+    fn drop_entry(&mut self, conn: &Connection, part_id: &str) -> Result<(), SyncError> {
+        delete_entry(conn, part_id)?;
+        self.forget(part_id);
+        // What failed is gone, so the next recording starts afresh.
+        let waiting: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM _yapstack_audio_upload_queue \
+             WHERE state NOT IN ('done','failed'))",
+            [],
+            |r| r.get(0),
+        )?;
+        if !waiting {
+            self.relay_is_back();
         }
         Ok(())
     }
@@ -987,8 +1020,7 @@ impl Uploader {
         // Deleted-part entries are dropped SILENTLY (D9). "Part row" here is the source row in
         // EITHER session_audio_parts or dictation_history (S3 dictation fold-in).
         if !part_source_exists(conn, &part_id)? {
-            delete_entry(conn, &part_id)?;
-            self.forget(&part_id);
+            self.drop_entry(conn, &part_id)?;
             return Ok(DrainStep::DroppedDeleted { part_id });
         }
 
@@ -1003,6 +1035,7 @@ impl Uploader {
                 self.forget(&part_id);
                 self.relay_is_back();
                 self.failing = None;
+                self.check_rests &= recheck;
                 Ok(step)
             }
             Err(e @ SyncError::Sqlite(_)) if recheck => Err(e),
@@ -1021,6 +1054,87 @@ impl Uploader {
                 } else {
                     self.give_up(conn, part_id, &e)
                 }
+            }
+        }
+    }
+
+    /// Ask the relay about one recording that is marked uploaded, each once per device: until
+    /// uploads were confirmed, one could be marked although the storage doesn't have it. One that
+    /// is missing is queued again. The place reached is saved, so a restart goes on from there.
+    /// `None` when there is nothing to ask for now.
+    ///
+    /// # Errors
+    /// Only sqlite/queue-bookkeeping errors propagate.
+    pub async fn check_one<T: SyncTransport + ?Sized>(
+        &mut self,
+        conn: &Connection,
+        transport: &T,
+    ) -> Result<Option<DrainStep>, SyncError> {
+        if self.check_rests {
+            return Ok(None);
+        }
+        let through = crate::state::get_meta(conn, CHECKED_KEY)?.unwrap_or_default();
+        let next: Option<String> = if through == ALL_CHECKED {
+            None
+        } else {
+            conn.query_row(
+                "SELECT part_id FROM _yapstack_audio_upload_queue \
+                 WHERE state='done' AND part_id > ?1 ORDER BY part_id LIMIT 1",
+                [&through],
+                |r| r.get(0),
+            )
+            .optional()?
+        };
+        let checked = |through: &str| {
+            with_busy_retry("mark_upload_checked", || {
+                crate::state::set_meta(conn, CHECKED_KEY, through)
+            })
+        };
+        let Some(part_id) = next else {
+            self.check_rests = true;
+            if through != ALL_CHECKED {
+                checked(ALL_CHECKED)?;
+            }
+            return Ok(None);
+        };
+        if !part_source_exists(conn, &part_id)? {
+            delete_entry(conn, &part_id)?;
+            return Ok(Some(DrainStep::DroppedDeleted { part_id }));
+        }
+        match is_stored(conn, transport, &part_id).await {
+            Ok(Some(present)) => {
+                self.forget(&part_id);
+                self.relay_is_back();
+                if !present {
+                    with_busy_retry("queue_missing_upload", || {
+                        set_state(conn, &part_id, UploadState::Pending)
+                    })?;
+                }
+                checked(&part_id)?;
+                Ok(Some(DrainStep::Checked { part_id, present }))
+            }
+            Ok(None) => {
+                self.check_rests = true;
+                tracing::warn!(
+                    target: "yapstack::sync",
+                    lane = "audio",
+                    "the relay sees none of the recordings asked about in its storage; the check \
+                     of earlier uploads waits for the next upload"
+                );
+                Ok(None)
+            }
+            Err(e @ SyncError::Sqlite(_)) => Err(e),
+            Err(e) if is_passing(&e) => self
+                .try_later(conn, part_id, true, Path::new(""), &e)
+                .map(Some),
+            Err(e) => {
+                self.check_rests = true;
+                tracing::warn!(
+                    target: "yapstack::sync",
+                    lane = "audio",
+                    "the relay refused the check of earlier uploads: {e}"
+                );
+                Ok(None)
             }
         }
     }
@@ -1104,10 +1218,15 @@ impl Uploader {
         let limited = matches!(cause, SyncError::RateLimited { .. });
         let answered = matches!(cause, SyncError::Http(_)) || (sent > 0 && !limited);
         if answered || sent > 0 {
-            let (tries, bytes) = self.spent.entry(part_id.clone()).or_default();
-            *tries += 1;
-            *bytes += sent;
-            if *tries >= TRIES && *bytes >= DATA_FOR_FAILURES {
+            let spent = self.spent.entry(part_id.clone()).or_default();
+            spent.tries += 1;
+            spent.bytes += sent;
+            spent.not_stored += u32::from(matches!(cause, SyncError::NotStored));
+            if spent.not_stored >= TRIES {
+                // The pauses stay long, as the next recording may go the same way.
+                return self.give_up(conn, part_id, e);
+            }
+            if spent.tries >= TRIES && spent.bytes >= DATA_FOR_FAILURES {
                 self.relay_is_back();
                 return self.give_up(conn, part_id, e);
             }
@@ -1195,14 +1314,15 @@ impl Uploader {
         set_sealed(conn, &entry.part_id, &sealed.sha256, sealed.size)?;
 
         // Existence-checked presign (D8): `already_exists` → done, no bytes moved.
-        let resp = transport
-            .presign_audio(
+        let ask = || {
+            transport.presign_audio(
                 &sealed.sha256,
                 sealed.size,
                 &entry.part_id,
                 &entry.session_id,
             )
-            .await?;
+        };
+        let resp = ask().await?;
         if !resp.already_exists {
             let url = resp.upload_url.ok_or_else(|| {
                 SyncError::Transport("audio presign returned no upload_url".into())
@@ -1210,6 +1330,16 @@ impl Uploader {
             transport
                 .put_audio(&url, sealed.file.path(), sealed.size)
                 .await?;
+            // Only the relay can tell that the file is where others will get it.
+            let error = match ask().await {
+                Ok(there) if there.already_exists => None,
+                Ok(_) => Some(SyncError::NotStored),
+                Err(e) => Some(e),
+            };
+            if let Some(error) = error.map(Box::new) {
+                let sent = sealed.size;
+                return Err(SyncError::UploadCut { sent, error });
+            }
         }
         set_state(conn, &entry.part_id, UploadState::Done)?;
         Ok(DrainStep::Uploaded {
@@ -1217,6 +1347,49 @@ impl Uploader {
             already_exists: resp.already_exists,
         })
     }
+}
+
+/// Ask the relay for an uploaded recording under the hash it was uploaded with.
+async fn ask_about<T: SyncTransport + ?Sized>(
+    conn: &Connection,
+    transport: &T,
+    part_id: &str,
+) -> Result<bool, SyncError> {
+    let (sha256, size, session_id): (String, i64, String) = conn.query_row(
+        "SELECT sha256, size_bytes, session_id FROM _yapstack_audio_upload_queue \
+         WHERE part_id=?1",
+        [part_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let size = size.max(0) as u64;
+    let answer = transport.presign_audio(&sha256, size, part_id, &session_id);
+    Ok(answer.await?.already_exists)
+}
+
+/// Whether the storage has an uploaded recording. A relay that can't look in its storage says no
+/// as well, so a no only counts if the relay sees one of the latest other uploads. `None` if it
+/// sees none.
+async fn is_stored<T: SyncTransport + ?Sized>(
+    conn: &Connection,
+    transport: &T,
+    part_id: &str,
+) -> Result<Option<bool>, SyncError> {
+    if ask_about(conn, transport, part_id).await? {
+        return Ok(Some(true));
+    }
+    let others: Vec<String> = conn
+        .prepare(
+            "SELECT part_id FROM _yapstack_audio_upload_queue WHERE state='done' AND part_id<>?1 \
+             ORDER BY updated_at DESC LIMIT 3",
+        )?
+        .query_map([part_id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    for other in others {
+        if part_source_exists(conn, &other)? && ask_about(conn, transport, &other).await? {
+            return Ok(Some(ask_about(conn, transport, part_id).await?));
+        }
+    }
+    Ok(None)
 }
 
 /// Ask the relay about one `recheck` entry. A presign for the hash it was uploaded under also
@@ -1228,22 +1401,9 @@ async fn recheck_part<T: SyncTransport + ?Sized>(
     transport: &T,
     entry: &QueueEntry,
 ) -> Result<DrainStep, SyncError> {
-    let (sha256, size): (String, i64) = conn.query_row(
-        "SELECT sha256, size_bytes FROM _yapstack_audio_upload_queue WHERE part_id=?1",
-        [&entry.part_id],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
     let mut present = false;
     for _ in 0..2 {
-        present |= transport
-            .presign_audio(
-                &sha256,
-                size.max(0) as u64,
-                &entry.part_id,
-                &entry.session_id,
-            )
-            .await?
-            .already_exists;
+        present |= ask_about(conn, transport, &entry.part_id).await?;
         if present {
             break;
         }
