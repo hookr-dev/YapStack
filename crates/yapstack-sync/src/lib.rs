@@ -133,6 +133,12 @@ pub enum SyncError {
     UnsentUnreadable,
     #[error("http error: {0}")]
     Http(#[from] reqwest::Error),
+    /// The storage took a recording, and the relay doesn't see it there.
+    #[error("the relay doesn't see the uploaded recording in its storage")]
+    NotStored,
+    /// The storage took a recording, and neither it nor the relay says whether it's there.
+    #[error("the relay doesn't see the uploaded recording, and its storage doesn't say whether it has it")]
+    NotConfirmed,
     /// HTTP 429 that isn't the relay's `quota_exceeded`, on a recording's way to storage.
     #[error("too many requests")]
     RateLimited {

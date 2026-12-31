@@ -6,14 +6,14 @@ use rusqlite::Connection;
 use std::collections::{HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use yapstack_common::sync::{
     CompletenessResponse, PresignResponse, PullResponse, PushRequest, PushResponse,
 };
 use yapstack_sync::audio::{self, AudioSealContext, DrainStep, StuckUploads, Uploader};
-use yapstack_sync::transport::{HttpTransport, MockRelay, SyncTransport, Timeouts};
+use yapstack_sync::transport::{HttpTransport, MockRelay, StoredAudio, SyncTransport, Timeouts};
 use yapstack_sync::SyncError;
 
 const SESSION: &str = "11111111-1111-4111-8111-111111111111";
@@ -30,6 +30,14 @@ struct Relay {
     /// The hashes asked about, in order.
     hashes: Mutex<Vec<String>>,
     puts: AtomicU64,
+    /// Storage takes a file and says so, but doesn't have it.
+    loses: AtomicBool,
+    /// The relay can't look in its storage, and says a file isn't there.
+    blind: AtomicBool,
+    /// Neither the relay's address for a file nor the storage tells whether it's there.
+    unclear: AtomicBool,
+    /// The next requests for a file at the relay's address for it fail.
+    look: Mutex<VecDeque<SyncError>>,
 }
 
 fn network() -> SyncError {
@@ -74,16 +82,34 @@ impl SyncTransport for Relay {
         {
             return Err(cut(*sent));
         }
-        self.inner
+        let mut answer = self
+            .inner
             .presign_audio(sha256, size, part_id, session_id)
-            .await
+            .await?;
+        if self.blind.load(Ordering::SeqCst) {
+            answer.already_exists = false;
+            answer.upload_url = Some(format!("mock://audio/put/{sha256}"));
+        }
+        Ok(answer)
     }
     async fn put_audio(&self, url: &str, path: &Path, len: u64) -> Result<(), SyncError> {
         self.puts.fetch_add(1, Ordering::SeqCst);
         if let Some(Some(e)) = self.put.lock().unwrap().pop_front() {
             return Err(e);
         }
+        if self.loses.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         self.inner.put_audio(url, path, len).await
+    }
+    async fn stored_audio(&self, part_id: &str) -> Result<StoredAudio, SyncError> {
+        if let Some(e) = self.look.lock().unwrap().pop_front() {
+            return Err(e);
+        }
+        if self.unclear.load(Ordering::SeqCst) {
+            return Ok(StoredAudio::Unclear);
+        }
+        self.inner.stored_audio(part_id).await
     }
 }
 
@@ -201,6 +227,42 @@ impl Lane {
         asked.iter().collect::<HashSet<_>>().len()
     }
 
+    fn asked(&self) -> usize {
+        self.relay.hashes.lock().unwrap().len()
+    }
+
+    fn puts(&self) -> u64 {
+        self.relay.puts.load(Ordering::SeqCst)
+    }
+
+    /// One step of asking again about what was uploaded.
+    async fn check(&mut self) -> Option<DrainStep> {
+        let step = self.uploader.check_one(&self.conn, &self.relay).await;
+        step.unwrap()
+    }
+
+    async fn is_checked(&mut self, n: u128, there: bool) {
+        let part_id = part(n);
+        let present = there;
+        assert_eq!(
+            self.check().await,
+            Some(DrainStep::Checked { part_id, present })
+        );
+    }
+
+    /// The storage no longer has the file of recording `n`.
+    fn lose(&self, n: u128) {
+        let hash: String = self
+            .conn
+            .query_row(
+                "SELECT sha256 FROM _yapstack_audio_upload_queue WHERE part_id=?1",
+                [part(n)],
+                |r| r.get(0),
+            )
+            .unwrap();
+        self.relay.inner.lose_audio_object(&hash);
+    }
+
     fn presign_fails(&self, times: usize) {
         let mut next = self.relay.presign.lock().unwrap();
         next.extend((0..times).map(|_| Some(network())));
@@ -239,6 +301,26 @@ fn server(answers: Vec<Option<(u16, &'static str, String)>>) -> String {
         }
     });
     format!("http://{addr}")
+}
+
+/// An HTTP server that answers one request with `status` and `headers`, and tells what it got.
+fn watched_server(status: u16, headers: String) -> (String, std::sync::mpsc::Receiver<String>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (tell, seen) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut sock, _) = listener.accept().unwrap();
+        let (mut head, mut byte) = (Vec::new(), [0u8; 1]);
+        while !head.ends_with(b"\r\n\r\n") && sock.read(&mut byte).unwrap_or(0) == 1 {
+            head.push(byte[0]);
+        }
+        let _ = tell.send(String::from_utf8_lossy(&head).into_owned());
+        let _ = write!(
+            sock,
+            "HTTP/1.1 {status} X\r\nconnection: close\r\n{headers}\r\n"
+        );
+    });
+    (url, seen)
 }
 
 /// Each kind of failure, from the relay and from its storage, over real HTTP.
@@ -745,4 +827,431 @@ async fn a_kept_file_goes_with_its_recording_with_the_lane_and_when_the_disk_is_
     lane.waits(2).await;
     assert_eq!(lane.sealed_files(), 1);
     lane.uploads(2).await;
+}
+
+/// Storage says it took a file that it doesn't have. A later upload of the same file gets through.
+#[tokio::test]
+async fn an_upload_counts_once_the_relay_sees_the_file() {
+    let mut lane = Lane::with(1);
+    lane.relay.loses = true.into();
+    assert_eq!(lane.waits(1).await, 8);
+    assert_eq!(lane.state(1), "pending");
+
+    lane.relay.loses = false.into();
+    lane.uploads(1).await;
+    assert_eq!(lane.state(1), "done");
+    assert_eq!((lane.puts(), lane.hashes()), (2, 1));
+}
+
+/// The relay or the storage didn't answer after the upload. Both are asked again before anything
+/// is sent again.
+#[tokio::test]
+async fn an_upload_without_a_confirmation_is_not_sent_again() {
+    for relay_is_away in [false, true] {
+        let mut lane = Lane::with(1);
+        if relay_is_away {
+            *lane.relay.presign.lock().unwrap() = [None, Some(network())].into();
+        } else {
+            lane.relay.blind = true.into();
+            lane.relay.look.lock().unwrap().push_back(network());
+        }
+        lane.waits(1).await;
+        assert_eq!(lane.state(1), "pending");
+        lane.uploads(1).await;
+        assert_eq!((lane.puts(), lane.hashes()), (1, 1), "{relay_is_away}");
+    }
+}
+
+/// A relay that can't look in its storage, like alpha.14 with its own settings.
+#[tokio::test]
+async fn an_upload_that_only_the_storage_sees_is_done_at_once() {
+    let mut lane = Lane::with(2);
+    lane.relay.blind = true.into();
+    lane.uploads(1).await;
+    lane.uploads(2).await;
+    assert_eq!((lane.puts(), lane.hashes()), (2, 2));
+    assert_eq!(lane.uploader.stuck(), StuckUploads::None);
+
+    lane.lose(1);
+    lane.is_checked(1, false).await;
+    lane.is_checked(2, true).await;
+    lane.uploads(1).await;
+
+    audio::recheck_uploaded(&lane.conn).unwrap();
+    for _ in 0..2 {
+        let step = lane.step().await;
+        assert!(
+            matches!(step, DrainStep::Rechecked { present: true, .. }),
+            "{step:?}"
+        );
+    }
+    assert_eq!(lane.puts(), 3);
+}
+
+/// Nobody can tell whether the file is there: it isn't sent again, also not after Retry, and it
+/// never ends as failed.
+#[tokio::test]
+async fn an_upload_that_nobody_can_confirm_waits() {
+    let mut lane = Lane::with(1);
+    *lane.relay.put.lock().unwrap() = (0..4).map(|_| Some(cut(100 * MIB))).collect();
+    for _ in 0..4 {
+        lane.waits(1).await;
+    }
+    lane.relay.blind = true.into();
+    lane.relay.unclear = true.into();
+    for _ in 0..12 {
+        lane.waits(1).await;
+    }
+    lane.uploader.retry();
+    assert_eq!(lane.waits(1).await, 8);
+    assert_eq!((lane.state(1).as_str(), lane.puts()), ("pending", 5));
+
+    lane.save(2);
+    for _ in 0..5 {
+        lane.step().await;
+    }
+    assert_eq!(
+        (lane.puts(), lane.hashes()),
+        (6, 2),
+        "others get their turn"
+    );
+
+    lane.relay.unclear = false.into();
+    lane.step().await;
+    lane.step().await;
+    assert_eq!(
+        (lane.state(1), lane.state(2)),
+        ("done".into(), "done".into())
+    );
+    assert_eq!((lane.puts(), lane.hashes()), (6, 2));
+}
+
+/// The storage says later that it doesn't have the file after all.
+#[tokio::test]
+async fn an_upload_that_turns_out_to_be_lost_is_sent_again() {
+    let mut lane = Lane::with(1);
+    lane.relay.loses = true.into();
+    lane.relay.unclear = true.into();
+    lane.waits(1).await;
+    lane.waits(1).await;
+    assert_eq!(lane.puts(), 1);
+    lane.relay.unclear = false.into();
+    lane.waits(1).await;
+    assert_eq!(lane.puts(), 1);
+    lane.relay.loses = false.into();
+    lane.uploads(1).await;
+    assert_eq!((lane.puts(), lane.hashes()), (2, 1));
+}
+
+/// After a restart, a recording that arrived is neither encrypted nor announced again, and one
+/// that didn't, or that changed since, is.
+#[tokio::test]
+async fn an_upload_that_arrived_is_found_after_a_restart() {
+    for (what, sent_again) in [("arrived", false), ("lost", true), ("changed", true)] {
+        let mut lane = Lane::with(1);
+        lane.relay.blind = true.into();
+        lane.relay.unclear = true.into();
+        lane.waits(1).await;
+        lane.uploader = Uploader::default();
+        lane.relay.unclear = false.into();
+        match what {
+            "lost" => lane.lose(1),
+            "changed" => std::fs::write(lane.file(1), "a longer recording").unwrap(),
+            _ => {}
+        }
+        let asked = lane.asked();
+        lane.relay.look.lock().unwrap().push_back(network());
+        lane.waits(1).await;
+        assert_eq!(lane.hashes(), 1 + usize::from(what == "changed"), "{what}");
+        lane.uploads(1).await;
+        let again = u64::from(sent_again);
+        assert_eq!(lane.puts(), 1 + again, "{what}");
+        assert_eq!(lane.hashes() as u64, 1 + again, "{what}");
+        assert_eq!(lane.asked() > asked, sent_again, "{what}");
+        assert_eq!(lane.state(1), "done");
+    }
+}
+
+/// The second question over real HTTP: what each answer means, and that the storage gets a
+/// request for one byte without the sign-in token.
+#[tokio::test]
+async fn a_stored_file_is_looked_for_without_downloading_it() {
+    let hash = "ab".repeat(32);
+    let ask = async |relay: u16, storage: Option<(u16, &'static str)>| {
+        let (url, seen) = match storage {
+            Some((status, headers)) => {
+                let (at, seen) = watched_server(status, headers.into());
+                let to = format!("location: {at}/tenants/1/blobs/{hash}?signature=s3cret\r\n");
+                (watched_server(relay, to).0, Some(seen))
+            }
+            None => (watched_server(relay, String::new()).0, None),
+        };
+        let found = HttpTransport::new(url, "sign-in-token")
+            .stored_audio(&part(1))
+            .await;
+        if let Some(seen) = seen {
+            let head = seen.recv().unwrap().to_lowercase();
+            assert!(head.contains("range: bytes=0-0"), "{head}");
+            assert!(!head.contains("authorization"), "{head}");
+        }
+        assert!(!format!("{found:?}").contains("s3cret"), "{found:?}");
+        found
+    };
+    for (status, headers, means) in [
+        (
+            206,
+            "content-length: 1\r\ncontent-range: bytes 0-0/700\r\n",
+            Some(true),
+        ),
+        // A storage that ignores the range starts to send the whole file.
+        (200, "content-length: 700\r\n", Some(true)),
+        (
+            206,
+            "content-length: 1\r\ncontent-range: bytes 0-0/699\r\n",
+            Some(false),
+        ),
+        (
+            416,
+            "content-length: 0\r\ncontent-range: bytes */0\r\n",
+            Some(false),
+        ),
+        (404, "content-length: 0\r\n", Some(false)),
+        (
+            206,
+            "content-length: 1\r\ncontent-range: bytes 0-0/*\r\n",
+            None,
+        ),
+        (403, "content-length: 0\r\n", None),
+        (503, "content-length: 0\r\n", None),
+    ] {
+        let found = ask(302, Some((status, headers))).await.unwrap();
+        assert_eq!(found.is_upload(&hash, 700), means, "{status} {headers}");
+        assert_eq!(found.is_upload(&"cd".repeat(32), 700), None, "another file");
+    }
+    assert_eq!(ask(404, None).await.unwrap(), StoredAudio::Unlisted);
+    for status in [200, 302, 403, 500] {
+        assert_eq!(
+            ask(status, None).await.unwrap(),
+            StoredAudio::Unclear,
+            "{status}"
+        );
+    }
+    assert!(matches!(ask(401, None).await, Err(SyncError::Unauthorized)));
+    assert!(matches!(
+        ask(429, None).await,
+        Err(SyncError::RateLimited { .. })
+    ));
+    let away = HttpTransport::new("http://127.0.0.1:9", "t")
+        .stored_audio(&part(1))
+        .await;
+    assert!(matches!(away, Err(SyncError::Network(_))), "{away:?}");
+}
+
+/// A storage that never shows a file: one recording ends as failed after five uploads, the pauses
+/// stay long for the next ones, and trying again starts over.
+#[tokio::test]
+async fn a_file_that_never_shows_up_ends_as_failed() {
+    let mut lane = Lane::with(2);
+    lane.relay.loses = true.into();
+    for pause in [8, 16, 32, 64] {
+        assert_eq!(lane.waits(1).await, pause);
+    }
+    lane.is_given_up(1).await;
+    assert_eq!((lane.puts(), lane.hashes()), (5, 1));
+    assert_eq!(lane.waits(2).await, 256);
+
+    lane.relay.loses = false.into();
+    lane.uploads(2).await;
+    audio::retry_failed(&lane.conn).unwrap();
+    lane.uploader.retry();
+    lane.uploads(1).await;
+}
+
+/// Only five in a row are the end.
+#[tokio::test]
+async fn one_missing_file_after_other_failures_is_not_the_end() {
+    let mut lane = Lane::with(1);
+    *lane.relay.put.lock().unwrap() = (0..4).map(|_| Some(cut(1))).collect();
+    for _ in 0..4 {
+        lane.waits(1).await;
+    }
+    lane.relay.loses = true.into();
+    for _ in 0..4 {
+        lane.waits(1).await;
+    }
+    *lane.relay.put.lock().unwrap() = [Some(cut(1))].into();
+    for _ in 0..5 {
+        lane.waits(1).await;
+    }
+    lane.is_given_up(1).await;
+}
+
+/// What was marked uploaded before the relay was asked is asked about once, also across restarts.
+#[tokio::test]
+async fn earlier_uploads_are_checked_once() {
+    let mut lane = Lane::with(4);
+    for n in 1..=4 {
+        lane.uploads(n).await;
+    }
+    lane.lose(2);
+    let (asked, puts) = (lane.asked(), lane.puts());
+    lane.is_checked(1, true).await;
+    assert_eq!(lane.asked() - asked, 1);
+
+    lane.uploader = Uploader::default();
+    lane.is_checked(2, false).await;
+    assert_eq!(lane.state(2), "pending");
+    lane.uploads(2).await;
+    assert_eq!(lane.puts() - puts, 1);
+
+    lane.is_checked(3, true).await;
+    lane.is_checked(4, true).await;
+    assert_eq!(lane.check().await, None);
+    let asked = lane.asked();
+    lane.save(5);
+    lane.uploads(5).await;
+    assert_eq!(lane.asked() - asked, 2);
+    lane.uploader = Uploader::default();
+    assert_eq!(lane.check().await, None);
+    assert_eq!(lane.asked() - asked, 2);
+}
+
+/// "Not there" from a relay that can't look in its storage must not send the library again if the
+/// storage doesn't tell either.
+#[tokio::test]
+async fn a_relay_that_cannot_see_its_storage_is_not_believed() {
+    let mut lane = Lane::with(3);
+    for n in 1..=3 {
+        lane.uploads(n).await;
+    }
+    lane.relay.blind = true.into();
+    lane.relay.unclear = true.into();
+    assert_eq!(lane.check().await, None);
+    let asked = lane.asked();
+    assert_eq!(lane.check().await, None);
+    assert_eq!(lane.asked(), asked, "asked again before anything changed");
+    for n in 1..=3 {
+        assert_eq!(lane.state(n), "done");
+    }
+
+    // An upload that is confirmed shows that the relay can look again.
+    lane.relay.blind = false.into();
+    lane.save(4);
+    lane.uploads(4).await;
+    lane.is_checked(1, true).await;
+}
+
+/// Every earlier file is gone. A new one that is there is enough to tell.
+#[tokio::test]
+async fn an_emptied_storage_is_noticed_after_the_next_upload() {
+    let mut lane = Lane::with(2);
+    for n in 1..=2 {
+        lane.uploads(n).await;
+    }
+    lane.lose(1);
+    lane.lose(2);
+    assert_eq!(lane.check().await, None);
+    lane.save(3);
+    lane.uploads(3).await;
+    lane.is_checked(1, false).await;
+    lane.is_checked(2, false).await;
+}
+
+/// The check pauses while the relay is away and stops after a refusal, and shows neither as a
+/// recording that failed.
+#[tokio::test]
+async fn a_check_pauses_and_stops() {
+    let mut lane = Lane::with(2);
+    for n in 1..=2 {
+        lane.uploads(n).await;
+    }
+    lane.presign_fails(1);
+    let step = lane.check().await;
+    assert!(matches!(step, Some(DrainStep::Waiting { .. })), "{step:?}");
+    *lane.relay.presign.lock().unwrap() = [Some(SyncError::Transport("no".into()))].into();
+    assert_eq!(lane.check().await, None);
+    assert_eq!(lane.check().await, None);
+    assert_eq!(
+        (lane.state(1), lane.state(2)),
+        ("done".into(), "done".into())
+    );
+
+    lane.uploader = Uploader::default();
+    lane.conn
+        .execute("DELETE FROM session_audio_parts WHERE id=?1", [part(1)])
+        .unwrap();
+    let asked = lane.asked();
+    let part_id = part(1);
+    assert_eq!(
+        lane.check().await,
+        Some(DrainStep::DroppedDeleted { part_id })
+    );
+    assert_eq!(lane.asked(), asked);
+    lane.is_checked(2, true).await;
+}
+
+/// The recording is gone from this device too.
+#[tokio::test]
+async fn a_missing_file_without_a_recording_ends_as_failed() {
+    let mut lane = Lane::with(2);
+    lane.uploads(1).await;
+    lane.uploads(2).await;
+    lane.lose(1);
+    std::fs::rename(lane.file(1), lane.dir.path().join("elsewhere")).unwrap();
+    lane.is_checked(1, false).await;
+    lane.is_given_up(1).await;
+}
+
+/// A relay that lost its record of a recording only finds the file when it is asked again.
+#[tokio::test]
+async fn a_forgotten_recording_that_is_still_stored_is_not_missing() {
+    let mut lane = Lane::with(1);
+    lane.uploads(1).await;
+    lane.relay.inner.restore_to(0);
+    lane.save(2);
+    lane.uploads(2).await;
+    lane.is_checked(1, true).await;
+}
+
+/// The only waiting recording failed and was deleted. That says nothing about the next one.
+#[tokio::test]
+async fn a_deleted_recording_takes_its_failures_with_it() {
+    for noticed_by_the_next_step in [false, true] {
+        let mut lane = Lane::with(2);
+        std::fs::rename(lane.file(1), lane.dir.path().join("elsewhere")).unwrap();
+        lane.is_given_up(1).await;
+        lane.presign_fails(5);
+        for _ in 0..5 {
+            lane.waits(2).await;
+        }
+        lane.uploader.waited(Duration::from_secs(200));
+        lane.conn
+            .execute("DELETE FROM session_audio_parts WHERE id=?1", [part(2)])
+            .unwrap();
+        if noticed_by_the_next_step {
+            lane.step().await;
+        } else {
+            lane.uploader.drop_deleted(&lane.conn).unwrap();
+        }
+        lane.save(3);
+        lane.uploader.waited(Duration::from_secs(200));
+        assert_eq!(lane.uploader.stuck(), StuckUploads::None);
+        lane.presign_fails(1);
+        assert_eq!(lane.waits(3).await, 8);
+    }
+}
+
+/// With room for the kept file but not for another recording, the kept one goes first.
+#[tokio::test]
+async fn a_kept_file_makes_room_for_the_next_recording() {
+    let mut lane = Lane::with(2);
+    lane.uploader = Uploader::new(Box::new(|_| Some(256 * MIB + 5)));
+    *lane.relay.put.lock().unwrap() = (0..5).map(|_| Some(cut(1))).collect();
+    for _ in 0..5 {
+        lane.waits(1).await;
+    }
+    assert_eq!(lane.sealed_files(), 1);
+    lane.presign_fails(1);
+    lane.waits(2).await;
+    assert_eq!(lane.sealed_files(), 1);
 }
