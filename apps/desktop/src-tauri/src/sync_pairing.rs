@@ -1092,6 +1092,10 @@ pub(super) fn arrived(
     )
     .ok()?;
     check_relay_counter_matches_signed(served.counter, roster.counter).ok()?;
+    // T has checked a newer list since it sent this one, so the relay is serving an old one.
+    if (roster.counter as i64) < session.roster_counter {
+        return None;
+    }
     let digest: [u8; 32] =
         <sha2::Sha256 as sha2::Digest>::digest(roster::canonical_bytes(&roster).ok()?).into();
     let ours = sent

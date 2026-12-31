@@ -67,8 +67,12 @@ enum Answer {
     ChangedWithout(u128),
 }
 
+/// Sees every request before the relay does and may answer it. `Some(None)` is no reply.
+type Hook = Box<dyn FnMut(&mut Relay, &str, &[u8]) -> Option<Option<Reply>> + Send>;
+
 #[derive(Default)]
 struct Relay {
+    hook: Option<Hook>,
     /// How many it got.
     requests: usize,
     list: Option<(SignedRoster, String)>,
@@ -160,6 +164,13 @@ impl Relay {
 
     fn answer_as(&mut self, request: &str, body: &[u8], bearer: Option<&str>) -> Option<Reply> {
         self.requests += 1;
+        if let Some(mut hook) = self.hook.take() {
+            let reply = hook(self, request, body);
+            self.hook = Some(hook);
+            if let Some(reply) = reply {
+                return reply;
+            }
+        }
         if let Some(reply) = self
             .recovery
             .as_mut()
@@ -929,6 +940,49 @@ async fn a_list_that_is_not_ours_gets_no_grant() {
     clear_session().unwrap();
 }
 
+/// The relay serves a newer list for T's second upload, and then T's first one again.
+#[tokio::test]
+async fn an_older_list_than_the_last_checked_gets_no_grant() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (at, relay, n) = added_with(|relay| {
+        let (mut reads, mut first) = (0, None);
+        relay.hook = Some(Box::new(move |relay, request, body| {
+            if request.starts_with("GET /devices/roster") {
+                reads += 1;
+                // T's base, the check of its first upload, the base of its second, the check of
+                // that.
+                relay.list = Some(match reads {
+                    1 | 2 => signed(&first_list()),
+                    3 => signed(&SignedRoster {
+                        counter: 6,
+                        ..first_list()
+                    }),
+                    _ => first.clone().expect("the first upload"),
+                });
+            } else if request.starts_with("PUT /devices/roster") {
+                if first.is_some() {
+                    let gone = serde_json::json!({ "code": "pair_device_removed" });
+                    return Some(json(409, gone));
+                }
+                let sent: serde_json::Value = serde_json::from_slice(body).unwrap();
+                let list = serde_json::from_value(sent["device_list"].clone()).unwrap();
+                first = Some((list, sent["signature"].as_str().unwrap().to_string()));
+                return Some(None);
+            }
+            None
+        }));
+    })
+    .await;
+    let TrustedPairingDto::Stopped { reason } = &at else {
+        panic!("{at:?}")
+    };
+    assert!(reason.starts_with("That device was removed"), "{reason}");
+    assert!(!relay.lock().unwrap().slots.contains_key(&5), "no M5");
+    assert_eq!(load_session().unwrap().unwrap().roster_counter, 6);
+    n.abort();
+    clear_session().unwrap();
+}
+
 /// What counts as one of T's own uploads when it reads the list again. Each case but the first
 /// differs in one thing, and all of them are among the lists T sent unless it says otherwise.
 #[test]
@@ -998,6 +1052,15 @@ fn only_an_exact_list_with_both_devices_counts_as_arrived() {
     let mut served = serve(&ours);
     served.device_list["devices"][0]["label"] = "Another name".into();
     assert!(took(&both, &served).is_none(), "our signature, other bytes");
+
+    // T has checked the second one since, and the relay serves the first.
+    let newer = Session {
+        roster_counter: 6,
+        ..session.clone()
+    };
+    let took_with_newer = |list| arrived(&both, &serve(list), &newer, &KEY, &device);
+    assert!(took_with_newer(&both[0]).is_none(), "an older list");
+    assert!(took_with_newer(&both[1]).is_some());
 
     let refused = |why: &str, roster: SignedRoster, key: &[u8; 32]| {
         let list = sent(&roster, key);
