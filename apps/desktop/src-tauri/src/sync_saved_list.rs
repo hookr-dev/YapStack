@@ -6,7 +6,7 @@ pub(super) use yapstack_sync_client::remembered::anchor_account_name;
 use yapstack_sync_client::saved_list;
 pub use yapstack_sync_client::saved_list::RefusedDeviceListDto;
 pub(super) use yapstack_sync_client::saved_list::{
-    accept_refused_list, refused_device_list, PairedAccountRefused,
+    accept_refused_list, refused_device_list, ListNotRead, PairedAccountRefused,
 };
 #[cfg(test)]
 pub(super) use yapstack_sync_client::saved_list::{ListRefused, ServedDeviceMark};
@@ -82,6 +82,13 @@ pub(super) async fn reanchor_roster(
     vault_key: &[u8; 32],
 ) -> Result<SignedRoster, String> {
     saved_list::reanchor_roster(&DesktopStore, session, vault_key).await
+}
+
+pub(super) async fn read_and_save_list(
+    session: &mut Session,
+    vault_key: &[u8; 32],
+) -> Result<SignedRoster, ListNotRead> {
+    saved_list::read_and_save_list(&DesktopStore, session, vault_key).await
 }
 
 pub(super) fn save_uploaded_list(

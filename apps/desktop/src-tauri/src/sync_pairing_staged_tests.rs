@@ -550,21 +550,13 @@ async fn the_anchor_rules_for_a_paired_account() {
 fn the_grant_uses_the_entry_on_the_accepted_list() {
     let mut list = first_list();
     list.devices.push(entry(N_ID, &[8; 32]));
-    let claimed = pc::AcceptedRoster {
-        client_id: *Uuid::from_u128(N_ID).as_bytes(),
-        public_key: public_key(&N_SEED),
-        roster_signature: [0; 64],
-    };
-    // The key on the list, not the one claimed: the grant then refuses a key that differs.
-    let read = accepted_from(&list, claimed).unwrap();
+    // The key on the list: the grant then refuses one that isn't the paired device's.
+    let read = accepted_from(&list, Uuid::from_u128(N_ID), [5; 64]).unwrap();
+    assert_eq!(read.client_id, *Uuid::from_u128(N_ID).as_bytes());
     assert_eq!(read.public_key, public_key(&[8; 32]));
+    assert_eq!(read.roster_signature, [5; 64]);
     // Missing from the list: no grant.
-    let missing = pc::AcceptedRoster {
-        client_id: *Uuid::from_u128(40).as_bytes(),
-        public_key: public_key(&N_SEED),
-        roster_signature: [0; 64],
-    };
-    assert!(accepted_from(&list, missing).is_err());
+    assert!(accepted_from(&list, Uuid::from_u128(40), [0; 64]).is_err());
 }
 
 // ----- From the review of #347 -----
