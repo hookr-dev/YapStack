@@ -18,7 +18,7 @@ const SOURCES = import.meta.glob<string>(
 
 /** How many sentences the sources below hold. Change it when you add or remove one. If it fell
  *  because code moved to another file, read that file here too. */
-const EXPECTED = 84;
+const EXPECTED = 88;
 
 /** The sentences the source writes for people, read from it so that new or reworded ones are
  *  covered: string literals that end with a full stop, outside tests, comments and logs. */
