@@ -2417,20 +2417,186 @@ async fn a_token_that_ran_out_is_renewed_to_check_the_upload() {
 #[tokio::test]
 async fn an_upload_that_cannot_be_saved_gets_no_grant() {
     let _slot = tests::SESSION_SLOT.lock().await;
+    let other_epoch = saved_list::ListRefused::OtherEpoch.sentence();
+    for (new_key, why) in [(false, other_epoch), (true, MAKE_A_NEW_CODE)] {
+        let (at, relay, n) = added_with(|relay| {
+            relay.hook = Some(Box::new(move |_, request, _| {
+                if request.starts_with("PUT /devices/roster") {
+                    let mut s = load_session().unwrap().unwrap();
+                    s.epoch = 1;
+                    if new_key {
+                        s.vault_key_b64 = B64.encode(NEW_KEY);
+                    }
+                    store_session(&s).unwrap();
+                }
+                None
+            }));
+        })
+        .await;
+        assert_eq!(stopped(at), why);
+        assert_eq!(relay.lock().unwrap().uploads.len(), 1);
+        assert!(!relay.lock().unwrap().slots.contains_key(&5), "no M5");
+        let s = load_session().unwrap().unwrap();
+        assert!(paired_numbers(&s).is_empty(), "nothing is kept of it");
+        n.abort();
+        clear_session().unwrap();
+    }
+}
+
+const NEW_KEY: [u8; 32] = [8; 32];
+
+/// Another command on T has just taken the account's new key, under which the relay's list now is.
+fn key_changed(relay: &mut Relay, epoch: u32, devices: Vec<RosterDeviceEntry>) {
+    let mut list = relay.list.as_ref().unwrap().0.clone();
+    (list.vault_key_epoch, list.counter) = (epoch, list.counter + 1);
+    list.devices = devices;
+    let (_, signature, _) = sign_roster_for_upload(&list, &NEW_KEY).unwrap();
+    relay.list = Some((list, signature));
+    take_new_key(epoch);
+}
+
+fn take_new_key(epoch: u32) {
+    let mut s = load_session().unwrap().unwrap();
+    (s.vault_key_b64, s.epoch) = (B64.encode(NEW_KEY), epoch);
+    store_session(&s).unwrap();
+}
+
+/// What `GET /devices/roster` answers now.
+fn list_now(relay: &Relay) -> Option<Option<Reply>> {
+    let (list, signature) = relay.list.as_ref().unwrap();
+    Some(json(
+        200,
+        serde_json::json!({
+            "device_list": list, "signature": signature,
+            "counter": list.counter, "vault_key_epoch": list.vault_key_epoch,
+        }),
+    ))
+}
+
+/// Another command on T follows a key change while it adds a device. The pairing stops: it neither
+/// goes on under the new key nor hands it out.
+#[tokio::test]
+async fn a_key_change_ends_the_pairing() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let t = || vec![entry(1, &T_SEED)];
+    // Before T reads the list. The key alone may be another one.
+    for epoch in [0, 1] {
+        let (at, relay, n) = added_with(|relay| key_changed(relay, epoch, t())).await;
+        assert_eq!(stopped(at), MAKE_A_NEW_CODE, "epoch {epoch}");
+        assert!(relay.lock().unwrap().uploads.is_empty());
+        n.abort();
+    }
+    // While T reads the list for its first or second upload.
+    for (answers, read) in [(vec![], 1), (vec![Answer::Changed], 2)] {
+        let (at, relay, n) = added_with(|relay| {
+            relay.answers = answers;
+            let mut reads = 0;
+            relay.hook = Some(Box::new(move |relay, request, _| {
+                if !request.starts_with("GET /devices/roster") {
+                    return None;
+                }
+                reads += 1;
+                if reads != read {
+                    return None;
+                }
+                let before = list_now(relay);
+                key_changed(relay, 1, vec![entry(1, &T_SEED)]);
+                before
+            }));
+        })
+        .await;
+        assert_eq!(stopped(at), MAKE_A_NEW_CODE, "read {read}");
+        assert_eq!(relay.lock().unwrap().uploads.len(), read - 1);
+        assert!(!relay.lock().unwrap().slots.contains_key(&5), "no M5");
+        n.abort();
+    }
+    // While T looks whether an upload without an answer arrived. It doesn't look again.
+    for change_at in [1, 2] {
+        let reads = Arc::new(Mutex::new(0));
+        let counted = reads.clone();
+        let (at, relay, n) = added_with(|relay| {
+            relay.answers = vec![Answer::ReplyLost];
+            relay.hook = Some(Box::new(move |relay, request, _| {
+                if relay.uploads.is_empty() || !request.starts_with("GET /devices/roster") {
+                    return None;
+                }
+                let mut reads = counted.lock().unwrap();
+                *reads += 1;
+                if *reads == change_at {
+                    take_new_key(1);
+                }
+                Some(json(503, serde_json::json!({})))
+            }));
+        })
+        .await;
+        assert_eq!(stopped(at), MAKE_A_NEW_CODE, "check {change_at}");
+        assert_eq!(*reads.lock().unwrap(), change_at);
+        assert!(!relay.lock().unwrap().slots.contains_key(&5), "no M5");
+        n.abort();
+    }
+    clear_session().unwrap();
+}
+
+/// Another device removed N, which changed the key, and T followed. The pairing that was open
+/// doesn't put N back on the list.
+#[tokio::test]
+async fn a_pairing_from_before_a_removal_adds_nobody_back() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let mut both = first_list();
+    both.counter += 1;
+    both.devices.push(entry(N_ID, &N_SEED));
+    let (url, relay) = serve(Relay {
+        list: Some(signed(&both)),
+        ..Default::default()
+    });
+    trusted_at(&url);
+    let (number, session_id, n) = until_number(&url).await;
+    compare_number(&number).await.unwrap();
+    key_changed(&mut relay.lock().unwrap(), 1, vec![entry(1, &T_SEED)]);
+    let at = add_device(checked(session_id)).await.unwrap();
+    assert_eq!(stopped(at), MAKE_A_NEW_CODE);
+    {
+        let relay = relay.lock().unwrap();
+        assert!(relay.uploads.is_empty());
+        assert!(!relay.slots.contains_key(&5), "no M5");
+    }
+    n.abort();
+    clear_session().unwrap();
+}
+
+/// The key changes once the new list is saved, right before the grant is made.
+#[tokio::test]
+async fn a_key_change_right_before_the_grant_stops_it() {
+    let _slot = tests::SESSION_SLOT.lock().await;
     let (at, relay, n) = added_with(|relay| {
         relay.hook = Some(Box::new(|_, request, _| {
             if request.starts_with("PUT /devices/roster") {
-                let mut s = load_session().unwrap().unwrap();
-                s.epoch = 1;
-                store_session(&s).unwrap();
+                let (holds, held) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _held = hold_trusted();
+                    holds.send(()).unwrap();
+                    let before = first_list().counter as i64;
+                    for _ in 0..1000 {
+                        if load_session().unwrap().unwrap().roster_counter != before {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    // T's own check after saving the list comes first.
+                    std::thread::sleep(Duration::from_millis(200));
+                    take_new_key(1);
+                });
+                held.recv().unwrap();
             }
             None
         }));
     })
     .await;
-    assert_eq!(stopped(at), saved_list::ListRefused::OtherEpoch.sentence());
-    assert_eq!(relay.lock().unwrap().uploads.len(), 1);
-    assert!(!relay.lock().unwrap().slots.contains_key(&5), "no M5");
+    assert_eq!(stopped(at), MAKE_A_NEW_CODE);
+    let relay = relay.lock().unwrap();
+    assert_eq!(relay.uploads.len(), 1);
+    assert!(!relay.slots.contains_key(&5), "no M5");
+    drop(relay);
     n.abort();
     clear_session().unwrap();
 }
