@@ -891,8 +891,12 @@ mod tests {
             is_running(&*self.audio.lock().await, self.source)
         }
 
+        /// The device the stream runs on, `None` while it is down.
         async fn bound(&self) -> Option<String> {
             let manager = self.audio.lock().await;
+            if !is_running(&manager, self.source) {
+                return None;
+            }
             match self.source {
                 AudioSourceLabel::Mic => manager.mic_bound_device(),
                 AudioSourceLabel::System => manager.system_audio_bound_device(),
