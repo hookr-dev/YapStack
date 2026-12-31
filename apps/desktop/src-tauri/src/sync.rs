@@ -1635,6 +1635,10 @@ fn spawn_audio_uploader(
 /// variable that GUI launches rarely export, which left every device labelled
 /// "macos device" and the roster rows indistinguishable.
 fn device_label() -> String {
+    #[cfg(feature = "sync-e2e")]
+    if let Some(name) = e2e::DEVICE_NAME.get() {
+        return name.clone();
+    }
     let nonblank = |s: String| (!s.trim().is_empty()).then_some(s);
     whoami::fallible::devicename()
         .ok()
