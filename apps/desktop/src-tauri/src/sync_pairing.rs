@@ -52,8 +52,8 @@ pub(super) fn pair_http() -> Result<reqwest::Client, String> {
 }
 
 /// T's access token as the session holds it now.
-fn current_bearer() -> Option<String> {
-    load_session().ok().flatten().map(|s| s.bearer)
+fn current_bearer() -> Result<Option<String>, String> {
+    Ok(load_session()?.map(|s| s.bearer))
 }
 
 /// The clock pairing's time limits use. Tests move it forward.
@@ -140,11 +140,36 @@ impl From<PairError> for PairStop {
     }
 }
 
+/// Why a request of T's got no answer.
+enum NoAnswer {
+    /// It, or its reply, was lost on the way.
+    Lost,
+    /// T's sign-in couldn't be read or renewed, and this says why.
+    SignIn(PairStop),
+}
+
+impl From<NoAnswer> for PairStop {
+    fn from(why: NoAnswer) -> Self {
+        match why {
+            NoAnswer::Lost => Self::new(UNREACHABLE),
+            NoAnswer::SignIn(why) => why,
+        }
+    }
+}
+
 fn relay_said(status: reqwest::StatusCode, body: &str) -> String {
     serde_json::from_str::<serde_json::Value>(body)
         .ok()
         .and_then(|v| v.get("code")?.as_str().map(str::to_owned))
         .unwrap_or_else(|| status.as_u16().to_string())
+}
+
+/// Renews T's access token, or says why that failed.
+async fn renew() -> Result<(), PairStop> {
+    match refresh_access_token().await {
+        Ok(_) => Ok(()),
+        Err(failure) => Err(PairStop(sign_in::not_renewed(failure))),
+    }
 }
 
 /// One pairing session at the relay.
@@ -172,29 +197,39 @@ impl Mailbox {
         })
     }
 
-    fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+    /// The error is that the sign-in can't be read. Then nothing is sent.
+    fn request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+    ) -> Result<reqwest::RequestBuilder, PairStop> {
         let req = self
             .http
             .request(method, format!("{}{path}", self.base))
             .header(PAIR_SESSION_HEADER, &self.session);
-        match self.opener.then(current_bearer).flatten() {
+        if !self.opener {
+            return Ok(req);
+        }
+        Ok(match current_bearer().map_err(PairStop)? {
             Some(b) => req.bearer_auth(b),
             None => req,
-        }
+        })
     }
 
     /// Sends what `make` builds. If T's access token ran out, renews it once and sends the same
     /// request again (§15.8).
     async fn send_renewing(
         &self,
-        make: impl Fn() -> reqwest::RequestBuilder,
-    ) -> Result<reqwest::Response, reqwest::Error> {
-        let resp = make().send().await?;
-        if self.opener
-            && resp.status() == reqwest::StatusCode::UNAUTHORIZED
-            && refresh_access_token().await.is_ok()
-        {
-            return make().send().await;
+        make: impl Fn() -> Result<reqwest::RequestBuilder, PairStop>,
+    ) -> Result<reqwest::Response, NoAnswer> {
+        let send = || async {
+            let sent = make().map_err(NoAnswer::SignIn)?.send().await;
+            sent.map_err(|_| NoAnswer::Lost)
+        };
+        let resp = send().await?;
+        if self.opener && resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+            renew().await.map_err(NoAnswer::SignIn)?;
+            return send().await;
         }
         Ok(resp)
     }
@@ -203,8 +238,7 @@ impl Mailbox {
     pub(super) async fn open(&self) -> Result<(), PairStop> {
         let resp = self
             .send_renewing(|| self.request(reqwest::Method::POST, "/pair/session"))
-            .await
-            .map_err(|_| PairStop::new(UNREACHABLE))?;
+            .await?;
         if resp.status().is_success() {
             return Ok(());
         }
@@ -230,12 +264,13 @@ impl Mailbox {
         let body = serde_json::json!({ "auth_key": auth_key_b64 });
         let sent = self
             .send_renewing(|| {
-                self.request(reqwest::Method::POST, "/pair/password")
-                    .json(&body)
+                let req = self.request(reqwest::Method::POST, "/pair/password")?;
+                Ok(req.json(&body))
             })
             .await;
-        let Ok(resp) = sent else {
-            return PasswordAnswer::Stop(UNREACHABLE.to_string());
+        let resp = match sent {
+            Ok(resp) => resp,
+            Err(why) => return PasswordAnswer::Stop(PairStop::from(why).0),
         };
         match resp.status().as_u16() {
             200 => {}
@@ -283,11 +318,9 @@ impl Mailbox {
 
     /// `DELETE /pair/session`. Nothing to do if it fails: the relay ends it at its own limit.
     pub(super) async fn cancel(&self) {
-        let _ = self
-            .request(reqwest::Method::DELETE, "/pair/session")
-            .timeout(Duration::from_secs(10))
-            .send()
-            .await;
+        if let Ok(req) = self.request(reqwest::Method::DELETE, "/pair/session") {
+            let _ = req.timeout(Duration::from_secs(10)).send().await;
+        }
     }
 
     /// `PUT /pair/message?slot=`. A lost reply is retried with the same bytes, which the relay
@@ -296,15 +329,18 @@ impl Mailbox {
         for _ in 0..SEND_TRIES {
             let sent = self
                 .send_renewing(|| {
-                    self.request(reqwest::Method::PUT, &format!("/pair/message?slot={slot}"))
+                    let path = format!("/pair/message?slot={slot}");
+                    Ok(self
+                        .request(reqwest::Method::PUT, &path)?
                         .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
-                        .body(message.to_vec())
+                        .body(message.to_vec()))
                 })
                 .await;
             match sent {
                 Ok(resp) if resp.status().is_success() => return Ok(()),
                 Ok(_) => return Err(PairStop::new(MAKE_A_NEW_CODE)),
-                Err(_) => continue,
+                Err(NoAnswer::Lost) => continue,
+                Err(NoAnswer::SignIn(why)) => return Err(why),
             }
         }
         Err(PairStop::new(UNREACHABLE))
@@ -319,7 +355,7 @@ impl Mailbox {
                 return Err(PairStop::new(TIMED_OUT));
             }
             let sent = self
-                .request(reqwest::Method::GET, &format!("/pair/message?slot={slot}"))
+                .request(reqwest::Method::GET, &format!("/pair/message?slot={slot}"))?
                 .send()
                 .await;
             let mut resp = match sent {
@@ -1196,7 +1232,7 @@ async fn enrol(
         }
         let answer = put_paired_roster(&session, &body).await;
         // The upload may have renewed the access token.
-        if let Some(bearer) = current_bearer() {
+        if let Ok(Some(bearer)) = current_bearer() {
             session.bearer = bearer;
         }
         sent.push(SentList {
@@ -1280,22 +1316,20 @@ enum Upload {
 
 async fn put_paired_roster(session: &Session, body: &serde_json::Value) -> Result<(), Upload> {
     let http = pair_http().map_err(|e| Upload::Refused(PairStop(e)))?;
-    let send = || {
+    let send = || async {
+        let bearer = current_bearer().map_err(|e| Upload::Refused(PairStop(e)))?;
         http.put(format!("{}/devices/roster", base_url(&session.server_url)))
-            .bearer_auth(current_bearer().unwrap_or_default())
+            .bearer_auth(bearer.unwrap_or_default())
             .json(body)
             .send()
+            .await
+            .map_err(|_| Upload::Unclear(PairStop::new(UNREACHABLE)))
     };
-    let mut resp = match send().await {
-        Ok(resp) => resp,
-        Err(_) => return Err(Upload::Unclear(PairStop::new(UNREACHABLE))),
-    };
+    let mut resp = send().await?;
     // A token that ran out is renewed once, and the same upload sent again (§15.8).
-    if resp.status() == reqwest::StatusCode::UNAUTHORIZED && refresh_access_token().await.is_ok() {
-        resp = match send().await {
-            Ok(resp) => resp,
-            Err(_) => return Err(Upload::Unclear(PairStop::new(UNREACHABLE))),
-        };
+    if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+        renew().await.map_err(Upload::Refused)?;
+        resp = send().await?;
     }
     let status = resp.status();
     if status.is_success() {

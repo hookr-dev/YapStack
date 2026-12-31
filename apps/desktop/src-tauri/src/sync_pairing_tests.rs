@@ -69,6 +69,8 @@ enum Answer {
 
 #[derive(Default)]
 struct Relay {
+    /// How many it got.
+    requests: usize,
     list: Option<(SignedRoster, String)>,
     slots: HashMap<u8, Vec<u8>>,
     open: bool,
@@ -82,6 +84,8 @@ struct Relay {
     /// `t_bearer`.
     runs_out_at_upload: bool,
     ran_out: bool,
+    /// With the 401 for that, T's password storage stops answering.
+    storage_fails_at_upload: bool,
     uploads: Vec<serde_json::Value>,
     signed_out: Vec<String>,
     /// Changes what `pair/finish` answers.
@@ -155,6 +159,7 @@ impl Relay {
     }
 
     fn answer_as(&mut self, request: &str, body: &[u8], bearer: Option<&str>) -> Option<Reply> {
+        self.requests += 1;
         if let Some(reply) = self
             .recovery
             .as_mut()
@@ -201,6 +206,9 @@ impl Relay {
         } else if request.starts_with("POST /pair/session") {
             if self.redirect {
                 return Some((308, Vec::new()));
+            }
+            if self.t_bearer.is_some() && bearer != self.t_bearer.as_deref() {
+                return json(401, serde_json::json!({ "code": "unauthorized" }));
             }
             self.open = true;
             json(200, serde_json::json!({ "status": "ok" }))
@@ -266,6 +274,9 @@ impl Relay {
             }
             && bearer != self.t_bearer.as_deref()
         {
+            if self.storage_fails_at_upload {
+                REFUSE_READS.store(true, Ordering::SeqCst);
+            }
             json(401, serde_json::json!({ "code": "unauthorized" }))
         } else if request.starts_with("GET /devices/roster") {
             if self.late.is_some() {
@@ -1987,3 +1998,80 @@ fn the_screens_get_camel_case_fields() {
 
 #[path = "sync_recovery_code_tests.rs"]
 mod recovery_code;
+
+/// T's access token ran out and can't be renewed: a request says why, and doesn't blame the code.
+#[tokio::test]
+async fn a_request_says_why_the_sign_in_could_not_be_renewed() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    for (ended, why) in [(true, SIGN_IN_EXPIRED), (false, UNREACHABLE)] {
+        let run_out = |relay: &mut Relay| {
+            relay.t_bearer = Some("t-access-2".into());
+            relay.runs_out_at_upload = true;
+            relay.refuse_renewal = ended;
+            relay.renewal_unreachable = !ended;
+        };
+        let (url, relay) = serve(relay_with_list());
+        run_out(&mut relay.lock().unwrap());
+        trusted_at(&url);
+        let mailbox = Mailbox::new(&url, &[8; 16], true).unwrap();
+        assert_eq!(mailbox.open().await.unwrap_err().0, why);
+        assert_eq!(mailbox.write(2, b"m2").await.unwrap_err().0, why);
+        relay.lock().unwrap().open = true;
+        let PasswordAnswer::Stop(said) = mailbox.password_wrap("key").await else {
+            panic!("no stop");
+        };
+        assert_eq!(said, why);
+        assert_eq!(relay.lock().unwrap().renewals.len(), 3, "once per request");
+        assert!(relay.lock().unwrap().slots.is_empty());
+
+        let (at, relay, n) = added_with(run_out).await;
+        let TrustedPairingDto::Stopped { reason } = at else {
+            panic!("{at:?}");
+        };
+        assert_eq!(reason, why);
+        let relay = relay.lock().unwrap();
+        assert!(relay.uploads.is_empty() && !relay.slots.contains_key(&5));
+        assert_eq!(relay.renewals.len(), 1);
+        n.abort();
+    }
+    clear_session().unwrap();
+}
+
+/// Without a readable sign-in T sends nothing, and says it is the storage.
+#[tokio::test]
+async fn unreadable_storage_sends_nothing() {
+    if !tests::alone("unreadable_storage_sends_nothing") {
+        return;
+    }
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    trusted_at(&url);
+    let mailbox = Mailbox::new(&url, &[8; 16], true).unwrap();
+    reset_cache_for_test();
+    REFUSE_READS.store(true, Ordering::SeqCst);
+    let opened = mailbox.open().await.unwrap_err().0;
+    let wrote = mailbox.write(2, b"m2").await.unwrap_err().0;
+    let password = mailbox.password_wrap("key").await;
+    mailbox.cancel().await;
+    assert_eq!([opened.as_str(), &wrote], [cache::STORAGE_UNREADABLE; 2]);
+    assert!(matches!(password, PasswordAnswer::Stop(said) if said == cache::STORAGE_UNREADABLE));
+    assert_eq!(relay.lock().unwrap().requests, 0);
+
+    // The sign-in is in memory, and the storage can't be read when it has to be renewed.
+    REFUSE_READS.store(false, Ordering::SeqCst);
+    reset_cache_for_test();
+    let (at, relay, n) = added_with(|relay| {
+        relay.t_bearer = Some("t-access-2".into());
+        relay.runs_out_at_upload = true;
+        relay.storage_fails_at_upload = true;
+    })
+    .await;
+    let TrustedPairingDto::Stopped { reason } = at else {
+        panic!("{at:?}");
+    };
+    assert_eq!(reason, cache::STORAGE_UNREADABLE);
+    let relay = relay.lock().unwrap();
+    assert!(relay.ran_out, "the upload was refused");
+    assert!(relay.uploads.is_empty() && relay.renewals.is_empty());
+    n.abort();
+}
