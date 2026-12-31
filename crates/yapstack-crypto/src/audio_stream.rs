@@ -83,7 +83,7 @@ pub const AUDIO_HEADER_LEN: usize = 1 + 4 + NONCE_PREFIX_LEN;
 pub const MAX_CHUNK_SIZE: u32 = 64 * 1024 * 1024;
 
 /// Upper bound on the `LP(wrapped_data_key)` length prefix. The committing wrap of a
-/// 32-byte key is 73 bytes (§1.3); the cap rejects an absurd prefix before allocating.
+/// 32-byte key is 105 bytes (§1.3); the cap rejects an absurd prefix before allocating.
 pub const MAX_WRAPPED_KEY_LEN: usize = 4096;
 
 /// The four identity fields bound into the audio data-key wrap AAD (D6, §4.2).
@@ -351,6 +351,16 @@ pub fn open_segments<R: Read, W: Write>(
     Ok(())
 }
 
+/// The size of what [`seal_blob`] writes for a source of `plain` bytes.
+#[must_use]
+pub const fn sealed_len(plain: u64) -> u64 {
+    // Version, nonce, commitment, and the 32-byte key with its tag (§1.3).
+    const WRAPPED_KEY: u64 = 1 + 24 + 32 + 32 + 16;
+    let segments = plain.div_ceil(AUDIO_CHUNK_SIZE as u64);
+    let segments = if segments == 0 { 1 } else { segments };
+    4 + WRAPPED_KEY + AUDIO_HEADER_LEN as u64 + plain + segments * STREAM_TAG_LEN as u64
+}
+
 /// Seal a whole audio blob: fresh random data key + nonce prefix, identity-bound wrap,
 /// then streamed segments. Writes `LP(wrapped_data_key) || header || segments` to `dst`,
 /// O(chunk) memory. The 1 MiB v1 [`AUDIO_CHUNK_SIZE`] is used.
@@ -416,6 +426,22 @@ mod tests {
             session_id: [0x22; 16],
             part_id: [0x33; 16],
             epoch: 0,
+        }
+    }
+
+    #[test]
+    fn sealed_len_is_the_size_of_a_sealed_blob() {
+        let id = AudioIdentity {
+            tenant_id: [1; 16],
+            session_id: [2; 16],
+            part_id: [3; 16],
+            epoch: 0,
+        };
+        let chunk = AUDIO_CHUNK_SIZE as usize;
+        for len in [0, 1, chunk - 1, chunk, chunk + 1, 2 * chunk] {
+            let mut blob = Vec::new();
+            seal_blob(&[7; 32], &id, &vec![0u8; len][..], &mut blob).unwrap();
+            assert_eq!(blob.len() as u64, sealed_len(len as u64), "{len}");
         }
     }
 
