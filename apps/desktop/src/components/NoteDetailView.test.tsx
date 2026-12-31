@@ -848,6 +848,43 @@ describe("NoteDetailView audio auto-fetch (S3.5, honest player rendering)", () =
     expect(screen.queryByText("Audio is missing")).not.toBeInTheDocument();
   });
 
+  it.each<[string, boolean[], Record<string, AudioPartPrepare>, string, string]>([
+    [
+      "one is here, one can be fetched and one is gone",
+      [true, false, false],
+      { p1: { state: "fetching", received: 1, total: 2 }, p2: { state: "missing" } },
+      "Part of the audio is missing",
+      "Some of it isn't on this device or your Relay.",
+    ],
+    [
+      "two are here and one is gone",
+      [true, true, false],
+      { p2: { state: "missing" } },
+      "Part of the audio is missing",
+      "Some of it isn't on this device or your Relay.",
+    ],
+    [
+      "all are gone",
+      [false, false, false],
+      { p0: { state: "missing" }, p1: { state: "missing" }, p2: { state: "missing" } },
+      "Audio is missing",
+      "It isn't on this device or your Relay.",
+    ],
+  ])("says how much is missing when %s", async (_, here, answers, text, tooltip) => {
+    vi.mocked(commands.audioFilesExist).mockResolvedValue(here);
+    mockSyncInvoke(answers);
+    openCompleted(here.map((_, i) => makePart({ id: `p${i}`, part_index: i })));
+    render(
+      <TooltipProvider>
+        <NoteDetailView />
+      </TooltipProvider>,
+    );
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    const play = screen.getByRole("button", { name: "Audio unavailable" });
+    expect(play).toBeDisabled();
+    expect(play).toHaveAttribute("title", tooltip);
+  });
+
   it.each([
     ["with sync on", true],
     ["with sync off", false],

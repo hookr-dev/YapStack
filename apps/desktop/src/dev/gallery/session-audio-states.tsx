@@ -10,7 +10,7 @@ const SESSION = "ses-standup";
 const [SELF, OTHER] = status().roster.map((d) => d.fingerprint);
 
 const PART: DbAudioPart = {
-  id: "part-standup",
+  id: "part-0",
   session_id: SESSION,
   part_index: 0,
   file_path: "/recordings/standup.0.wav",
@@ -35,7 +35,11 @@ function state(
   label: string,
   recordedBy: string,
   answer: AudioPartPrepare,
-  { sync = {}, ...over }: Partial<GalleryState> & { sync?: Partial<SyncStatus> } = {},
+  {
+    sync = {},
+    here = [false],
+    ...over
+  }: Partial<GalleryState> & { sync?: Partial<SyncStatus>; here?: boolean[] } = {},
 ): GalleryState {
   return {
     id: `session-audio-${id}`,
@@ -45,7 +49,7 @@ function state(
     library: (now) => library(now, recordedBy),
     commands: () => ({
       backend_ready: true,
-      audio_files_exist: [false],
+      audio_files_exist: here,
       audio_prepare_part: answer,
       find_duplicate_lines: { copies: [], offered: false, partlyCopied: 0 },
     }),
@@ -58,7 +62,7 @@ function state(
         selectedSessionId: SESSION,
         viewSession: sessions.find((s) => s.id === SESSION) ?? null,
         viewSessionSegments: segments.filter((s) => s.session_id === SESSION),
-        viewSessionParts: [PART],
+        viewSessionParts: here.map((_, i) => ({ ...PART, id: `part-${i}`, part_index: i })),
         syncStatus: status(sync),
       };
     },
@@ -76,11 +80,14 @@ async function rowIsFilled() {
 }
 
 const narrow = { width: 800, height: 600 };
+const partly = { here: [true, false] };
 const waiting: AudioPartPrepare = { state: "not_on_server" };
 
 export const SESSION_AUDIO_STATES: GalleryState[] = [
   state("missing", "Missing", SELF, { state: "missing" }),
   state("missing-narrow", "Missing, narrowest window", SELF, { state: "missing" }, narrow),
+  state("partly-missing", "Partly missing", SELF, { state: "missing" }, partly),
+  state("partly-missing-narrow", "Partly missing, narrowest window", SELF, { state: "missing" }, { ...partly, ...narrow }),
   state("own", "Recorded here, not proven missing", SELF, waiting),
   state("own-narrow", "Recorded here, narrowest window", SELF, waiting, narrow),
   state("other", "Recorded on another device", OTHER, waiting),

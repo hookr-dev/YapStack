@@ -692,7 +692,8 @@ export type TrackFetch =
       totalParts: number;
     }
   | { kind: "queued" } // admitted, no part started yet (global cap busy)
-  | { kind: "missing" } // a part is on neither this device nor the relay
+  // A part is on neither this device nor the relay. `partial`: another part isn't known to be.
+  | { kind: "missing"; partial: boolean }
   | { kind: "on_device" } // at least one part has no server copy — can't assemble YET (auto re-probed)
   | { kind: "unreachable" } // can't reach the sync server
   | { kind: "auth_expired" } // bearer rejected mid-fetch; re-probed until the drain refreshes it
@@ -710,12 +711,18 @@ export type TrackFetch =
  * ranks BELOW fetching/queued (auto-fetch S3.5): a part the server lacks is re-probed on a
  * slow cadence while the rest keep downloading, and the fetch self-starts when the source
  * device's upload lands — so mid-download progress stays the honest headline. An empty
- * input means nothing is missing, i.e. `ready`. Pure so the player and its tests share one
+ * input means nothing is missing, i.e. `ready`. `presentParts` counts the excluded ones, for
+ * the wording of `missing`. Pure so the player and its tests share one
  * source of truth.
  */
-export function deriveTrackFetch(parts: AudioPartPrepare[]): TrackFetch {
+export function deriveTrackFetch(parts: AudioPartPrepare[], presentParts = 0): TrackFetch {
   if (parts.length === 0) return { kind: "ready" };
-  if (parts.some((p) => p.state === "missing")) return { kind: "missing" };
+  if (parts.some((p) => p.state === "missing")) {
+    return {
+      kind: "missing",
+      partial: presentParts > 0 || parts.some((p) => p.state !== "missing"),
+    };
+  }
   if (parts.some((p) => p.state === "verification_failed")) {
     return { kind: "verification_failed" };
   }
@@ -888,8 +895,11 @@ export function formatNoSpace(needed: number): string {
  *  auth-expired "reconnecting" cadence (the drain refreshes the bearer on its own). */
 export const ON_DEVICE_REPROBE_MS = 30_000;
 
+export const AUDIO_NOT_HERE = "Audio is not on this device";
 export const AUDIO_MISSING = "Audio is missing";
 export const AUDIO_MISSING_WHY = "It isn't on this device or your Relay.";
+export const AUDIO_PARTLY_MISSING = "Part of the audio is missing";
+export const AUDIO_PARTLY_MISSING_WHY = "Some of it isn't on this device or your Relay.";
 
 /** The auth-expired bar/toast copy — self-healing, no user action required. */
 export const AUTH_EXPIRED_FETCH_COPY = "Sync session expired — reconnecting…";

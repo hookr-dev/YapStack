@@ -566,6 +566,14 @@ describe("deriveTrackFetch (S3 player state machine)", () => {
     ).toEqual({ kind: "verification_failed" });
   });
 
+  it("tells audio that is all missing from audio of which a part is", () => {
+    const missing: AudioPartPrepare = { state: "missing" };
+    expect(deriveTrackFetch([missing, missing])).toEqual({ kind: "missing", partial: false });
+    expect(deriveTrackFetch([missing], 1)).toEqual({ kind: "missing", partial: true });
+    expect(deriveTrackFetch([ready(), missing])).toEqual({ kind: "missing", partial: true });
+    expect(deriveTrackFetch([ready()], 1)).toEqual({ kind: "ready" });
+  });
+
   it("is missing as soon as one part is, whatever the others do", () => {
     expect(
       deriveTrackFetch([
@@ -575,7 +583,7 @@ describe("deriveTrackFetch (S3 player state machine)", () => {
         { state: "not_on_server" },
         { state: "missing" },
       ]),
-    ).toEqual({ kind: "missing" });
+    ).toEqual({ kind: "missing", partial: true });
   });
 
   it("surfaces a generic error message", () => {
@@ -668,7 +676,7 @@ describe("deriveFetchGlyph (compact play affordances)", () => {
   });
 
   it("blocks (never silently) on every terminal, carrying the reason", () => {
-    expect(deriveFetchGlyph({ kind: "missing" })).toEqual({
+    expect(deriveFetchGlyph({ kind: "missing", partial: false })).toEqual({
       kind: "blocked",
       label: "Audio is missing. It isn't on this device or your Relay.",
     });
@@ -748,7 +756,7 @@ describe("nextPollDelayMs (auto-fetch cadence)", () => {
   });
   it("stops on ready and on the terminals that need a user action", () => {
     expect(nextPollDelayMs({ kind: "ready" })).toBeNull();
-    expect(nextPollDelayMs({ kind: "missing" })).toBeNull();
+    expect(nextPollDelayMs({ kind: "missing", partial: true })).toBeNull();
     expect(nextPollDelayMs({ kind: "unreachable" })).toBeNull();
     expect(nextPollDelayMs({ kind: "no_space", needed: 1 })).toBeNull();
     expect(nextPollDelayMs({ kind: "verification_failed" })).toBeNull();

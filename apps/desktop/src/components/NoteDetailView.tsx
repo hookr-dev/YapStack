@@ -29,6 +29,9 @@ import {
   syncCommands,
   AUDIO_MISSING,
   AUDIO_MISSING_WHY,
+  AUDIO_NOT_HERE,
+  AUDIO_PARTLY_MISSING,
+  AUDIO_PARTLY_MISSING_WHY,
   AUTH_EXPIRED_FETCH_COPY,
   type AudioPartPrepare,
   type TrackFetch,
@@ -368,7 +371,7 @@ function AudioFetchBar({
       <span className="min-w-0 truncate text-xs">{text}</span>
     </div>
   );
-  const notHere = `Audio is not on this device${recordedOn ? `. Recorded on ${recordedOn}.` : ""}`;
+  const notHere = `${AUDIO_NOT_HERE}${recordedOn ? `. Recorded on ${recordedOn}.` : ""}`;
 
   // Sync off (or no relay): the audio can only be fetched via sync — stay honest & disabled.
   if (!syncEnabled) return unavailable(notHere);
@@ -381,7 +384,7 @@ function AudioFetchBar({
         <Button variant="ghost" size="icon-xs" onClick={onFetch} aria-label="Fetch and play audio" title="Fetch audio from sync">
           <Play className="h-4 w-4" />
         </Button>
-        <span className="text-xs">Audio is not on this device — click to fetch</span>
+        <span className="text-xs">{AUDIO_NOT_HERE} — click to fetch</span>
       </div>
     );
   }
@@ -438,7 +441,11 @@ function AudioFetchBar({
     return unavailable(notHere, "Not yet backed up to sync — retries automatically");
   }
 
-  if (track.kind === "missing") return unavailable(AUDIO_MISSING, AUDIO_MISSING_WHY);
+  if (track.kind === "missing") {
+    return track.partial
+      ? unavailable(AUDIO_PARTLY_MISSING, AUDIO_PARTLY_MISSING_WHY)
+      : unavailable(AUDIO_MISSING, AUDIO_MISSING_WHY);
+  }
 
   if (track.kind === "auth_expired") {
     // Self-healing: the drain refreshes the bearer and the poll re-probes on the slow
@@ -820,8 +827,11 @@ export function NoteDetailView() {
     // and it recurred on every re-start/retry, which clear `prepareStates`.
     const states = missingPartIds.map((id) => prepareStates[id]);
     if (states.some((st) => st === undefined)) return { kind: "pending" };
-    return deriveTrackFetch(states as AudioPartPrepare[]);
-  }, [fetchArmed, missingPartIds, prepareStates]);
+    return deriveTrackFetch(
+      states as AudioPartPrepare[],
+      rawParts.length - missingPartIds.length,
+    );
+  }, [fetchArmed, missingPartIds, prepareStates, rawParts.length]);
   // One fetch session = one missing-set + one (re)start. Its identity resets the
   // monotonic progress floor; nothing else may.
   const displayTrack = useTrackFetchDisplay(trackFetch, `${missingKey}#${fetchNonce}`);

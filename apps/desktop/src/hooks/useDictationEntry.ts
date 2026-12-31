@@ -12,10 +12,12 @@ import {
 } from "@/lib/db";
 import { markdownToBasicHtml } from "@/lib/ai";
 import {
+  deriveFetchGlyph,
   deriveTrackFetch,
   syncCommands,
   AUDIO_MISSING,
   AUDIO_MISSING_WHY,
+  AUDIO_NOT_HERE,
   AUTH_EXPIRED_FETCH_COPY,
   ON_DEVICE_REPROBE_MS,
   type TrackFetch,
@@ -131,9 +133,12 @@ export function useDictationEntry(entry: DbDictationHistory) {
         // self-starts once the upload/refresh lands. Toasts stay suppressed and the wait
         // is STATELESS — publishing the on_device/auth_expired state and clearing it a
         // line later strobed the play button once every 30 seconds forever.
+        const syncOff = !useAppStore.getState().syncStatus?.syncEnabled;
         const quietReprobe =
           opts.quiet && (track.kind === "on_device" || track.kind === "auth_expired");
-        setFetchState(quietReprobe ? null : track);
+        // With sync off there is nothing to say about a backup.
+        const unsaid = quietReprobe || (syncOff && track.kind === "on_device");
+        setFetchState(unsaid ? null : track);
         if (track.kind === "fetching" || track.kind === "queued") {
           await sleep(600);
           continue;
@@ -149,7 +154,9 @@ export function useDictationEntry(entry: DbDictationHistory) {
             track.kind === "missing"
               ? `${AUDIO_MISSING}. ${AUDIO_MISSING_WHY}`
               : track.kind === "on_device"
-                ? "Audio isn't backed up to sync yet"
+                ? syncOff
+                  ? AUDIO_NOT_HERE
+                  : "Audio isn't backed up to sync yet"
                 : track.kind === "unreachable"
                   ? "Can't reach Relay"
                   : track.kind === "auth_expired"
@@ -194,6 +201,27 @@ export function useDictationEntry(entry: DbDictationHistory) {
     };
   }, [entry.id, entry.wav_file_path, runFetchLoop]);
 
+  // The file can come back while the entry is open, as in the session view.
+  const wavPath = entry.wav_file_path;
+  const isBlocked = deriveFetchGlyph(fetchState).kind === "blocked";
+  useEffect(() => {
+    if (!isBlocked || !wavPath) return;
+    let disposed = false;
+    const check = () => {
+      commands
+        .audioFilesExist([wavPath])
+        .then(([exists]) => {
+          if (exists && !disposed) setFetchState(null);
+        })
+        .catch(() => {});
+    };
+    window.addEventListener("focus", check);
+    return () => {
+      disposed = true;
+      window.removeEventListener("focus", check);
+    };
+  }, [isBlocked, wavPath]);
+
   const handlePlayAudio = async () => {
     if (!entry.wav_file_path) return;
     if (playing && audioRef.current) {
@@ -214,6 +242,7 @@ export function useDictationEntry(entry: DbDictationHistory) {
       localOk = true;
     }
     if (localOk) {
+      setFetchState(null);
       playSrc(convertFileSrc(entry.wav_file_path, "audio-stream"));
       return;
     }

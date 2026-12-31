@@ -19,7 +19,8 @@ vi.mock("sonner", () => ({
 import { commands } from "@/lib/tauri";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
-import { ON_DEVICE_REPROBE_MS } from "@/lib/sync";
+import { ON_DEVICE_REPROBE_MS, type SyncStatus } from "@/lib/sync";
+import { useAppStore } from "@/stores/appStore";
 import { useDictationEntry } from "./useDictationEntry";
 
 function makeEntry(over: Partial<DbDictationHistory> = {}): DbDictationHistory {
@@ -136,7 +137,7 @@ describe("useDictationEntry auto-fetch (S3.5 mount trigger)", () => {
     const { result, unmount } = renderHook(() => useDictationEntry(makeEntry()));
     await act(() => vi.advanceTimersByTimeAsync(4 * ON_DEVICE_REPROBE_MS));
     expect(prepareCalls()).toHaveLength(1);
-    expect(result.current.fetchState).toEqual({ kind: "missing" });
+    expect(result.current.fetchState).toEqual({ kind: "missing", partial: false });
     expect(vi.mocked(toast.error)).not.toHaveBeenCalled();
 
     await act(() => result.current.handlePlayAudio());
@@ -144,6 +145,52 @@ describe("useDictationEntry auto-fetch (S3.5 mount trigger)", () => {
       "Audio is missing. It isn't on this device or your Relay.",
     );
     unmount();
+  });
+
+  it.each(["the window gets focus", "play is pressed"])(
+    "stops saying missing once the file is back and %s",
+    async (when) => {
+      vi.mocked(commands.audioFilesExist).mockResolvedValue([false]);
+      vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+        cmd === "audio_prepare_part" ? { state: "missing" } : null,
+      );
+      const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+      const { result, unmount } = renderHook(() => useDictationEntry(makeEntry()));
+      await waitFor(() => expect(result.current.fetchState?.kind).toBe("missing"));
+
+      await act(async () => void window.dispatchEvent(new Event("focus")));
+      expect(result.current.fetchState?.kind).toBe("missing");
+
+      vi.mocked(commands.audioFilesExist).mockResolvedValue([true]);
+      if (when === "play is pressed") {
+        await act(() => result.current.handlePlayAudio());
+        expect(play).toHaveBeenCalled();
+      } else {
+        await act(async () => void window.dispatchEvent(new Event("focus")));
+        expect(play).not.toHaveBeenCalled();
+      }
+      expect(result.current.fetchState).toBeNull();
+      expect(prepareCalls()).toHaveLength(1);
+      unmount();
+      play.mockRestore();
+    },
+  );
+
+  it.each([
+    [false, "Audio is not on this device", null],
+    [true, "Audio isn't backed up to sync yet", { kind: "on_device" }],
+  ])("with sync on: %s, play says '%s'", async (syncEnabled, text, state) => {
+    useAppStore.setState({ syncStatus: { syncEnabled } as SyncStatus });
+    vi.mocked(commands.audioFilesExist).mockResolvedValue([false]);
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === "audio_prepare_part" ? { state: "not_on_server" } : null,
+    );
+    const { result, unmount } = renderHook(() => useDictationEntry(makeEntry()));
+    await act(() => result.current.handlePlayAudio());
+    expect(vi.mocked(toast.error)).toHaveBeenCalledExactlyOnceWith(text);
+    expect(result.current.fetchState).toEqual(state);
+    unmount();
+    useAppStore.setState({ syncStatus: null });
   });
 
   it("publishes NO fetch state before the first probe resolves", async () => {
