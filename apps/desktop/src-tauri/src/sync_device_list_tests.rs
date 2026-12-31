@@ -39,6 +39,8 @@ struct Relay {
     decline_refused: Option<&'static str>,
     /// What `POST /devices/decline` was sent: client id and request id.
     decline_calls: Vec<(Uuid, Uuid)>,
+    /// `POST /devices/decline` takes only this access token, if any is set.
+    decline_bearer: Option<&'static str>,
     /// Refresh tokens `POST /auth/sign-out` was sent.
     signed_out: Vec<String>,
     /// `POST /auth/refresh` is refused with this code.
@@ -422,6 +424,12 @@ impl Relay {
             let sent: serde_json::Value = serde_json::from_str(body).unwrap();
             let id = |k: &str| Uuid::parse_str(sent[k].as_str().unwrap()).unwrap();
             self.decline_calls.push((id("client_id"), id("request_id")));
+            if self.decline_bearer.is_some_and(|want| want != bearer) {
+                return Some((
+                    "401 Unauthorized",
+                    serde_json::json!({ "code": "unauthorized" }),
+                ));
+            }
             match self.decline_refused {
                 Some(code) => Some(("409 Conflict", serde_json::json!({ "code": code }))),
                 None => {
@@ -1887,6 +1895,14 @@ async fn decline_is_offered_only_where_it_works() {
     device_notices::forget_relay_routes();
     let status = sync_status().await.unwrap();
     assert!(!listed(&status, 3).unwrap().can_decline, "an older relay");
+
+    // What one relay offers says nothing about another.
+    relay.lock().unwrap().declines = true;
+    device_notices::forget_relay_routes();
+    let (older, _relay) = serve(Relay::default());
+    assert!(device_notices::relay_offers_decline(&url).await);
+    assert!(!device_notices::relay_offers_decline(&older).await);
+    assert!(device_notices::relay_offers_decline(&url).await);
     clear_session().unwrap();
 }
 
@@ -1951,6 +1967,74 @@ async fn decline_names_the_request_and_says_why_it_was_refused() {
         .err()
         .unwrap();
     assert!(error.contains("Remove it instead"), "{error}");
+    assert!(relay.lock().unwrap().decline_calls.is_empty());
+    clear_session().unwrap();
+}
+
+/// An access token that ran out just before a decline is renewed, and the same decline is sent once
+/// more.
+#[tokio::test]
+async fn a_decline_with_a_token_that_ran_out_is_sent_once_more() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(Relay {
+        list: Some(list(5, &[1, 2])),
+        devices: vec![(1, "active"), (2, "active"), (3, "pending")],
+        declines: true,
+        ..Default::default()
+    });
+    let decline = || sync_decline_device(device_fingerprint(3), request_of(3).to_string());
+    let sent = (Uuid::from_u128(3), request_of(3));
+
+    // The relay refuses the renewal, and then the new token too.
+    for (refresh_refused, calls) in [(Some("unauthorized"), 1), (None, 2)] {
+        start_clean(&url);
+        signed_in_as_one(&url, &list(5, &[1, 2]));
+        {
+            let mut relay = relay.lock().unwrap();
+            relay.decline_bearer = Some("none counts");
+            relay.refresh_refused = refresh_refused;
+            relay.decline_calls.clear();
+            relay.renewed_with.clear();
+        }
+        assert!(decline().await.is_err());
+        let relay = relay.lock().unwrap();
+        assert_eq!(relay.decline_calls, vec![sent; calls]);
+        assert_eq!(relay.renewed_with, ["r"]);
+        assert!(relay.declined.is_empty());
+    }
+
+    start_clean(&url);
+    signed_in_as_one(&url, &list(5, &[1, 2]));
+    {
+        let mut relay = relay.lock().unwrap();
+        relay.decline_bearer = Some("a2");
+        relay.decline_calls.clear();
+        relay.renewed_with.clear();
+    }
+    let status = decline().await.unwrap();
+    assert!(listed(&status, 3).is_none(), "the request is gone");
+    assert_eq!(relay.lock().unwrap().decline_calls, [sent, sent]);
+    assert_eq!(relay.lock().unwrap().renewed_with, ["r"]);
+    clear_session().unwrap();
+}
+
+/// Another device approved the request after the person looked: nothing is sent.
+#[tokio::test]
+async fn a_device_that_was_approved_meanwhile_is_not_declined() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(Relay {
+        list: Some(list(6, &[1, 2, 3])),
+        devices: vec![(1, "active"), (2, "active"), (3, "active")],
+        declines: true,
+        ..Default::default()
+    });
+    start_clean(&url);
+    signed_in_as_one(&url, &list(5, &[1, 2]));
+    let error = sync_decline_device(device_fingerprint(3), request_of(3).to_string())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error, "It was already approved on another device.");
     assert!(relay.lock().unwrap().decline_calls.is_empty());
     clear_session().unwrap();
 }
