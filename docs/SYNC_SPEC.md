@@ -982,7 +982,9 @@ dictation_history.id`.
   `already_exists` and reserves nothing for the same hash. If it says no, `GET /audio/part/{id}`
   gives the address where other devices would download the recording, and the app asks the storage
   there for one byte, without the sign-in token. That finds the file if the address names its hash
-  and its size is right. The second question is for relays that can't reach their own storage:
+  and its size is right. No file there is a no, also at the address of an earlier upload, which
+  alpha.15 and later give until they see the new one. If the earlier file is there, it can't be told
+  whether the new one arrived. The second question is for relays that can't reach their own storage:
   up to alpha.14 the relay looked at `MINIO_PUBLIC_ENDPOINT`, which by default is `localhost`, so
   its own container. States `pending → sealing →
   uploading → done | failed`; in-flight rows re-arm and failed rows retry at start and
@@ -1004,7 +1006,7 @@ dictation_history.id`.
   stay long for the next one.
 - **An upload that nobody can confirm** (no answer, or the storage refuses) also waits, but it isn't
   sent again, doesn't count as a try and never ends as failed: only the two questions are asked
-  again, also after **Retry**.
+  again. After **Retry** it is sent once more if they don't find it.
 - **After a restart** nothing is kept, so before it encrypts a recording that was sealed before, the
   app asks the second question for the hash in the queue. If the file is there, with the size that
   the recording has when sealed, it is `done`. If not, or if that can't be told, it is sealed and

@@ -947,6 +947,8 @@ struct Spent {
     /// The storage took the file, and nobody could tell yet whether it has it. Until then it
     /// isn't sent again, and nothing counts as a try.
     unconfirmed: bool,
+    /// The user asked to try again: an unconfirmed file is sent once more if it isn't found.
+    send_again: bool,
 }
 
 impl Uploader {
@@ -978,6 +980,7 @@ impl Uploader {
         self.spent.retain(|_, spent| {
             *spent = Spent {
                 unconfirmed: spent.unconfirmed,
+                send_again: true,
                 ..Spent::default()
             };
             spent.unconfirmed
@@ -1464,6 +1467,10 @@ impl Uploader {
         if let Some(spent) = self.spent.get_mut(&entry.part_id).filter(|s| s.unconfirmed) {
             return match has_upload(conn, transport, &entry.part_id).await? {
                 Some(true) => Ok(true),
+                _ if spent.send_again => {
+                    *spent = Spent::default();
+                    Ok(false)
+                }
                 Some(false) => {
                     spent.unconfirmed = false;
                     Err(not_stored(size))

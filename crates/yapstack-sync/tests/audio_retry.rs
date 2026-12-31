@@ -37,8 +37,8 @@ struct Relay {
     blind: AtomicBool,
     /// Neither the relay's address for a file nor the storage tells whether it's there.
     unclear: AtomicBool,
-    /// The next requests for a file at the relay's address for it fail.
-    look: Mutex<VecDeque<SyncError>>,
+    /// The next answers about a file at the relay's address for it.
+    look: Mutex<VecDeque<Result<StoredAudio, SyncError>>>,
 }
 
 fn network() -> SyncError {
@@ -105,8 +105,8 @@ impl SyncTransport for Relay {
     }
     async fn stored_audio(&self, part_id: &str) -> Result<StoredAudio, SyncError> {
         self.looks.fetch_add(1, Ordering::SeqCst);
-        if let Some(e) = self.look.lock().unwrap().pop_front() {
-            return Err(e);
+        if let Some(answer) = self.look.lock().unwrap().pop_front() {
+            return answer;
         }
         if self.unclear.load(Ordering::SeqCst) {
             return Ok(StoredAudio::Unclear);
@@ -263,6 +263,11 @@ impl Lane {
             )
             .unwrap();
         self.relay.inner.lose_audio_object(&hash);
+    }
+
+    fn answers(&self, looks: Vec<StoredAudio>) {
+        let mut next = self.relay.look.lock().unwrap();
+        next.extend(looks.into_iter().map(Ok));
     }
 
     fn presign_fails(&self, times: usize) {
@@ -855,7 +860,7 @@ async fn an_upload_without_a_confirmation_is_not_sent_again() {
             *lane.relay.presign.lock().unwrap() = [None, Some(network())].into();
         } else {
             lane.relay.blind = true.into();
-            lane.relay.look.lock().unwrap().push_back(network());
+            lane.relay.look.lock().unwrap().push_back(Err(network()));
         }
         lane.waits(1).await;
         assert_eq!(lane.state(1), "pending");
@@ -904,9 +909,13 @@ async fn an_upload_that_nobody_can_confirm_waits() {
     for _ in 0..12 {
         lane.waits(1).await;
     }
+    assert_eq!((lane.state(1).as_str(), lane.puts()), ("pending", 5));
     lane.uploader.retry();
     assert_eq!(lane.waits(1).await, 8);
-    assert_eq!((lane.state(1).as_str(), lane.puts()), ("pending", 5));
+    for _ in 0..5 {
+        lane.waits(1).await;
+    }
+    assert_eq!(lane.puts(), 6, "Retry sends it once more");
 
     lane.save(2);
     for _ in 0..5 {
@@ -914,7 +923,7 @@ async fn an_upload_that_nobody_can_confirm_waits() {
     }
     assert_eq!(
         (lane.puts(), lane.hashes()),
-        (6, 2),
+        (7, 2),
         "others get their turn"
     );
 
@@ -925,7 +934,48 @@ async fn an_upload_that_nobody_can_confirm_waits() {
         (lane.state(1), lane.state(2)),
         ("done".into(), "done".into())
     );
-    assert_eq!((lane.puts(), lane.hashes()), (6, 2));
+    assert_eq!((lane.puts(), lane.hashes()), (7, 2));
+
+    // Retry looks first: a file that is there after all isn't sent.
+    let mut lane = Lane::with(1);
+    lane.relay.blind = true.into();
+    lane.answers(vec![StoredAudio::Unclear]);
+    lane.waits(1).await;
+    lane.uploader.retry();
+    lane.uploads(1).await;
+    assert_eq!(lane.puts(), 1);
+}
+
+/// A recording's second upload is lost, and the relay still gives the address of the first.
+#[tokio::test]
+async fn a_lost_second_upload_is_sent_again() {
+    let address = || "/mock/first".to_string();
+    let absent = StoredAudio::Absent { address: address() };
+    let mut lane = Lane::with(1);
+    lane.relay.loses = true.into();
+    lane.answers(vec![absent; 5]);
+    for _ in 0..4 {
+        lane.waits(1).await;
+    }
+    lane.is_given_up(1).await;
+    assert_eq!(lane.puts(), 5);
+
+    // The first one is there, so nothing tells whether the second arrived. It isn't taken for it.
+    let first = StoredAudio::Stored {
+        address: address(),
+        size: 1,
+    };
+    let mut lane = Lane::with(1);
+    lane.relay.loses = true.into();
+    lane.answers(vec![first; 4]);
+    for _ in 0..3 {
+        lane.waits(1).await;
+    }
+    assert_eq!((lane.state(1).as_str(), lane.puts()), ("pending", 1));
+    lane.relay.loses = false.into();
+    lane.uploader.retry();
+    lane.uploads(1).await;
+    assert_eq!((lane.puts(), lane.hashes()), (2, 1));
 }
 
 /// The storage says later that it doesn't have the file after all.
@@ -962,7 +1012,7 @@ async fn an_upload_that_arrived_is_found_after_a_restart() {
             _ => {}
         }
         let asked = lane.asked();
-        lane.relay.look.lock().unwrap().push_back(network());
+        lane.relay.look.lock().unwrap().push_back(Err(network()));
         lane.waits(1).await;
         assert_eq!(lane.hashes(), 1 + usize::from(what == "changed"), "{what}");
         lane.uploads(1).await;
@@ -1028,7 +1078,8 @@ async fn a_stored_file_is_looked_for_without_downloading_it() {
     ] {
         let found = ask(302, Some((status, headers))).await.unwrap();
         assert_eq!(found.is_upload(&hash, 700), means, "{status} {headers}");
-        assert_eq!(found.is_upload(&"cd".repeat(32), 700), None, "another file");
+        let another = (status == 404).then_some(false);
+        assert_eq!(found.is_upload(&"cd".repeat(32), 700), another, "{status}");
     }
     assert_eq!(ask(404, None).await.unwrap(), StoredAudio::Unlisted);
     for status in [200, 302, 403, 500] {
@@ -1255,6 +1306,9 @@ async fn audio_is_not_called_missing_without_proof() {
     let mut unclear = Lane::with_one_lost(2).await;
     unclear.relay.unclear = true.into();
     unclear.is_given_up(1).await;
+    let mut unclear = Lane::with_one_lost(2).await;
+    unclear.answers(vec![StoredAudio::Unclear]);
+    unclear.is_given_up(1).await;
 
     // A relay that can't look in its storage doesn't matter.
     let mut blind = Lane::with_one_lost(2).await;
@@ -1265,7 +1319,7 @@ async fn audio_is_not_called_missing_without_proof() {
     nothing_to_compare.is_given_up(1).await;
 
     let mut away = Lane::with_one_lost(2).await;
-    away.relay.look.lock().unwrap().push_back(network());
+    away.relay.look.lock().unwrap().push_back(Err(network()));
     away.waits(1).await;
     assert_eq!(away.state(1), "pending");
     away.is_missing(1).await;
