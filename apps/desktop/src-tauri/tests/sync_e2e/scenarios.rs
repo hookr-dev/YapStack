@@ -11,6 +11,7 @@ use yapstack_common::sync::MAX_PULL_BYTES;
 
 use serde_json::json;
 
+use crate::pairing;
 use crate::world::{ensure, own_entry, text, wav, workspace, Account, Dev, Report, World, QUIET};
 
 pub type Scenario = fn(&mut World, &mut Report) -> Result<(), String>;
@@ -24,6 +25,9 @@ pub const ALL: &[(&str, Scenario)] = &[
     ("storage-down", storage_down),
     ("removed-device", removed_device),
     ("lost-approval", lost_approval),
+    ("pair-device", pairing::device),
+    ("pair-lost-upload", pairing::lost_upload),
+    ("pair-stopped", pairing::stopped),
     ("expired-approval", expired_approval),
     ("quiet-renewal", quiet_renewal),
     ("lost-renewal", lost_renewal),

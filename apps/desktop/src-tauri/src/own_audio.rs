@@ -74,7 +74,38 @@ pub(crate) fn is_id(id: &str) -> bool {
         && id.bytes().filter(u8::is_ascii_hexdigit).count() == 32
 }
 
-/// Open the recording of `owner_id` at `path` for uploading.
+/// Whether nothing is at `path` for sure: its folder is one this device records into, can be
+/// read, and doesn't list it. An unplugged disk or a folder without permission proves nothing.
+fn is_gone(dirs: &[PathBuf], path: &Path) -> bool {
+    path.parent().is_some_and(|dir| {
+        is_own_dir(dirs, dir) && !is_left_by_a_disk(dir) && std::fs::read_dir(dir).is_ok()
+    }) && matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound)
+}
+
+/// Whether `dir` is in a folder that a disk was attached to and that stayed without it.
+#[cfg(target_os = "macos")]
+fn is_left_by_a_disk(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let volumes = Path::new("/Volumes");
+    let Ok(Some(Component::Normal(disk))) = dir
+        .strip_prefix(volumes)
+        .map(|rest| rest.components().next())
+    else {
+        return false;
+    };
+    match (volumes.metadata(), volumes.join(disk).metadata()) {
+        (Ok(volumes), Ok(disk)) => volumes.dev() == disk.dev(),
+        _ => true,
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_left_by_a_disk(_dir: &Path) -> bool {
+    false
+}
+
+/// Open the recording of `owner_id` at `path` for uploading. The error is `NotFound` only if it
+/// is gone for sure.
 #[cfg_attr(not(feature = "sync"), allow(dead_code))]
 pub(crate) fn open(dirs: &[PathBuf], path: &Path, owner_id: &str) -> io::Result<File> {
     open_checked(dirs, path, owner_id, || {})
@@ -106,7 +137,11 @@ fn open_checked(
         }
         Place::Elsewhere => Err(refused("in a folder this device hasn't recorded into")),
         Place::Missing => Err(io::Error::new(
-            io::ErrorKind::NotFound,
+            if is_gone(dirs, path) {
+                io::ErrorKind::NotFound
+            } else {
+                io::ErrorKind::Other
+            },
             "the recording isn't on this device",
         )),
     }
@@ -219,6 +254,42 @@ mod tests {
             _root: root,
             own,
             other,
+        }
+    }
+
+    /// Only a readable folder that doesn't list the file shows that it's gone.
+    #[test]
+    fn a_recording_is_gone_only_if_its_folder_says_so() {
+        let d = disk();
+        let dirs = [d.own.clone()];
+        let kind = |path: PathBuf| open(&dirs, &path, SESSION).unwrap_err().kind();
+        let gone = io::ErrorKind::NotFound;
+        assert_eq!(kind(d.own.join(format!("{SESSION}.1.wav"))), gone);
+        assert_ne!(kind(d.other.join(format!("{SESSION}.1.wav"))), gone);
+        let unplugged = d.own.with_file_name("unplugged");
+        assert_ne!(kind(unplugged.join(format!("{SESSION}.0.wav"))), gone);
+        let saved = [unplugged.clone()];
+        let path = unplugged.join(format!("{SESSION}.0.wav"));
+        assert_ne!(open(&saved, &path, SESSION).unwrap_err().kind(), gone);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let allow = |mode| {
+                let mode = std::fs::Permissions::from_mode(mode);
+                std::fs::set_permissions(&d.own, mode).unwrap();
+            };
+            for mode in [0o000, 0o300] {
+                allow(mode);
+                let refused = kind(d.own.join(format!("{SESSION}.1.wav")));
+                allow(0o700);
+                assert_ne!(refused, gone, "{mode:o}");
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            assert!(is_left_by_a_disk(Path::new("/Volumes/No such disk/yap")));
+            assert!(!is_left_by_a_disk(&d.own));
         }
     }
 

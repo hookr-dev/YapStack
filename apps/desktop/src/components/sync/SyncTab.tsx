@@ -18,6 +18,7 @@ import { Label } from "@/components/ui/label";
 import { SettingRow, SettingsSection } from "@/components/settings/SettingRow";
 import {
   deriveAudioBackup,
+  missingAudioLabel,
   formatBytes,
   isCommandNotFound,
   isSelfPending,
@@ -432,7 +433,8 @@ function RecordingsSection({ status }: { status: SyncStatus }) {
   // the rows below don't jump while they're being read.
   const audio = deriveAudioBackup(status);
   const reported = useRef(false);
-  if (audio.state !== "hidden") reported.current = true;
+  const missing = missingAudioLabel(status);
+  if (audio.state !== "hidden" || missing) reported.current = true;
   const showUploads = reported.current;
   const showDownloads = !!stats && stats.bytes > 0;
   if (!showUploads && !showDownloads) return null;
@@ -444,9 +446,19 @@ function RecordingsSection({ status }: { status: SyncStatus }) {
           className="view-enter"
           label="Audio backup"
           description={
-            <span className={audio.state === "failed" ? "text-destructive" : undefined}>
-              {audio.state === "hidden" ? "Nothing waiting" : audio.label}
-            </span>
+            <>
+              {(audio.state !== "hidden" || !missing) && (
+                <p className={audio.state === "failed" ? "text-destructive" : undefined}>
+                  {audio.state === "hidden" ? "Nothing waiting" : audio.label}
+                </p>
+              )}
+              {missing && (
+                <p>
+                  <span className="text-foreground">{missing}</span>
+                  {". It isn't on this device or your Relay."}
+                </p>
+              )}
+            </>
           }
           control={
             audio.state === "failed" && <RetryButton busy={retry.busy} onClick={retry.run} />

@@ -15,11 +15,13 @@ use super::pairing_staged::{
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use yapstack_common::auth::RosterFetchResponse;
 use yapstack_crypto::pairing::{
     self as pc, AcceptedRoster, AccountToShare, GrantReply, NewShowing, PairError, PairingCode,
     Refusal, RelayAddress, TrustedComparing, TrustedGranted, TrustedMatched, TrustedWaiting,
     TypedDigits,
 };
+use yapstack_sync_client::pairing;
 use zeroize::Zeroizing;
 
 fn hex(bytes: &[u8]) -> String {
@@ -28,82 +30,27 @@ fn hex(bytes: &[u8]) -> String {
 
 // ----- The relay -----
 
+#[cfg(test)]
+pub(super) use yapstack_sync_client::pairing::skew_clock;
+pub(super) use yapstack_sync_client::pairing::{
+    capped_body, end_sign_in, now, pair_http, shown_device_name, PairingIdentity, MAX_REPLY_BYTES,
+};
 /// Every `/pair/` request names the session here, so proxy access logs don't collect it.
 const PAIR_SESSION_HEADER: &str = "x-yapstack-pair-session";
 
 /// Each side's limit, from the moment the code is made or read.
 pub(super) const SESSION_LIMIT: Duration = Duration::from_secs(5 * 60);
 
-/// The longest a mailbox read waits at the relay, plus room for the network.
-const READ_WAIT: Duration = Duration::from_secs(35);
-
 /// A request that failed on the way is sent again with the same bytes, at most this often.
 const SEND_TRIES: usize = 3;
 
-/// Pairing requests follow no redirect (§15.3): one could take a token to another address than
-/// the one shown.
-pub(super) fn pair_http() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(READ_WAIT)
-        .build()
-        .map_err(|e| e.to_string())
-}
-
-/// T's access token as the session holds it now.
-fn current_bearer() -> Option<String> {
-    load_session().ok().flatten().map(|s| s.bearer)
-}
-
-/// The clock pairing's time limits use. Tests move it forward.
-pub(super) fn now() -> Instant {
-    #[cfg(test)]
-    {
-        Instant::now() + Duration::from_secs(SKEW.load(std::sync::atomic::Ordering::SeqCst))
+/// The access token as it is saved now, if that is still the sign-in `began` was read from. The
+/// person may have signed out or in elsewhere meanwhile, and that token isn't for this relay.
+fn bearer_of(began: &Session) -> Result<String, PairStop> {
+    match load_session().map_err(PairStop)? {
+        Some(s) if same_account(&s, began) && s.server_url == began.server_url => Ok(s.bearer),
+        _ => Err(PairStop::new(SIGN_IN_EXPIRED)),
     }
-    #[cfg(not(test))]
-    {
-        Instant::now()
-    }
-}
-
-/// How far tests moved the clock; nothing outside tests.
-pub(super) fn clock_skew() -> Duration {
-    #[cfg(test)]
-    {
-        Duration::from_secs(SKEW.load(std::sync::atomic::Ordering::SeqCst))
-    }
-    #[cfg(not(test))]
-    {
-        Duration::ZERO
-    }
-}
-
-#[cfg(test)]
-static SKEW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Moves pairing's clock forward, for tests of the time limits.
-#[cfg(test)]
-pub(super) fn skew_clock(by: Duration) {
-    SKEW.store(by.as_secs(), std::sync::atomic::Ordering::SeqCst);
-}
-
-/// The longest answer read from `/sync/info`, a roster upload or `/auth/pair/finish`.
-pub(super) const MAX_REPLY_BYTES: usize = 1024 * 1024;
-
-/// A reply's body, refused past `max` bytes whether or not it says its length.
-pub(super) async fn capped_body(mut resp: reqwest::Response, max: usize) -> Option<Vec<u8>> {
-    if resp.content_length().is_some_and(|n| n > max as u64) {
-        return None;
-    }
-    let mut body = Vec::new();
-    while let Some(chunk) = resp.chunk().await.ok()? {
-        if body.len() + chunk.len() > max {
-            return None;
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Some(body)
 }
 
 /// The relay's answer to the account password.
@@ -139,11 +86,74 @@ impl From<PairError> for PairStop {
     }
 }
 
+/// Why a request of T's got no answer.
+enum NoAnswer {
+    /// It, or its reply, was lost on the way.
+    Lost,
+    /// T's sign-in couldn't be read or renewed, and this says why.
+    SignIn(PairStop),
+}
+
+impl From<NoAnswer> for PairStop {
+    fn from(why: NoAnswer) -> Self {
+        match why {
+            NoAnswer::Lost => Self::new(UNREACHABLE),
+            NoAnswer::SignIn(why) => why,
+        }
+    }
+}
+
 fn relay_said(status: reqwest::StatusCode, body: &str) -> String {
     serde_json::from_str::<serde_json::Value>(body)
         .ok()
         .and_then(|v| v.get("code")?.as_str().map(str::to_owned))
         .unwrap_or_else(|| status.as_u16().to_string())
+}
+
+/// Renews T's access token, or says why that failed.
+async fn renew() -> Result<(), PairStop> {
+    match refresh_access_token().await {
+        Ok(_) => Ok(()),
+        Err(failure) => Err(PairStop(sign_in::not_renewed(failure))),
+    }
+}
+
+/// [`renew`], unless the sign-in `began` was read from is gone. Returns its new token.
+async fn renew_for(began: &Session) -> Result<String, PairStop> {
+    bearer_of(began)?;
+    renew().await?;
+    bearer_of(began)
+}
+
+/// Whether the relay refused the access token, by an error of `http_get_roster`.
+fn token_refused(error: &str) -> bool {
+    error.starts_with("relay error 401")
+}
+
+/// What to say when the relay didn't serve the list.
+fn no_list(error: &str) -> PairStop {
+    if token_refused(error) {
+        return PairStop::new(SIGN_IN_EXPIRED);
+    }
+    tracing::warn!("pairing: the relay didn't serve the device list: {error}");
+    PairStop::new(UNREACHABLE)
+}
+
+/// `reanchor_roster` for someone who is waiting: a token that ran out is renewed once, and what
+/// went wrong is said in the words of the other requests.
+async fn list_to_build_on(
+    session: &mut Session,
+    vault_key: &[u8; 32],
+) -> Result<SignedRoster, PairStop> {
+    let mut read = read_and_save_list(session, vault_key).await;
+    if matches!(&read, Err(ListNotRead::NoAnswer(e)) if token_refused(e)) {
+        session.bearer = renew_for(session).await?;
+        read = read_and_save_list(session, vault_key).await;
+    }
+    read.map_err(|why| match why {
+        ListNotRead::NoAnswer(e) => no_list(&e),
+        ListNotRead::Refused(why) => PairStop(why),
+    })
 }
 
 /// One pairing session at the relay.
@@ -171,14 +181,25 @@ impl Mailbox {
         })
     }
 
-    fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+    /// The error is that the sign-in can't be read, or that it is another one by now: T waits for
+    /// the last message for up to five minutes, and may sign out and in elsewhere meanwhile. Then
+    /// nothing is sent, and that sign-in isn't renewed.
+    fn request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+    ) -> Result<reqwest::RequestBuilder, PairStop> {
         let req = self
             .http
             .request(method, format!("{}{path}", self.base))
             .header(PAIR_SESSION_HEADER, &self.session);
-        match self.opener.then(current_bearer).flatten() {
-            Some(b) => req.bearer_auth(b),
-            None => req,
+        if !self.opener {
+            return Ok(req);
+        }
+        match load_session().map_err(PairStop)? {
+            Some(s) if base_url(&s.server_url) == self.base => Ok(req.bearer_auth(s.bearer)),
+            Some(_) => Err(PairStop::new(SIGN_IN_EXPIRED)),
+            None => Ok(req),
         }
     }
 
@@ -186,14 +207,16 @@ impl Mailbox {
     /// request again (§15.8).
     async fn send_renewing(
         &self,
-        make: impl Fn() -> reqwest::RequestBuilder,
-    ) -> Result<reqwest::Response, reqwest::Error> {
-        let resp = make().send().await?;
-        if self.opener
-            && resp.status() == reqwest::StatusCode::UNAUTHORIZED
-            && refresh_access_token().await.is_ok()
-        {
-            return make().send().await;
+        make: impl Fn() -> Result<reqwest::RequestBuilder, PairStop>,
+    ) -> Result<reqwest::Response, NoAnswer> {
+        let send = || async {
+            let sent = make().map_err(NoAnswer::SignIn)?.send().await;
+            sent.map_err(|_| NoAnswer::Lost)
+        };
+        let resp = send().await?;
+        if self.opener && resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+            renew().await.map_err(NoAnswer::SignIn)?;
+            return send().await;
         }
         Ok(resp)
     }
@@ -202,8 +225,7 @@ impl Mailbox {
     pub(super) async fn open(&self) -> Result<(), PairStop> {
         let resp = self
             .send_renewing(|| self.request(reqwest::Method::POST, "/pair/session"))
-            .await
-            .map_err(|_| PairStop::new(UNREACHABLE))?;
+            .await?;
         if resp.status().is_success() {
             return Ok(());
         }
@@ -229,12 +251,13 @@ impl Mailbox {
         let body = serde_json::json!({ "auth_key": auth_key_b64 });
         let sent = self
             .send_renewing(|| {
-                self.request(reqwest::Method::POST, "/pair/password")
-                    .json(&body)
+                let req = self.request(reqwest::Method::POST, "/pair/password")?;
+                Ok(req.json(&body))
             })
             .await;
-        let Ok(resp) = sent else {
-            return PasswordAnswer::Stop(UNREACHABLE.to_string());
+        let resp = match sent {
+            Ok(resp) => resp,
+            Err(why) => return PasswordAnswer::Stop(PairStop::from(why).0),
         };
         match resp.status().as_u16() {
             200 => {}
@@ -282,11 +305,9 @@ impl Mailbox {
 
     /// `DELETE /pair/session`. Nothing to do if it fails: the relay ends it at its own limit.
     pub(super) async fn cancel(&self) {
-        let _ = self
-            .request(reqwest::Method::DELETE, "/pair/session")
-            .timeout(Duration::from_secs(10))
-            .send()
-            .await;
+        if let Ok(req) = self.request(reqwest::Method::DELETE, "/pair/session") {
+            let _ = req.timeout(Duration::from_secs(10)).send().await;
+        }
     }
 
     /// `PUT /pair/message?slot=`. A lost reply is retried with the same bytes, which the relay
@@ -295,15 +316,18 @@ impl Mailbox {
         for _ in 0..SEND_TRIES {
             let sent = self
                 .send_renewing(|| {
-                    self.request(reqwest::Method::PUT, &format!("/pair/message?slot={slot}"))
+                    let path = format!("/pair/message?slot={slot}");
+                    Ok(self
+                        .request(reqwest::Method::PUT, &path)?
                         .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
-                        .body(message.to_vec())
+                        .body(message.to_vec()))
                 })
                 .await;
             match sent {
                 Ok(resp) if resp.status().is_success() => return Ok(()),
                 Ok(_) => return Err(PairStop::new(MAKE_A_NEW_CODE)),
-                Err(_) => continue,
+                Err(NoAnswer::Lost) => continue,
+                Err(NoAnswer::SignIn(why)) => return Err(why),
             }
         }
         Err(PairStop::new(UNREACHABLE))
@@ -318,7 +342,7 @@ impl Mailbox {
                 return Err(PairStop::new(TIMED_OUT));
             }
             let sent = self
-                .request(reqwest::Method::GET, &format!("/pair/message?slot={slot}"))
+                .request(reqwest::Method::GET, &format!("/pair/message?slot={slot}"))?
                 .send()
                 .await;
             let mut resp = match sent {
@@ -401,38 +425,6 @@ pub(super) async fn pairing_offer(server_url: &str) -> PairingOfferDto {
     } else {
         PairingOfferDto::NotOffered
     }
-}
-
-// ----- The device's name -----
-
-/// The control and direction characters a device name loses (§15.4, "The device's name").
-fn is_direction_or_control(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
-}
-
-/// Characters that show nothing.
-fn is_invisible(c: char) -> bool {
-    c.is_whitespace()
-        || matches!(c,
-            '\u{00AD}' | '\u{034F}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}'
-            | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{206F}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}'
-            | '\u{FFA0}' | '\u{FFF0}'..='\u{FFF8}' | '\u{1BCA0}'..='\u{1BCA3}'
-            | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}')
-}
-
-/// How a paired or waiting device's name is shown, on both devices: the same characters
-/// removed, and "Unnamed device" when nothing visible is left.
-pub(super) fn shown_device_name(label: &str) -> String {
-    let kept: String = label
-        .chars()
-        .filter(|c| !is_direction_or_control(*c))
-        .collect();
-    if kept.chars().all(is_invisible) {
-        return "Unnamed device".to_string();
-    }
-    kept
 }
 
 // ----- Used codes -----
@@ -622,7 +614,8 @@ impl TrustedSession {
 /// The address T puts in its code, in the one accepted form, or what is wrong with it.
 pub(super) fn code_address(server_url: &str) -> Result<RelayAddress, String> {
     let address = RelayAddress::from_saved(server_url).map_err(|p| p.to_string())?;
-    if address.is_this_computer() {
+    // The devices of the two-device scenarios (`tests/sync_e2e`) are all on this computer.
+    if address.is_this_computer() && !cfg!(feature = "sync-e2e") {
         return Err(
             "Your relay address means this computer, so another computer can't reach it. Use an \
              address that works from your other computer."
@@ -684,7 +677,9 @@ pub(super) async fn start_trusted_at(address: RelayAddress) -> Result<TrustedPai
         );
     }
     let (vault_key, _) = shared_secrets(&session)?;
-    let roster = reanchor_roster(&mut session, &vault_key).await?;
+    let roster = list_to_build_on(&mut session, &vault_key)
+        .await
+        .map_err(|e| e.0)?;
     if !lists_self(&roster, &session)? {
         return Err(
             "This device isn't on your signed device list, so it can't add others.".to_string(),
@@ -1016,6 +1011,45 @@ pub(super) async fn cancel_trusted() {
     }
 }
 
+/// Between reads of the list after an upload's answer was unclear. What lost the answer often
+/// loses the first read too.
+const CHECK_PAUSES: [Duration; 3] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+];
+
+/// The relay's list, to see whether an upload arrived. The first read always happens; it is
+/// repeated only while the pairing has time left and Add device is open. A token that ran out is
+/// renewed once.
+async fn list_after_upload(
+    session: &mut Session,
+    deadline: Instant,
+    closed: &AtomicBool,
+) -> Result<RosterFetchResponse, PairStop> {
+    let mut read = http_get_roster(session).await;
+    if read.as_ref().is_err_and(|e| token_refused(e)) {
+        session.bearer = renew_for(session).await?;
+        read = http_get_roster(session).await;
+    }
+    for pause in CHECK_PAUSES {
+        let stop = || closed.load(Ordering::SeqCst) || now() >= deadline;
+        if read.is_ok() || stop() {
+            break;
+        }
+        tokio::time::sleep(pause).await;
+        if stop() {
+            break;
+        }
+        let left = deadline.saturating_duration_since(now());
+        match tokio::time::timeout(left, http_get_roster(session)).await {
+            Ok(again) => read = again,
+            Err(_) => break,
+        }
+    }
+    read.map_err(|e| no_list(&e))
+}
+
 enum Enrolled {
     Accepted(Box<(AcceptedRoster, Session)>),
     OtherAccount,
@@ -1024,7 +1058,71 @@ enum Enrolled {
 const REMOVED_MEANWHILE: &str =
     "That device was removed from your account while pairing. Make a new code to add it again.";
 
+/// A list T signed and sent in this pairing. If its answer was lost, the relay may store it later
+/// all the same.
+#[derive(Clone)]
+pub(super) struct SentList {
+    pub roster: SignedRoster,
+    pub signature: [u8; 64],
+    pub digest: [u8; 32],
+    pub fingerprint: String,
+}
+
+/// The list the relay serves, if it is one of `sent`. It is verified like any other, and it has
+/// to be that very list: the same signature over the same signed bytes. It has the device whose
+/// number was compared, once and under its key, and still lists T itself. What it returns is the
+/// list as it was read, not as it was sent.
+pub(super) fn arrived(
+    sent: &[SentList],
+    served: &RosterFetchResponse,
+    session: &Session,
+    vault_key: &[u8; 32],
+    device: &pc::PairedDevice,
+) -> Option<SentList> {
+    let (roster, fingerprint) = verify_roster_signed(
+        Some(&served.device_list),
+        Some(&served.signature),
+        vault_key,
+    )
+    .ok()?;
+    check_relay_counter_matches_signed(served.counter, roster.counter).ok()?;
+    // T has checked a newer list since it sent this one, so the relay is serving an old one.
+    if (roster.counter as i64) < session.roster_counter {
+        return None;
+    }
+    let digest: [u8; 32] =
+        <sha2::Sha256 as sha2::Digest>::digest(roster::canonical_bytes(&roster).ok()?).into();
+    let ours = sent
+        .iter()
+        .find(|list| served.signature == B64.encode(list.signature) && digest == list.digest)?;
+    let (id, key) = (
+        Uuid::from_bytes(device.client_id),
+        B64.encode(device.public_key),
+    );
+    let mut entries = roster
+        .devices
+        .iter()
+        .filter(|d| d.client_id == id || d.ed25519_pub == key);
+    let entry = entries.next()?;
+    if entries.next().is_some() || entry.client_id != id || entry.ed25519_pub != key {
+        return None;
+    }
+    if !lists_self(&roster, session).ok()? {
+        return None;
+    }
+    Some(SentList {
+        roster,
+        signature: ours.signature,
+        digest,
+        fingerprint,
+    })
+}
+
 /// Step 10: build on the verified list, add the device, sign, and upload with the enrolment.
+///
+/// It uploads at most twice. Once an answer was unclear, any answer but yes is checked against
+/// the relay's list: an earlier upload may have arrived meanwhile, which makes the relay refuse
+/// the later one. Then the pairing goes on with the upload that arrived.
 async fn enrol(
     matched: &mut TrustedMatched,
     session_id: &[u8; 16],
@@ -1045,12 +1143,12 @@ async fn enrol(
     let new_id = Uuid::from_bytes(device.client_id);
     let new_key = B64.encode(device.public_key);
     let mut first_list: Option<SignedRoster> = None;
+    let mut sent: Vec<SentList> = Vec::new();
+    let mut unclear = false;
     let mut tries = 0;
     loop {
         tries += 1;
-        let base = reanchor_roster(&mut session, &vault_key)
-            .await
-            .map_err(PairStop)?;
+        let base = list_to_build_on(&mut session, &vault_key).await?;
         if !lists_self(&base, &session).map_err(PairStop)? {
             return Err(PairStop::new(
                 "This device isn't on your signed device list any more, so it can't add others.",
@@ -1122,11 +1220,6 @@ async fn enrol(
             "pair_handshake": B64.encode(matched.handshake_hash()),
             "enrol_proof": B64.encode(proof),
         });
-        let accepted = AcceptedRoster {
-            client_id: device.client_id,
-            public_key: device.public_key,
-            roster_signature: signature,
-        };
         // The five minutes also bound the upload: the relay must not get an enrolment the
         // person stopped waiting for.
         if now() >= deadline {
@@ -1136,35 +1229,50 @@ async fn enrol(
         if closed.load(Ordering::SeqCst) {
             return Err(PairStop::new(MAKE_A_NEW_CODE));
         }
-        match put_paired_roster(&session, &body).await {
-            Ok(()) => {
-                save_uploaded_list(&mut session, &roster, &fingerprint).map_err(PairStop)?;
-                return Ok(Enrolled::Accepted(Box::new((
-                    accepted_from(&roster, accepted)?,
-                    session,
-                ))));
+        let answer = put_paired_roster(&session, &body).await;
+        // The upload may have renewed the access token.
+        session.bearer = bearer_of(&session)?;
+        sent.push(SentList {
+            roster,
+            signature,
+            digest,
+            fingerprint,
+        });
+        unclear |= matches!(answer, Err(Upload::Unclear(_)));
+        let stored = if answer.is_ok() {
+            sent.last().cloned()
+        } else if unclear {
+            match list_after_upload(&mut session, deadline, closed).await {
+                Ok(served) => arrived(&sent, &served, &session, &vault_key, &device),
+                Err(why) if matches!(answer, Err(Upload::Unclear(_))) => return Err(why),
+                Err(_) => None,
             }
-            Err(Upload::Changed) if tries < 2 => continue,
-            Err(Upload::Changed) => return Err(PairStop::new(MAKE_A_NEW_CODE)),
+        } else {
+            None
+        };
+        if let Some(list) = stored {
+            if list.signature != signature {
+                // `grant` takes only the list the last proof was made for, and that is a later one.
+                // `arrived` has just found that the relay stored this list, so its proof is made
+                // again for `grant` to compare with. The relay has the first one: this one isn't
+                // sent, kept or logged.
+                let _ = matched.enrol_proof(
+                    &seed,
+                    session.client_id.as_bytes(),
+                    session.tenant_id.as_bytes(),
+                    &list.digest,
+                    &list.signature,
+                );
+            }
+            save_uploaded_list(&mut session, &list.roster, &list.fingerprint).map_err(PairStop)?;
+            let accepted = accepted_from(&list.roster, new_id, list.signature)?;
+            return Ok(Enrolled::Accepted(Box::new((accepted, session))));
+        }
+        match answer {
+            Err(Upload::Changed | Upload::Unclear(_)) if tries < 2 => continue,
             Err(Upload::OtherAccount) => return Ok(Enrolled::OtherAccount),
-            Err(Upload::Refused(why)) => return Err(why),
-            Err(Upload::Unclear(why)) => {
-                // Read the list again: exactly this signature means the upload worked.
-                let served = http_get_roster(&session)
-                    .await
-                    .map_err(|_| PairStop::new(UNREACHABLE))?;
-                if served.signature == B64.encode(signature) {
-                    save_uploaded_list(&mut session, &roster, &fingerprint).map_err(PairStop)?;
-                    return Ok(Enrolled::Accepted(Box::new((
-                        accepted_from(&roster, accepted)?,
-                        session,
-                    ))));
-                }
-                if tries < 2 {
-                    continue;
-                }
-                return Err(why);
-            }
+            Err(Upload::Refused(why) | Upload::Unclear(why)) => return Err(why),
+            Ok(()) | Err(Upload::Changed) => return Err(PairStop::new(MAKE_A_NEW_CODE)),
         }
     }
 }
@@ -1172,9 +1280,9 @@ async fn enrol(
 /// N's entry read from the accepted list itself, never copied from what N said.
 pub(super) fn accepted_from(
     roster: &SignedRoster,
-    accepted: AcceptedRoster,
+    id: Uuid,
+    roster_signature: [u8; 64],
 ) -> Result<AcceptedRoster, PairStop> {
-    let id = Uuid::from_bytes(accepted.client_id);
     let entry = roster
         .devices
         .iter()
@@ -1188,11 +1296,11 @@ pub(super) fn accepted_from(
     Ok(AcceptedRoster {
         client_id: *entry.client_id.as_bytes(),
         public_key,
-        roster_signature: accepted.roster_signature,
+        roster_signature,
     })
 }
 
-enum Upload {
+pub(super) enum Upload {
     /// The list changed since T read it.
     Changed,
     OtherAccount,
@@ -1201,24 +1309,25 @@ enum Upload {
     Refused(PairStop),
 }
 
-async fn put_paired_roster(session: &Session, body: &serde_json::Value) -> Result<(), Upload> {
+pub(super) async fn put_paired_roster(
+    session: &Session,
+    body: &serde_json::Value,
+) -> Result<(), Upload> {
     let http = pair_http().map_err(|e| Upload::Refused(PairStop(e)))?;
-    let send = || {
+    let send = || async {
+        let bearer = bearer_of(session).map_err(Upload::Refused)?;
         http.put(format!("{}/devices/roster", base_url(&session.server_url)))
-            .bearer_auth(current_bearer().unwrap_or_default())
+            .bearer_auth(bearer)
             .json(body)
             .send()
+            .await
+            .map_err(|_| Upload::Unclear(PairStop::new(UNREACHABLE)))
     };
-    let mut resp = match send().await {
-        Ok(resp) => resp,
-        Err(_) => return Err(Upload::Unclear(PairStop::new(UNREACHABLE))),
-    };
+    let mut resp = send().await?;
     // A token that ran out is renewed once, and the same upload sent again (§15.8).
-    if resp.status() == reqwest::StatusCode::UNAUTHORIZED && refresh_access_token().await.is_ok() {
-        resp = match send().await {
-            Ok(resp) => resp,
-            Err(_) => return Err(Upload::Unclear(PairStop::new(UNREACHABLE))),
-        };
+    if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+        renew_for(session).await.map_err(Upload::Refused)?;
+        resp = send().await?;
     }
     let status = resp.status();
     if status.is_success() {
@@ -1373,61 +1482,16 @@ impl NewSession {
     }
 }
 
-/// The identity N pairs with. Erased on drop.
-pub(super) struct PairingIdentity {
-    pub seed: Zeroizing<[u8; 32]>,
-    pub client_id: Uuid,
-    /// N had this identity before; otherwise it was made for this pairing.
-    pub existed: bool,
-    /// The device's own id when pairing began, also when it pairs as a new device: the
-    /// starting point that Yes and the start-up rules check (§15.4).
-    pub started_with: Option<Uuid>,
-}
-
-/// The id and key made for pairing, as saved until Yes copies them.
-#[derive(Serialize, Deserialize)]
-struct SavedPairingIdentity {
-    #[serde(flatten)]
-    identity: DeviceIdentity,
-    /// Saved by "Start again as a new device": pairing uses this id in place of the device's
-    /// own, which Yes then replaces. Kept across restarts, and forgotten with the id.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    as_new_device: bool,
-}
-
-fn saved_pairing_identity() -> Result<Option<SavedPairingIdentity>, String> {
-    store_get(PAIRING_IDENTITY_ENTRY)?
-        .map(|json| {
-            serde_json::from_str(&json)
-                .map_err(|_| "This device's pairing key couldn't be read.".to_string())
-        })
-        .transpose()
-}
-
-/// Makes and saves a new id and key for pairing.
-fn new_pairing_identity(as_new_device: bool) -> Result<DeviceIdentity, String> {
-    let mut seed = Zeroizing::new([0u8; 32]);
-    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, seed.as_mut());
-    let saved = SavedPairingIdentity {
-        identity: DeviceIdentity {
-            client_id: Uuid::new_v4(),
-            device_sk_b64: B64.encode(*seed),
-        },
-        as_new_device,
-    };
-    store_set(
-        PAIRING_IDENTITY_ENTRY,
-        &serde_json::to_string(&saved).map_err(|e| e.to_string())?,
-    )?;
-    Ok(saved.identity)
-}
-
 /// "Start again as a new device" (PC15), after the other computer said this device's own id
 /// belongs to another account. A fresh id is made and saved for the next pairing, so the
 /// choice holds across a restart.
 pub(super) fn start_as_new_device() -> Result<(), String> {
     forget_pairing_identity();
-    new_pairing_identity(true).map(|_| ())
+    pairing::new_pairing_identity(&DesktopStore, true).map(|_| ())
+}
+
+pub(super) fn forget_pairing_identity() {
+    pairing::forget_pairing_identity(&DesktopStore)
 }
 
 static NEW: tokio::sync::Mutex<Option<NewSession>> = tokio::sync::Mutex::const_new(None);
@@ -1471,61 +1535,6 @@ pub(super) async fn read_code(text: &str) -> Result<NewPairingDto, String> {
     Ok(dto)
 }
 
-/// The identity N pairs with: its own if it has one, or one made for pairing and saved.
-fn pairing_identity() -> Result<PairingIdentity, String> {
-    // A key that is there but can't be read is a fault to show, not a reason to become a new
-    // device.
-    let own = load_identity()?;
-    let started_with = own.as_ref().map(|id| id.client_id);
-    // With an id of its own, a pairing entry that can't be read is dropped below, not shown.
-    let saved = match own {
-        Some(_) => saved_pairing_identity().ok().flatten(),
-        None => saved_pairing_identity()?,
-    };
-    let as_new_device = saved.as_ref().is_some_and(|s| s.as_new_device);
-    if let Some(id) = own.filter(|_| !as_new_device) {
-        forget_pairing_identity();
-        let seed = id
-            .seed()
-            .map_err(|_| "This device's key couldn't be read.".to_string())?;
-        return Ok(PairingIdentity {
-            seed: Zeroizing::new(seed),
-            client_id: id.client_id,
-            existed: true,
-            started_with,
-        });
-    }
-    // An id and key made for an earlier attempt are used again, so that the entry the other
-    // computer added then is reused (§15.4 step 6). They are saved before M3 and kept apart
-    // from the device's identity until Yes.
-    let id = match saved {
-        Some(saved) => saved.identity,
-        None => new_pairing_identity(false)?,
-    };
-    let seed = id
-        .seed()
-        .map_err(|_| "This device's pairing key couldn't be read.".to_string())?;
-    Ok(PairingIdentity {
-        seed: Zeroizing::new(seed),
-        client_id: id.client_id,
-        existed: false,
-        started_with,
-    })
-}
-
-/// The id and key made for pairing a device that had none, until Yes copies them.
-const PAIRING_IDENTITY_ENTRY: &str = "pairing-identity-v1";
-
-/// Forget the id and key made for pairing: Yes copied them, No drops them, or the device has
-/// its own. Deleted only when there is one: every sign-in comes here, and a credential delete
-/// is logged.
-pub(super) fn forget_pairing_identity() {
-    if matches!(store_get(PAIRING_IDENTITY_ENTRY), Ok(None)) {
-        return;
-    }
-    let _ = store_delete(PAIRING_IDENTITY_ENTRY, DELETE_REASON_PAIRING_RECORD);
-}
-
 /// Steps 4 to 13, once the person accepted the relay.
 pub(super) async fn accept_relay() -> Result<NewPairingDto, String> {
     let (code, session_id, started, cancelled) = {
@@ -1539,7 +1548,7 @@ pub(super) async fn accept_relay() -> Result<NewPairingDto, String> {
     let server_url = code.relay().as_str().to_string();
     let mailbox = Mailbox::new(&server_url, &session_id, false)?;
     tauri::async_runtime::spawn(async move {
-        let identity = match pairing_identity() {
+        let identity = match pairing::pairing_identity(&DesktopStore) {
             Ok(identity) => identity,
             Err(e) => {
                 if let Some(n) = NEW.lock().await.as_mut() {
@@ -1829,17 +1838,6 @@ pub(super) fn check_against_grant(
         return Err(stop());
     }
     Ok((roster, fingerprint))
-}
-
-/// Every stop after `pair/finish` ends that sign-in at the relay.
-pub(super) async fn end_sign_in(server_url: &str, refresh_token: &str) {
-    let Ok(http) = pair_http() else { return };
-    let _ = http
-        .post(format!("{}/auth/sign-out", base_url(server_url)))
-        .timeout(Duration::from_secs(10))
-        .json(&serde_json::json!({ "refresh_token": refresh_token }))
-        .send()
-        .await;
 }
 
 /// Where N is.

@@ -1508,12 +1508,16 @@ export type AudioPreparePartDto =
  */
 { state: "queued" } |
 /**
- * The relay has no blob for this part (source device hasn't uploaded it) — the
- * honest "audio is on <device>" state. NOT a stable terminal anymore: the slot is
- * cleared so the player's 30s re-probe re-attempts, and the fetch starts by itself
- * once the source device's upload lands.
+ * The relay has no blob for this part (source device hasn't uploaded it). NOT a stable
+ * terminal anymore: the slot is cleared so the player's 30s re-probe re-attempts, and the
+ * fetch starts by itself once the source device's upload lands.
  */
 { state: "not_on_server" } |
+/**
+ * The audio is on neither this device nor the relay, as the upload queue recorded it. The
+ * player stops asking.
+ */
+{ state: "missing" } |
 /**
  * The cache volume positively reported insufficient space (disk precheck) — `needed`
  * bytes is the full clean-disk budget for the "Not enough disk space (need ~X)" copy.
@@ -2427,6 +2431,10 @@ audioBackfillOutstanding: number;
  * Audio blobs the uploader marked `failed` (needs attention; app-start + manual retry).
  */
 audioUploadFailed: number;
+/**
+ * Recordings made on this device whose audio is neither here nor on the relay.
+ */
+audioMissing: number;
 /**
  * Cumulative recordings the relay confirms it holds for this device.
  */
