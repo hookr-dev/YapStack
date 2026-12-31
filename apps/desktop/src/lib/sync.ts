@@ -1111,6 +1111,7 @@ export interface AudioBackupDisplay {
 
 type AudioLaneFields = Pick<
   SyncStatus,
+  | "phase"
   | "audioUploadOutstanding"
   | "audioBackfillOutstanding"
   | "audioUploadFailed"
@@ -1140,6 +1141,15 @@ type AudioLaneFields = Pick<
  * "all backed up" line) and never manufacture a warning over `hidden`.
  */
 export function deriveAudioBackup(s: AudioLaneFields): AudioBackupDisplay {
+  // Nothing uploads until the user signs in again.
+  if (
+    s.phase === "auth_expired" &&
+    !s.keyStop &&
+    s.audioUploadOutstanding > 0 &&
+    s.audioUploadFailed === 0
+  ) {
+    return { state: "incomplete", label: "Sign in again to sync" };
+  }
   const out = Math.max(0, s.audioUploadOutstanding);
   const back = Math.max(0, s.audioBackfillOutstanding);
   const failed = Math.max(0, s.audioUploadFailed);

@@ -262,6 +262,7 @@ describe("isSelfApproved", () => {
 
 describe("deriveAudioBackup", () => {
   const base = {
+    phase: "connected" as const,
     audioUploadOutstanding: 0,
     audioBackfillOutstanding: 0,
     audioUploadFailed: 0,
@@ -293,11 +294,23 @@ describe("deriveAudioBackup", () => {
     const stopped = { ...base, keyStop: { kind: "relayWentBack", message: "Why." } } as const;
     const left = { state: "incomplete", label: "Some audio not yet backed up" };
     expect(deriveAudioBackup({ ...stopped, audioUploadOutstanding: 3 })).toEqual(left);
+    // Signing in again may not get it going either.
+    expect(
+      deriveAudioBackup({ ...stopped, phase: "auth_expired", audioUploadOutstanding: 3 }),
+    ).toEqual(left);
     expect(
       deriveAudioBackup({ ...stopped, audioUploadedTotal: 2, audioBackfillComplete: false }),
     ).toEqual(left);
     expect(deriveAudioBackup({ ...stopped, audioUploadedTotal: 2 }).label).toBe("2 recordings backed up");
     expect(deriveAudioBackup({ ...stopped, audioUploadFailed: 1 }).state).toBe("failed");
+  });
+
+  it("doesn't say it is backing up once the sign-in has ended", () => {
+    const ended = { ...base, phase: "auth_expired" as const, audioUploadedTotal: 7 };
+    expect(deriveAudioBackup({ ...ended, audioUploadOutstanding: 2 }).label).toBe(
+      "Sign in again to sync",
+    );
+    expect(deriveAudioBackup(ended).label).toBe("7 recordings backed up");
   });
 
   it("in-flight uploads show a count, singular/plural", () => {
