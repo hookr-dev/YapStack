@@ -1200,6 +1200,16 @@ async fn yes_moves_the_anchor_before_publishing() {
     finish();
 }
 
+/// The staged record has a file of its own, next to the session's: a write to the session's file
+/// would replace the sign-in.
+#[test]
+fn the_staged_file_is_next_to_the_sessions() {
+    let session = super::super::session_enc_path().unwrap();
+    let staged = (PAIRING.staged_path)().unwrap();
+    assert_ne!(staged, session);
+    assert_eq!(staged, session.parent().unwrap().join("pairing-staged.enc"));
+}
+
 // ----- Where the enrolled set is saved (PD1) -----
 
 mod enrolled_set {
