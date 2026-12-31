@@ -468,14 +468,15 @@ fn write_many(w: &mut World, dev: Dev, n: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// The storage is out of reach while recordings go up and down.
+/// The storage is out of reach while recordings go up and down. Once it is back, one goes up by
+/// itself, and after a second outage another with the page's Retry.
 fn storage_down(w: &mut World, r: &mut Report) -> Result<(), String> {
     let url = w.own()?.url.clone();
     let mut account = w.account(&url);
     let a = w.first_device("first", &mut account)?;
     let b = w.device("second")?;
     w.join(b, a, &account)?;
-    let (early, late) = (wav(2, 20)?, wav(3, 20)?);
+    let (early, late, last) = (wav(2, 20)?, wav(3, 20)?, wav(5, 20)?);
     let (_, early_part) = w.record(a, "before the storage fails", &early)?;
     uploaded(w, a, &url, &early_part)?;
     w.settle(&url, &account, &[a, b], SOON)?;
@@ -511,11 +512,31 @@ fn storage_down(w: &mut World, r: &mut Report) -> Result<(), String> {
         );
     }
 
+    // Nobody presses Retry and the app isn't restarted. The pauses between tries have grown to a
+    // minute by now at most, and `uploaded` waits longer than that.
+    w.own()?.start("minio")?;
+    uploaded(w, a, &url, &late_part)?;
+    r.check(true, "the recording goes up without Retry");
+
+    w.own()?.kill("minio")?;
+    let (_, last_part) = w.record(a, "while the storage is down again", &last)?;
+    std::thread::sleep(QUIET);
+    let status = w.on(a).status()?;
+    r.check(
+        ensure(stored_hash(w, &url, &last_part)?.is_none(), || {
+            status.to_string()
+        }),
+        "the next one isn't uploaded while the storage is down",
+    );
     w.own()?.start("minio")?;
     // The page's Retry button; a restart of the app does the same.
     w.on(a).call("audio_retry_failed_uploads", json!({}))?;
-    uploaded(w, a, &url, &late_part)?;
-    for (part, audio) in [(&early_part, &early), (&late_part, &late)] {
+    uploaded(w, a, &url, &last_part)?;
+    for (part, audio) in [
+        (&early_part, &early),
+        (&late_part, &late),
+        (&last_part, &last),
+    ] {
         // What the player's Retry does.
         w.on(b)
             .call("audio_cancel_part", json!({ "partId": part }))?;
@@ -524,7 +545,7 @@ fn storage_down(w: &mut World, r: &mut Report) -> Result<(), String> {
             ensure(played.as_ref() == Ok(audio), || {
                 format!("{:?}", played.err())
             }),
-            "both play once the storage is back",
+            "all play once the storage is back",
         );
     }
     w.settle(&url, &account, &[a, b], SOON)
