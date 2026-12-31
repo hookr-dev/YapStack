@@ -808,7 +808,7 @@ mod tests {
         live: LiveSessionPresent,
         around: FakeSurroundings,
         events: mpsc::UnboundedSender<DeviceEvent>,
-        _shutdown: watch::Sender<bool>,
+        shutdown: watch::Sender<bool>,
     }
 
     /// Long enough for every retry to have run.
@@ -830,7 +830,7 @@ mod tests {
             let live: LiveSessionPresent = Arc::default();
             let around = FakeSurroundings::default();
             let (events, rx) = mpsc::unbounded_channel();
-            let (_shutdown, shutdown_rx) = watch::channel(false);
+            let (shutdown, shutdown_rx) = watch::channel(false);
             tokio::spawn(
                 Broker {
                     surroundings: around.clone(),
@@ -853,7 +853,7 @@ mod tests {
                 live,
                 around,
                 events,
-                _shutdown,
+                shutdown,
             }
         }
 
@@ -970,6 +970,58 @@ mod tests {
             assert!(!rig.running().await);
             assert_eq!(rig.opens(), opens);
             assert!(rig.reports().is_empty());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn quitting_ends_the_retries() {
+        for rig in Rig::both() {
+            rig.fail_restarts(1);
+            rig.change_device("dock");
+            tokio::time::sleep(FIRST_TRY).await;
+            rig.shutdown.send(true).unwrap();
+            tokio::time::sleep(ALL_RETRIES).await;
+            assert!(!rig.running().await);
+            assert!(rig.events.is_closed(), "the broker still runs");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_the_retry_that_is_due_runs() {
+        use AudioSourceLabel::{Mic, System};
+        for due in [Mic, System] {
+            let mic = Arc::new(FakeDevices::new("mic"));
+            let system = Arc::new(FakeDevices::new("speakers"));
+            let mut manager =
+                AudioManager::with_fake_devices(Arc::clone(&mic), Arc::clone(&system));
+            manager.start_capture(CaptureSource::Mixed, None).unwrap();
+            mic.fail_next_opens(usize::MAX);
+            system.fail_next_opens(usize::MAX);
+            assert!(manager.restart_mic(RestartTarget::FollowDefault).is_err());
+            assert!(manager.restart_system_audio().is_err());
+            mic.fail_next_opens(0);
+            system.fail_next_opens(0);
+
+            let retry = |source| {
+                let wait = if source == due { 0 } else { 1 };
+                Some(Retry {
+                    number: 1,
+                    at: Instant::now() + Duration::from_secs(wait),
+                })
+            };
+            let mut broker = Broker {
+                surroundings: FakeSurroundings::default(),
+                audio_state: Arc::new(tokio::sync::Mutex::new(manager)),
+                inbox: Arc::default(),
+                live_session_present: Arc::default(),
+                mic_retry: retry(Mic),
+                system_retry: retry(System),
+            };
+            broker.run_due_retries().await;
+            let manager = broker.audio_state.lock().await;
+            for source in [Mic, System] {
+                assert_eq!(is_running(&manager, source), source == due, "{source:?}");
+            }
         }
     }
 

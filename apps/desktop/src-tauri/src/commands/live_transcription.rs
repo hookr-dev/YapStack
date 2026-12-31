@@ -2061,6 +2061,7 @@ async fn preflight_stream_health<R: tauri::Runtime>(
     let mut restarted: Vec<AudioSourceLabel> = Vec::new();
     let status = manager.status();
     let (mic_was_down, system_down) = (!status.mic_active, !status.system_audio_active);
+    let mut going_on_without_mic = false;
 
     if check_mic {
         let mic_now = manager.mic_write_pos();
@@ -2077,18 +2078,11 @@ async fn preflight_stream_health<R: tauri::Runtime>(
                 Ok(_) => restarted.push(AudioSourceLabel::Mic),
                 Err(e) => {
                     error!("preflight: mic restart failed: {}", e);
-                    if !(mic_was_down && matches!(source, CaptureSource::Mixed)) {
+                    // `check_system` here means Mixed with system audio to go on with.
+                    if !(mic_was_down && check_system) {
                         return Err(CommandError::from(e));
                     }
-                    let _ = app_handle.emit(
-                        "stream-health",
-                        StreamHealthEvent {
-                            source: AudioSourceLabel::Mic,
-                            status: "restart_failed".into(),
-                            message: super::audio::mic_unavailable_words(None),
-                            bound_device_name: None,
-                        },
-                    );
+                    going_on_without_mic = true;
                 }
             }
         }
@@ -2122,6 +2116,19 @@ async fn preflight_stream_health<R: tauri::Runtime>(
                 }
             }
         }
+    }
+
+    // Says "Recording system audio only.", so not when that failed as well.
+    if going_on_without_mic && manager.status().system_audio_active {
+        let _ = app_handle.emit(
+            "stream-health",
+            StreamHealthEvent {
+                source: AudioSourceLabel::Mic,
+                status: "restart_failed".into(),
+                message: super::audio::mic_unavailable_words(None),
+                bound_device_name: None,
+            },
+        );
     }
 
     drop(manager);
@@ -6383,6 +6390,64 @@ mod tests {
         mic.fail_next_opens(0);
         let audio_state = Arc::new(Mutex::new(manager));
         assert_eq!(mixed_preflight(&audio_state).await, ["System"]);
+
+        // "Recording system audio only." would be false here.
+        let (manager, _mic, _system) = rewind_left_down();
+        let audio_state = Arc::new(Mutex::new(manager));
+        assert_eq!(mixed_preflight(&audio_state).await, ["System"]);
+    }
+
+    #[tokio::test]
+    async fn a_mic_that_fails_at_the_start_stops_a_recording_that_needs_it() {
+        let app = tauri::test::mock_app();
+        let (running, mic, _system) = rewind_on();
+        mic.fail_next_opens(usize::MAX);
+        let (down, _mic, _system) = rewind_left_down();
+        let mic = Arc::new(FakeDevices::new("mic"));
+        let system = Arc::new(FakeDevices::new("speakers"));
+        let mut without_system = AudioManager::with_fake_devices(Arc::clone(&mic), system);
+        without_system
+            .start_capture(CaptureSource::MicOnly, None)
+            .unwrap();
+        mic.fail_next_opens(usize::MAX);
+        assert!(without_system
+            .restart_mic(RestartTarget::FollowDefault)
+            .is_err());
+        for (manager, source) in [
+            (running, CaptureSource::Mixed),
+            (down, CaptureSource::MicOnly),
+            (without_system, CaptureSource::Mixed),
+        ] {
+            let audio_state = Arc::new(Mutex::new(manager));
+            let started = preflight_stream_health(&audio_state, &source, app.handle()).await;
+            assert!(started.is_err(), "{source:?} started without its mic");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_recording_never_turns_a_stopped_capture_back_on() {
+        let (manager, mic, system) = rewind_on();
+        let audio_state = Arc::new(Mutex::new(manager));
+        let (mut sources, _) = build_initial_sources_and_backfill(
+            &audio_state,
+            &config_for("Mixed"),
+            true,
+            true,
+            CaptureSource::Mixed,
+            None,
+            0.0,
+        )
+        .await;
+        assert_eq!(sources.len(), 2);
+        let mut manager = audio_state.lock().await;
+        manager.stop_all().unwrap();
+        let opens = (mic.opens().len(), system.opens().len());
+        for source in &mut sources {
+            for target in [RestartTarget::PreserveBinding, RestartTarget::FollowDefault] {
+                assert!(restart_source(source, &mut manager, "test", target).is_none());
+            }
+        }
+        assert_eq!((mic.opens().len(), system.opens().len()), opens);
     }
 
     fn live_source(label: AudioSourceLabel) -> SourceVadState {
