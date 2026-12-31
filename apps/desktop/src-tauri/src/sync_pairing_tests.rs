@@ -2082,7 +2082,10 @@ async fn a_relay_that_stays_busy_ends_the_pairing_on_time() {
         skew_clock(SESSION_LIMIT);
         let ended = n.await.unwrap();
         skew_clock(Duration::ZERO);
-        assert_eq!(ended.err().unwrap().0, TIMED_OUT);
+        assert_eq!(
+            ended.err().unwrap().0,
+            yapstack_sync_client::pairing::TIMED_OUT
+        );
         assert_eq!(relay.lock().unwrap().finishes, 1);
         assert!(!relay.lock().unwrap().slots.contains_key(&6), "no M6");
         forget_pairings().await;
