@@ -296,6 +296,7 @@ pub enum Flow {
     KnowsAnotherAccount { server_url: String, email: String },
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn new_flow<S: SessionStore, F: Fn(&Session, &str)>(
     app: &PairingHost<S, F>,
     code: PairingCode,

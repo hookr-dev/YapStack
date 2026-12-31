@@ -5,7 +5,7 @@ use super::*;
 use yapstack_sync_client::pairing::PairingHost;
 use yapstack_sync_client::pairing_staged as staged;
 #[cfg(test)]
-pub(super) use yapstack_sync_client::pairing_staged::FAIL_AT;
+pub(super) use yapstack_sync_client::pairing_staged::{unix_now, FAIL_AT};
 pub use yapstack_sync_client::pairing_staged::{PairedYesRefusedDto, StagedQuestionDto};
 pub(super) use yapstack_sync_client::pairing_staged::{StageRefused, StagedRecord, YesStopped};
 
