@@ -354,18 +354,18 @@ impl Mailbox {
             if now() >= deadline {
                 return Err(PairStop::new(TIMED_OUT));
             }
+            let path = format!("/pair/message?slot={slot}");
             let sent = self
-                .request(reqwest::Method::GET, &format!("/pair/message?slot={slot}"))?
-                .send()
+                .send_renewing(|| self.request(reqwest::Method::GET, &path))
                 .await;
             let mut resp = match sent {
                 Ok(resp) => resp,
-                Err(_) if failures < SEND_TRIES => {
+                Err(NoAnswer::Lost) if failures < SEND_TRIES => {
                     failures += 1;
                     tokio::time::sleep(Duration::from_secs(1)).await;
                     continue;
                 }
-                Err(_) => return Err(PairStop::new(UNREACHABLE)),
+                Err(why) => return Err(why.into()),
             };
             match resp.status().as_u16() {
                 // The relay holds a read for up to 25 seconds; this only spaces out a relay
