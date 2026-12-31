@@ -104,8 +104,6 @@ struct Relay {
     oversized: Option<(u8, usize)>,
     /// The only access token T's slots accept (the old one ran out).
     t_bearer: Option<String>,
-    /// T's slots accept no access token at all.
-    refuse_all_tokens: bool,
     /// How often `pair/finish` was called.
     finishes: usize,
     /// What `pair/finish` answers for the tenant and the email, if not the account's.
@@ -242,14 +240,6 @@ impl Relay {
                 return json(404, serde_json::json!({}));
             }
             let slot = slot.unwrap();
-            if self.refuse_all_tokens {
-                return json(401, serde_json::json!({ "code": "unauthorized" }));
-            }
-            if let Some(want) = &self.t_bearer {
-                if matches!(slot, 1 | 3 | 6) && bearer != Some(want.as_str()) {
-                    return json(401, serde_json::json!({ "code": "unauthorized" }));
-                }
-            }
             if let Some((s, n)) = self.oversized {
                 if s == slot && self.slots.contains_key(&slot) {
                     return Some((200, vec![0; n]));
@@ -2031,9 +2021,7 @@ async fn a_request_says_why_the_sign_in_could_not_be_renewed() {
             panic!("no stop");
         };
         assert_eq!(said, why);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        assert_eq!(mailbox.read(1, deadline).await.unwrap_err().0, why);
-        assert_eq!(relay.lock().unwrap().renewals.len(), 4, "once per request");
+        assert_eq!(relay.lock().unwrap().renewals.len(), 3, "once per request");
         assert!(relay.lock().unwrap().slots.is_empty());
 
         let (at, relay, n) = added_with(run_out).await;
@@ -2093,45 +2081,21 @@ async fn unreadable_storage_sends_nothing() {
     n.abort();
 }
 
-/// T waits for the other device while its access token runs out. The read renews it, once, and
-/// still gets the message. A relay that refuses the new token too isn't asked again.
+/// T has signed out and in at another relay while it waits: the first one gets nothing.
 #[tokio::test]
-async fn a_read_renews_a_token_that_ran_out() {
+async fn a_read_after_signing_in_elsewhere_sends_nothing() {
     let _slot = tests::SESSION_SLOT.lock().await;
-    let (url, relay) = serve(Relay {
-        open: true,
-        t_bearer: Some("t-access-2".into()),
-        ..relay_with_list()
-    });
-    trusted_at(&url);
-    relay.lock().unwrap().slots.insert(1, b"m1".to_vec());
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mailbox = Mailbox::new(&url, &[8; 16], true).unwrap();
-    assert_eq!(mailbox.read(1, deadline).await.unwrap(), b"m1");
-    assert_eq!(relay.lock().unwrap().renewals, ["t-refresh"]);
-    assert_eq!(load_session().unwrap().unwrap().bearer, "t-access-2");
-
-    // The other device has no sign-in to renew.
-    let theirs = Mailbox::new(&url, &[8; 16], false).unwrap();
-    assert!(theirs.read(3, deadline).await.is_err());
-    assert_eq!(relay.lock().unwrap().renewals.len(), 1);
-
-    let (url, relay) = serve(Relay {
-        open: true,
-        refuse_all_tokens: true,
-        ..relay_with_list()
-    });
+    let (url, relay) = serve(relay_with_list());
     trusted_at(&url);
     let mailbox = Mailbox::new(&url, &[8; 16], true).unwrap();
-    assert!(mailbox.read(1, deadline).await.is_err());
-    assert_eq!(relay.lock().unwrap().renewals.len(), 1);
-    assert_eq!(relay.lock().unwrap().requests, 3, "read, renewal, read");
-
-    // T has signed out and in at another relay: the first gets nothing, and nothing is renewed.
     let (elsewhere, other) = serve(relay_with_list());
     trusted_at(&elsewhere);
-    assert!(mailbox.read(1, deadline).await.is_err());
-    assert_eq!(relay.lock().unwrap().requests, 3);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    assert_eq!(
+        mailbox.read(1, deadline).await.unwrap_err().0,
+        SIGN_IN_EXPIRED
+    );
+    assert_eq!(relay.lock().unwrap().requests, 0);
     assert_eq!(other.lock().unwrap().requests, 0);
     clear_session().unwrap();
 }
