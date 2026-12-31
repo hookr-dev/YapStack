@@ -1245,6 +1245,11 @@ mod tests {
             let s = sample_session();
             forget_account_anchor(&store, &s.server_url, &s.email).unwrap();
             stops(&store, &new(&BEFORE), OTHER_KEY_IN_PLACE, false);
+            // Nor does another account at the same address.
+            let mut another = new(&BEFORE);
+            another.0.tenant_id = Uuid::from_u128(1);
+            another.0.salt_enc_b64 = Some(B64.encode([1; 16]));
+            stops(&store, &another, OTHER_KEY_IN_PLACE, false);
 
             let stored = takes(&store, &new(&[(5, 5), (1, 1), (0, 9)])).unwrap();
             assert_eq!(stored.epoch, epoch);

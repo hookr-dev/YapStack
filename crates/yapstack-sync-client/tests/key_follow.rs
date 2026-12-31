@@ -25,7 +25,7 @@ use yapstack_sync_client::key_follow::{
 };
 use yapstack_sync_client::remembered::{anchor_names, AccountAnchor};
 use yapstack_sync_client::saved_list::{
-    follow_with_saved_lists, reanchor_following, save_followed_list,
+    follow_with_saved_lists, persist_account_anchor, reanchor_following, save_followed_list,
 };
 use yapstack_sync_client::secrets::{SecretStore, SessionStore, KEYCHAIN_ACCOUNT_SESSION_KEY};
 use yapstack_sync_client::session_file::*;
@@ -1049,6 +1049,8 @@ fn a_removed_device_stops_a_change_unless_the_furthest_list_has_it_again() {
                     s.roster_fingerprint = Some("NEWER".into());
                 })
                 .unwrap();
+                // Starting sync saves the anchor from the sign-in.
+                persist_account_anchor(store, &store.saved()).unwrap();
             },
         ),
     ];

@@ -544,7 +544,7 @@ async fn a_computer_on_a_lost_key_goes_on_after_a_sign_in_in_place() {
     for lost_number in [5, 4] {
         let mut account = Account::new().await;
         let (a, b) = (account.computer().await, account.computer().await);
-        for n in 0..3 {
+        for n in 0..2 {
             account.client.change_key().await.unwrap();
             a.write(&format!("before {n}"));
             a.cycle().await;
@@ -553,18 +553,18 @@ async fn a_computer_on_a_lost_key_goes_on_after_a_sign_in_in_place() {
 
         let mut lost = b.session();
         let mut keyring = lost.keyring().unwrap();
-        keyring.add(3, &lost.vault_key().unwrap());
+        keyring.add(2, &lost.vault_key().unwrap());
         lost.set_keyring(&keyring);
         (lost.vault_key_b64, lost.epoch) = (B64.encode(LOST), lost_number);
         b.store.store_session_to_store(&lost).unwrap();
         persist_account_anchor(&b.store, &lost).unwrap();
         // One note reached the relay under the lost key, and one is still to be sent.
         b.write("sent under the lost key");
-        let sent = b.exchange_as(3).await;
+        let sent = b.exchange_as(2).await;
         assert!(sent.push_error.is_none(), "{sent:?}");
         b.write("unsent");
         b.proxy.lose("POST /sync/push", At::Request);
-        assert!(b.exchange_as(3).await.push_error.is_some());
+        assert!(b.exchange_as(2).await.push_error.is_some());
         a.cycle().await;
         assert_eq!(a.unreadable(), 1);
 
@@ -572,7 +572,7 @@ async fn a_computer_on_a_lost_key_goes_on_after_a_sign_in_in_place() {
         account.client.change_key().await.unwrap();
         assert!(matches!(
             b.follow().await.err(),
-            Some(FollowError::RelayWentBack { .. } | FollowError::Refused(_))
+            Some(FollowError::RelayWentBack { .. })
         ));
         let before = b.session();
         let refused = b.sign_in_in_place(&account.email, PASSWORD).await.err();
@@ -580,17 +580,17 @@ async fn a_computer_on_a_lost_key_goes_on_after_a_sign_in_in_place() {
             refused.as_deref(),
             Some(yapstack_sync_client::saved_list::OTHER_KEY_IN_PLACE)
         );
-        assert!(same_key(&b.session(), &before) && b.epochs() == [lost_number, 3, 2, 1, 0]);
+        assert!(same_key(&b.session(), &before) && b.epochs() == [lost_number, 2, 1, 0]);
 
         // The next change puts the lost key in the keyring, as an accepted restore will.
         let client = &mut account.client.session;
         let mut keyring = client.keyring().unwrap();
         keyring.add(lost_number, &LOST);
         client.set_keyring(&keyring);
-        client.epoch = 4;
+        client.epoch = 3;
         account.client.change_key().await.unwrap();
         let served = account.client.session.epoch;
-        assert_eq!(served, 5);
+        assert_eq!(served, 4, "lower than the lost one or the same");
         let signed_in = b.sign_in_in_place(&account.email, PASSWORD).await.unwrap();
         assert!(same_key(&signed_in, &account.client.session));
         assert!(same_key(&b.session(), &account.client.session));
@@ -600,12 +600,13 @@ async fn a_computer_on_a_lost_key_goes_on_after_a_sign_in_in_place() {
         assert_eq!((b.waiting_to_be_sent(), b.unreadable()), (0, 0));
         a.cycle().await;
         assert_eq!((a.notes(), a.unreadable()), (b.notes(), 0));
-        assert_eq!(a.notes().len(), 5);
+        assert_eq!(a.notes().len(), 4);
 
+        // It gets the number 5, which the first lost key had too.
         account.client.change_key().await.unwrap();
         b.write("after another change");
         assert!(b.cycle().await && a.cycle().await);
         assert_eq!(a.notes(), b.notes());
-        assert_eq!(a.notes().len(), 6);
+        assert_eq!(a.notes().len(), 5);
     }
 }
