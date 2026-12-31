@@ -27,6 +27,13 @@ pub type Background = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// What pairing needs from the app.
 ///
+/// What the app does itself:
+///
+/// - Start sync after a Yes ([`crate::pairing_staged::answer_yes`]).
+/// - Call [`crate::pairing_staged::drop_staged_for_sign_in`] after every sign-in with a password, a
+///   recovery code or a new account.
+/// - Read the account's device list when sync starts and every 15 minutes (§15.9).
+///
 /// For an app on a phone:
 ///
 /// - **Settle the staged record at every start**, before sync starts
@@ -40,7 +47,7 @@ pub type Background = Pin<Box<dyn Future<Output = ()> + Send>>;
 ///   pairing is left but the id made for it, and the next code uses that id again. The other
 ///   computer may have added this device by then, and says that it didn't finish.
 /// - **Keep the staged record on the device**, as the sign-in: not in a backup, and with its key
-///   in the same store.
+///   in the same store. Mark the folder, not the file: each write replaces the file.
 pub struct PairingHost<S: 'static, F: 'static> {
     pub renewal: &'static RenewalHost<S, F>,
     /// The file of the staged record, next to the sign-in's.
@@ -51,7 +58,8 @@ pub struct PairingHost<S: 'static, F: 'static> {
     /// This device's name, as the other one will show it. Asked in the background, once a pairing
     /// starts.
     pub device_name: fn() -> String,
-    /// Called when the person said Yes and the sign-in was saved, with `session_store_lock` held.
+    /// Called when the person said Yes and the sign-in was saved, with `session_store_lock` held:
+    /// taking that lock here would wait forever. The desktop saves the enrolled fingerprints.
     pub after_yes: fn(),
 }
 

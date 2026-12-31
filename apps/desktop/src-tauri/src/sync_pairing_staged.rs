@@ -22,17 +22,17 @@ pub(super) static PAIRING: PairingHost<DesktopStore, fn(&Session, &str)> = Pairi
 
 #[cfg(test)]
 pub(super) fn load_staged() -> Result<Option<StagedRecord>, String> {
-    staged::load_staged(&PAIRING)
+    staged::unchecked::load_staged(&PAIRING)
 }
 
 #[cfg(test)]
 pub(super) fn write_staged(record: &StagedRecord) -> Result<(), String> {
-    staged::write_staged(&PAIRING, record)
+    staged::unchecked::write_staged(&PAIRING, record)
 }
 
 #[cfg(test)]
 pub(super) fn delete_staged() -> Result<(), String> {
-    staged::delete_staged(&PAIRING)
+    staged::unchecked::delete_staged(&PAIRING)
 }
 
 #[cfg(test)]
