@@ -47,6 +47,12 @@ impl QuitGuard {
         }
     }
 
+    /// Whether a session is recording or saving.
+    #[cfg(feature = "sync")]
+    pub fn is_busy(&self) -> bool {
+        self.busy.load(Ordering::SeqCst)
+    }
+
     fn confirm(&self, app: &AppHandle) {
         self.confirmed.store(true, Ordering::SeqCst);
         if !self.busy.load(Ordering::SeqCst) {

@@ -1341,6 +1341,31 @@ describe("SyncTab — audio backup row (S2)", () => {
     expect(await screen.findByText("Your library is busy. Try again in a moment.")).toBeInTheDocument();
   });
 
+  it("says which audio is nowhere, without a retry", () => {
+    setup({ status: makeStatus({ audioMissing: 1, audioUploadedTotal: 7 }) });
+    render(<SyncTab />);
+    expect(screen.getByText("7 recordings backed up")).toBeInTheDocument();
+    expect(screen.getByText("1 recording's audio is missing").closest("p")).toHaveTextContent(
+      "1 recording's audio is missing. It isn't on this device or your Relay.",
+    );
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+  });
+
+  it("shows failed and missing recordings together", () => {
+    setup({ status: makeStatus({ audioMissing: 3, audioUploadFailed: 2 }) });
+    render(<SyncTab />);
+    expect(screen.getByText("2 recordings failed to back up")).toBeInTheDocument();
+    expect(screen.getByText("3 recordings' audio is missing")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  });
+
+  it("doesn't say that nothing is waiting beside missing audio", () => {
+    setup({ status: makeStatus({ audioMissing: 2 }) });
+    render(<SyncTab />);
+    expect(screen.getByText("2 recordings' audio is missing")).toBeInTheDocument();
+    expect(screen.queryByText("Nothing waiting")).not.toBeInTheDocument();
+  });
+
   it("is not shown before sync is enabled", () => {
     setup({
       status: makeStatus({ syncEnabled: false, audioUploadOutstanding: 5 }),

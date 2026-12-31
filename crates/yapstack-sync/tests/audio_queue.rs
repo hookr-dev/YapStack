@@ -35,8 +35,8 @@ fn db() -> Connection {
     conn
 }
 
-fn open(path: &str, _owner_id: &str) -> std::io::Result<std::fs::File> {
-    std::fs::File::open(path)
+fn open(entry: &audio::QueueEntry) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(&entry.source_path)
 }
 
 fn write_part_file(dir: &std::path::Path, name: &str, bytes: &[u8]) -> String {
@@ -291,8 +291,11 @@ async fn drain_uploads_nothing_the_caller_refuses_to_open() {
     insert_part(&conn, PART_1, SESSION_A, &path);
     audio::enqueue_on_save(&conn, PART_1, &path, SESSION_A).unwrap();
 
-    let refuse = |asked: &str, owner: &str| {
-        assert_eq!((asked, owner), (path.as_str(), SESSION_A));
+    let refuse = |entry: &audio::QueueEntry| {
+        assert_eq!(
+            (&entry.source_path, entry.session_id.as_str()),
+            (&path, SESSION_A)
+        );
         Err(std::io::ErrorKind::PermissionDenied.into())
     };
     let step = audio::Uploader::default()

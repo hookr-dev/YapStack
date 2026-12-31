@@ -156,6 +156,38 @@ describe("closing the main window", () => {
     expect(exit).toHaveBeenCalledWith(0);
   });
 
+  it.each([
+    ["runs", { activeSessionId: "s1" }],
+    ["is starting", { creatingSession: true }],
+  ])("keeps the notice for later while a recording %s", async (_, recording) => {
+    await renderApp();
+    rewindOn(false);
+    useAppStore.setState(recording);
+    const win = await close();
+    expect(win.hide).toHaveBeenCalled();
+    expect(screen.queryByText("YapStack is still running")).not.toBeInTheDocument();
+    expect(useAppStore.getState().settings.closeNoticeShown).toBe(false);
+
+    useAppStore.setState({ activeSessionId: null, creatingSession: false });
+    vi.mocked(win.hide).mockClear();
+    await close();
+    expect(win.hide).not.toHaveBeenCalled();
+    expect(screen.getByText("YapStack is still running")).toBeInTheDocument();
+  });
+
+  it("doesn't pause Rewind under a recording that started while the notice was open", async () => {
+    const user = userEvent.setup();
+    await renderApp();
+    rewindOn(false);
+    const win = await close();
+    act(() => useAppStore.setState({ activeSessionId: "s1" }));
+    await user.click(screen.getByRole("button", { name: "Pause Rewind" }));
+    expect(commands.stopCapture).not.toHaveBeenCalled();
+    expect(win.hide).not.toHaveBeenCalled();
+    expect(useAppStore.getState().settings.closeNoticeShown).toBe(false);
+    act(() => useAppStore.setState({ activeSessionId: null }));
+  });
+
   it("just hides when Rewind is off", async () => {
     await renderApp();
     useAppStore.setState((s) => ({ settings: { ...s.settings, closeNoticeShown: false } }));
