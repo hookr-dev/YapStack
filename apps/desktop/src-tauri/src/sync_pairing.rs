@@ -1100,6 +1100,45 @@ pub(super) async fn cancel_trusted() {
     }
 }
 
+/// Between reads of the list after an upload's answer was unclear. What lost the answer often
+/// loses the first read too.
+const CHECK_PAUSES: [Duration; 3] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+];
+
+/// The relay's list, to see whether an upload arrived. The first read always happens; it is
+/// repeated only while the pairing has time left and Add device is open. A token that ran out is
+/// renewed once.
+async fn list_after_upload(
+    session: &mut Session,
+    deadline: Instant,
+    closed: &AtomicBool,
+) -> Result<RosterFetchResponse, PairStop> {
+    let mut read = http_get_roster(session).await;
+    if read.as_ref().is_err_and(|e| token_refused(e)) {
+        session.bearer = renew_for(session).await?;
+        read = http_get_roster(session).await;
+    }
+    for pause in CHECK_PAUSES {
+        let stop = || closed.load(Ordering::SeqCst) || now() >= deadline;
+        if read.is_ok() || stop() {
+            break;
+        }
+        tokio::time::sleep(pause).await;
+        if stop() {
+            break;
+        }
+        let left = deadline.saturating_duration_since(now());
+        match tokio::time::timeout(left, http_get_roster(session)).await {
+            Ok(again) => read = again,
+            Err(_) => break,
+        }
+    }
+    read.map_err(|e| no_list(&e))
+}
+
 enum Enrolled {
     Accepted(Box<(AcceptedRoster, Session)>),
     OtherAccount,
@@ -1292,11 +1331,9 @@ async fn enrol(
         let stored = if answer.is_ok() {
             sent.last().cloned()
         } else if unclear {
-            match http_get_roster(&session).await {
+            match list_after_upload(&mut session, deadline, closed).await {
                 Ok(served) => arrived(&sent, &served, &session, &vault_key, &device),
-                Err(_) if matches!(answer, Err(Upload::Unclear(_))) => {
-                    return Err(PairStop::new(UNREACHABLE))
-                }
+                Err(why) if matches!(answer, Err(Upload::Unclear(_))) => return Err(why),
                 Err(_) => None,
             }
         } else {

@@ -2304,3 +2304,105 @@ async fn a_list_that_cannot_be_read_says_why() {
     }
     clear_session().unwrap();
 }
+
+/// Loses the answer to every upload, which the relay stores, and then the next `lost` reads of the
+/// list. Counts those reads.
+fn drops_out(relay: &mut Relay, mut lost: usize) -> Arc<std::sync::atomic::AtomicUsize> {
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = reads.clone();
+    relay.answers = vec![Answer::ReplyLost, Answer::ReplyLost];
+    relay.hook = Some(Box::new(move |relay, request, _| {
+        if relay.uploads.is_empty() || !request.starts_with("GET /devices/roster") {
+            return None;
+        }
+        count.fetch_add(1, Ordering::SeqCst);
+        lost = lost.checked_sub(1)?;
+        Some(None)
+    }));
+    reads
+}
+
+/// The connection is gone for a few seconds, so the first reads after the upload are lost too.
+#[tokio::test]
+async fn a_short_dropout_after_the_upload_is_waited_out() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (at, relay, n) = added_with(|relay| {
+        drops_out(relay, 2);
+    })
+    .await;
+    assert!(matches!(at, TrustedPairingDto::Added { .. }), "{at:?}");
+    assert_eq!(relay.lock().unwrap().uploads.len(), 1);
+    assert!(matches!(n.await.unwrap(), Ok(Flow::Staged(..))));
+    clear_session().unwrap();
+}
+
+/// If the list can't be read after an unclear answer, T neither uploads again nor grants.
+#[tokio::test]
+async fn an_upload_that_cannot_be_checked_stops_the_add() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let mut reads = None;
+    let (at, relay, n) = added_with(|relay| reads = Some(drops_out(relay, usize::MAX))).await;
+    assert_eq!(stopped(at), UNREACHABLE);
+    assert_eq!(reads.unwrap().load(Ordering::SeqCst), 4);
+    assert_eq!(relay.lock().unwrap().uploads.len(), 1);
+    assert!(!relay.lock().unwrap().slots.contains_key(&5), "no M5");
+    n.abort();
+    clear_session().unwrap();
+}
+
+/// The list isn't read again once Add device was closed or the pairing's time is over.
+#[tokio::test]
+async fn closing_or_the_time_limit_ends_the_wait_for_the_list() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    for close in [true, false] {
+        let (url, relay) = serve(relay_with_list());
+        trusted_at(&url);
+        let (number, session_id, n) = until_number(&url).await;
+        compare_number(&number).await.unwrap();
+        let reads = drops_out(&mut relay.lock().unwrap(), usize::MAX);
+        let add = tokio::spawn(add_device(checked(session_id)));
+        for _ in 0..200 {
+            if reads.load(Ordering::SeqCst) > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        if close {
+            cancel_trusted().await;
+        } else {
+            skew_clock(SESSION_LIMIT);
+        }
+        let at = add.await.unwrap().unwrap();
+        skew_clock(Duration::ZERO);
+        assert_eq!(stopped(at), UNREACHABLE);
+        assert_eq!(reads.load(Ordering::SeqCst), 1, "closed: {close}");
+        assert_eq!(relay.lock().unwrap().uploads.len(), 1);
+        n.abort();
+        forget_pairings().await;
+    }
+    clear_session().unwrap();
+}
+
+/// The upload's answer was lost and the access token ran out before the list is read.
+#[tokio::test]
+async fn a_token_that_ran_out_is_renewed_to_check_the_upload() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (at, relay, n) = added_with(|relay| {
+        relay.answers = vec![Answer::ReplyLost];
+        relay.t_bearer = Some("t-access".into());
+        relay.hook = Some(Box::new(|relay, request, _| {
+            if !relay.uploads.is_empty() && request.starts_with("GET /devices/roster") {
+                relay.ran_out = true;
+                relay.t_bearer = Some("t-access-2".into());
+            }
+            None
+        }));
+    })
+    .await;
+    assert!(matches!(at, TrustedPairingDto::Added { .. }), "{at:?}");
+    let renewals = relay.lock().unwrap().renewals.clone();
+    assert_eq!(renewals, ["t-refresh"]);
+    assert!(matches!(n.await.unwrap(), Ok(Flow::Staged(..))));
+    clear_session().unwrap();
+}
