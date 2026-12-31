@@ -1565,6 +1565,9 @@ code_text  = "YAPSTACK-PAIR-1." || base64url_nopad(code_bytes)
 Messages travel through a small mailbox on the relay (§15.8). N writes M1, M3 and M6, and T
 writes M2, M4 and M5. Each slot can be written once.
 
+A pairing belongs to one account key, the one T has in step 1: if T has another key or epoch at any
+point before M5 is sealed, it stops and sends no grant.
+
 | Step | Who | What happens | What is checked. Any failure ends the session |
 |---|---|---|---|
 | 1 | T | The user opens Add device | T is active in its own verified roster, sync is on, and the relay supports pairing |
