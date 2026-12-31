@@ -26,6 +26,39 @@ use yapstack_common::sync::{
 use crate::snapshot::SnapshotMeta;
 use crate::{SyncError, SYNC_CAPABILITY_LEVEL};
 
+/// What is stored for a recording, as [`SyncTransport::stored_audio`] finds it. An `address` is
+/// the path of the file in storage, which names the hash it was uploaded under.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoredAudio {
+    /// The relay has no record of the recording.
+    Unlisted,
+    /// The storage has no file at the relay's address for it.
+    Absent {
+        address: String,
+    },
+    Stored {
+        address: String,
+        size: u64,
+    },
+    /// The relay or its storage refused, or its answer doesn't tell.
+    Unclear,
+}
+
+impl StoredAudio {
+    /// Whether this is the upload with this hash and size. `None` if it doesn't tell, as when
+    /// another upload of the recording is there.
+    #[must_use]
+    pub fn is_upload(&self, sha256: &str, size: u64) -> Option<bool> {
+        match self {
+            Self::Stored { address, size: s } if address.contains(sha256) => Some(*s == size),
+            // Also at the address of an earlier upload: alpha.15 and later keep giving that one
+            // until they see the new file.
+            Self::Absent { .. } => Some(false),
+            _ => None,
+        }
+    }
+}
+
 // async_trait copies `Result`'s `#[must_use]` onto the boxed futures it
 // generates, which clippy ≥1.99 flags as double_must_use in macro output.
 #[allow(clippy::double_must_use)]
@@ -112,6 +145,15 @@ pub trait SyncTransport: Send + Sync {
         _content_length: u64,
     ) -> Result<(), SyncError> {
         Err(SyncError::Transport("audio put not supported".into()))
+    }
+
+    /// Look for the recording where a device that plays it would get it, without downloading it.
+    /// Unlike a presign, this doesn't depend on the relay reaching its own storage, and it
+    /// reserves nothing.
+    ///
+    /// Default: can't tell.
+    async fn stored_audio(&self, _part_id: &str) -> Result<StoredAudio, SyncError> {
+        Ok(StoredAudio::Unclear)
     }
 
     /// Fetch the blob for `part_id` to `dest_path` (S3 on-demand playback), reporting live
@@ -329,6 +371,19 @@ async fn check_rate_limit(resp: Response, read: Duration) -> Result<Response, Sy
     }
 }
 
+/// The size of a whole file, from the answer to a request for its first byte.
+fn whole_size(resp: &Response) -> Option<u64> {
+    let header = |name| resp.headers().get(name)?.to_str().ok();
+    match resp.status() {
+        StatusCode::OK => header(reqwest::header::CONTENT_LENGTH)?.parse().ok(),
+        StatusCode::PARTIAL_CONTENT | StatusCode::RANGE_NOT_SATISFIABLE => {
+            let (_, size) = header(reqwest::header::CONTENT_RANGE)?.rsplit_once('/')?;
+            size.parse().ok()
+        }
+        _ => None,
+    }
+}
+
 // --------------------------------------------------------------- HTTP transport
 
 /// The size of the pieces a snapshot is uploaded in.
@@ -465,7 +520,7 @@ pub struct HttpTransport {
     /// Every request but uploads: limited by [`Timeouts::read`].
     client: reqwest::Client,
     /// Uploads, whose wait for an answer can't be limited before the body is sent: limited
-    /// by [`Timeouts::upload_idle`] instead.
+    /// by [`Timeouts::upload_idle`] instead. It follows no redirect.
     upload_client: reqwest::Client,
     upload_idle: Duration,
     read: Duration,
@@ -750,6 +805,50 @@ impl SyncTransport for HttpTransport {
             }),
             (Err(e), _) => Err(e),
         }
+    }
+
+    async fn stored_audio(&self, part_id: &str) -> Result<StoredAudio, SyncError> {
+        let resp = self
+            .upload_client
+            .get(format!("{}/audio/part/{}", self.base_url, part_id))
+            .bearer_auth(self.bearer())
+            .timeout(self.read)
+            .send()
+            .await
+            .map_err(map_send_error)?;
+        let resp = check_rate_limit(resp, self.read).await;
+        let resp = match resp {
+            Err(SyncError::Http(_)) => return Ok(StoredAudio::Unclear),
+            resp => resp?,
+        };
+        if resp.status() == StatusCode::NOT_FOUND {
+            return Ok(StoredAudio::Unlisted);
+        }
+        if let Some(e) = classify_status(resp.status()) {
+            return Err(e);
+        }
+        let location = resp.headers().get(reqwest::header::LOCATION);
+        let Some(url) = location
+            .filter(|_| resp.status().is_redirection())
+            .and_then(|l| resp.url().join(l.to_str().ok()?).ok())
+        else {
+            return Ok(StoredAudio::Unclear);
+        };
+        let address = url.path().to_string();
+        // A new request, so the storage never gets the sign-in token. The body, which is the
+        // whole file from a storage that ignores the range, is dropped unread.
+        let resp = self
+            .client
+            .get(url)
+            .header(reqwest::header::RANGE, "bytes=0-0")
+            .send()
+            .await
+            .map_err(map_send_error)?;
+        Ok(match whole_size(&resp) {
+            Some(size) => StoredAudio::Stored { address, size },
+            None if resp.status() == StatusCode::NOT_FOUND => StoredAudio::Absent { address },
+            None => StoredAudio::Unclear,
+        })
     }
 
     async fn get_audio_streaming(
@@ -1179,6 +1278,21 @@ impl SyncTransport for MockRelay {
             .map_err(|e| SyncError::Transport(format!("mock put read temp: {e}")))?;
         self.inner.lock().unwrap().audio_present.insert(sha, bytes);
         Ok(())
+    }
+
+    async fn stored_audio(&self, part_id: &str) -> Result<StoredAudio, SyncError> {
+        let g = self.inner.lock().unwrap();
+        let Some(hash) = g.audio_mappings.get(part_id) else {
+            return Ok(StoredAudio::Unlisted);
+        };
+        let address = format!("/mock/{hash}");
+        Ok(match g.audio_present.get(hash) {
+            Some(file) => StoredAudio::Stored {
+                address,
+                size: file.len() as u64,
+            },
+            None => StoredAudio::Absent { address },
+        })
     }
 
     async fn get_audio_streaming(

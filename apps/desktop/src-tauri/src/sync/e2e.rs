@@ -19,10 +19,16 @@ use tauri::AppHandle;
 use super::*;
 use crate::db_service::{self, DbService, DbServiceState};
 
+/// The name this device goes by, instead of this computer's: the name of its folder.
+pub(super) static DEVICE_NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 /// Run one device whose every file lives under `root`, until stdin closes.
 pub fn run_device(root: &Path) -> Result<(), String> {
     let root = root.canonicalize().map_err(|e| e.to_string())?;
     require_confined(&root)?;
+    if let Some(name) = root.file_name() {
+        DEVICE_NAME.get_or_init(|| name.to_string_lossy().into_owned());
+    }
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_ansi(false)
@@ -133,7 +139,7 @@ async fn call(app: &AppHandle, request: &Value) -> Result<Value, String> {
         request[key]
             .as_str()
             .map(str::to_string)
-            .ok_or_else(|| format!("{request}: {key} is missing"))
+            .ok_or_else(|| format!("{}: {key} is missing", request["call"]))
     };
     let values = || request["values"].as_array().cloned().unwrap_or_default();
     let runtime = || app.state::<SyncRuntimeState>();
@@ -159,6 +165,26 @@ async fn call(app: &AppHandle, request: &Value) -> Result<Value, String> {
         "sync_approve_device" => to_json(sync_approve_device(text("fingerprint")?).await?),
         "sync_remove_device" => {
             to_json(sync_remove_device(text("fingerprint")?, text("password")?).await?)
+        }
+        // Without the check by fingerprint or face, which would ask the person at this computer.
+        "sync_pair_start" => to_json(sync_pair_start().await?),
+        "sync_pair_status" => to_json(sync_pair_status().await),
+        "sync_pair_compare" => to_json(sync_pair_compare(text("number")?).await?),
+        "sync_pair_add_with_password" => {
+            to_json(sync_pair_add_with_password(text("password")?).await?)
+        }
+        "sync_pair_cancel" => {
+            sync_pair_cancel().await;
+            Ok(Value::Null)
+        }
+        "sync_pair_read_code" => to_json(sync_pair_read_code(text("text")?).await?),
+        "sync_pair_accept" => to_json(sync_pair_accept().await?),
+        "sync_pair_new_status" => to_json(sync_pair_new_status().await),
+        "sync_paired_question" => to_json(sync_paired_question()?),
+        "sync_paired_yes" => to_json(sync_paired_yes().await.map_err(|no| no.reason)?),
+        "sync_paired_no" => {
+            sync_paired_no().await;
+            Ok(Value::Null)
         }
         "sync_enable" => to_json(sync_enable(app.clone(), runtime()).await?),
         "sync_disable" => to_json(sync_disable(runtime()).await?),

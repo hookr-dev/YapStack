@@ -161,6 +161,8 @@ pub struct SyncStatusDto {
     pub audio_backfill_outstanding: u64,
     /// Audio blobs the uploader marked `failed` (needs attention; app-start + manual retry).
     pub audio_upload_failed: u64,
+    /// Recordings made on this device whose audio is neither here nor on the relay.
+    pub audio_missing: u64,
     /// Cumulative recordings the relay confirms it holds for this device.
     pub audio_uploaded_total: u64,
     /// Whether the one-time idempotent backfill walk has completed on this device (D9).

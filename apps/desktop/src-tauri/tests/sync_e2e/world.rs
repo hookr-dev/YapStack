@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use tempfile::TempDir;
 use yapstack_sync::schema::SYNC_TABLES;
 
-use crate::device::Device;
+use crate::device::{codes, forget_numbers, Device};
 use crate::relay::{find_readable, Relay};
 
 /// In every text a device writes, so one search finds any of it.
@@ -17,6 +17,39 @@ pub const MARKER: &str = "heronlantern";
 
 /// Two drain cycles and some: enough for anything that is going to happen to have happened.
 pub const QUIET: Duration = Duration::from_secs(15);
+
+/// The start of the name of every run's folder.
+const FOLDER: &str = "yapstack-sync-e2e-";
+
+/// A file in that folder, locked while the run lasts. macOS lets go of it however the run ends.
+const RUNNING: &str = "running.lock";
+
+/// A run that was killed couldn't delete the numbers of its pairings, so the next one does. Only in
+/// folders with the lock file, which this test makes, and only if no run holds it.
+fn forget_numbers_of_ended_runs(temp: &Path) -> Result<(), String> {
+    for run in std::fs::read_dir(temp).map_err(|e| e.to_string())? {
+        let Ok(run) = run else { continue };
+        let ours = run.file_name().to_string_lossy().starts_with(FOLDER)
+            && run.file_type().is_ok_and(|kind| kind.is_dir());
+        if !ours {
+            continue;
+        }
+        let Ok(lock) = std::fs::File::open(run.path().join(RUNNING)) else {
+            continue;
+        };
+        if lock.try_lock().is_err() {
+            continue;
+        }
+        let devices = std::fs::read_dir(run.path()).map_err(|e| e.to_string())?;
+        for device in devices.flatten() {
+            if device.file_type().is_ok_and(|kind| kind.is_dir()) {
+                forget_numbers(&device.path())
+                    .map_err(|e| format!("{}: {e}", device.path().display()))?;
+            }
+        }
+    }
+    Ok(())
+}
 
 /// An index into [`World::devices`].
 pub type Dev = usize;
@@ -29,8 +62,13 @@ pub struct World {
     own: Option<Relay>,
     folder: PathBuf,
     temp: Option<TempDir>,
+    /// Holds the lock on [`RUNNING`].
+    _running: std::fs::File,
     secrets: Vec<(String, Vec<u8>)>,
     serial: usize,
+    /// When devices here signed in or paired, for the relay's limits by address.
+    sign_ins: Vec<Instant>,
+    pairings: Vec<Instant>,
 }
 
 /// One account and the relay it lives on.
@@ -44,18 +82,25 @@ pub struct Account {
 
 impl World {
     pub fn new(address: &str) -> Result<World, String> {
+        forget_numbers_of_ended_runs(&std::env::temp_dir())?;
         let temp = tempfile::Builder::new()
-            .prefix("yapstack-sync-e2e-")
+            .prefix(FOLDER)
             .tempdir()
             .map_err(|e| e.to_string())?;
+        let running =
+            std::fs::File::create(temp.path().join(RUNNING)).map_err(|e| e.to_string())?;
+        running.lock().map_err(|e| e.to_string())?;
         Ok(World {
             devices: Vec::new(),
             given: Relay::at(address)?,
             own: None,
             folder: temp.path().canonicalize().map_err(|e| e.to_string())?,
             temp: Some(temp),
+            _running: running,
             secrets: vec![("a text".to_string(), MARKER.as_bytes().to_vec())],
             serial: 0,
+            sign_ins: Vec::new(),
+            pairings: Vec::new(),
         })
     }
 
@@ -175,12 +220,29 @@ impl World {
     ) -> Result<Value, String> {
         let deadline = Instant::now() + Duration::from_secs(150);
         loop {
+            self.sign_ins.push(Instant::now());
             match self.devices[dev].call(command, args.clone()) {
                 Err(e) if e.starts_with("relay error 429") && Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_secs(5));
                 }
                 other => return other,
             }
+        }
+    }
+
+    /// Wait until the relay has room for one more pairing from this address. In the middle of a
+    /// pairing nothing can be asked again: the new device takes a refusal as the end. The relay
+    /// allows 60 messages a minute, about 12 to a pairing, and 10 sign-ins.
+    pub fn room_to_pair(&mut self) {
+        for (times, most) in [(&mut self.pairings, 3), (&mut self.sign_ins, 8)] {
+            loop {
+                times.retain(|at| at.elapsed() < Duration::from_secs(61));
+                if times.len() < most {
+                    break;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            times.push(Instant::now());
         }
     }
 
@@ -542,12 +604,13 @@ impl World {
     /// devices.
     pub fn nothing_readable(&self, url: &str) -> Result<(), String> {
         let relay = self.relay_at(url)?;
+        let secrets = [&self.secrets[..], &codes()].concat();
         for (place, bytes) in [
             ("database", relay.dump()?),
             ("storage", relay.storage()?),
             ("log", relay.log()?),
         ] {
-            if let Some((secret, form)) = find_readable(&bytes, &self.secrets) {
+            if let Some((secret, form)) = find_readable(&bytes, &secrets) {
                 return Err(format!("the relay's {place} holds {secret} ({form})"));
             }
         }

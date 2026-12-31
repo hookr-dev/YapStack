@@ -319,7 +319,7 @@ pub async fn start_capture(
                     CaptureStreamHealthEvent {
                         source: "System",
                         status: "restart_failed",
-                        message: "System audio stopped. Recording your mic only.".to_string(),
+                        message: SYSTEM_AUDIO_STOPPED_WORDS.to_string(),
                     },
                 );
             }
@@ -349,10 +349,14 @@ fn mic_fallback_words(fallback: &yapstack_audio::manager::MicFallback) -> String
     }
 }
 
+/// What the user is told when Mixed capture runs without system audio.
+pub(crate) const SYSTEM_AUDIO_STOPPED_WORDS: &str =
+    "System audio stopped. Recording your mic only.";
+
 /// What the user is told when Mixed capture runs without a mic. Plain words
 /// for a known failure are passed on; a raw error stays in the log and the
 /// status.
-fn mic_unavailable_words(stored: Option<&str>) -> String {
+pub(crate) fn mic_unavailable_words(stored: Option<&str>) -> String {
     use yapstack_audio::manager::MIC_UNSUPPORTED_FORMAT_WORDS;
     const SYSTEM_ONLY: &str = "Recording system audio only.";
     match stored {
