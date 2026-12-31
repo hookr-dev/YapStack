@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use rusqlite::Connection;
 use uuid::Uuid;
 use yapstack_common::auth::DeviceInfo;
+use yapstack_sync::audio::{StuckUploads, Uploader};
 use yapstack_sync::{outbox, CrsqlDb};
 
 use crate::cache::update_session;
@@ -516,11 +517,57 @@ pub struct AudioLaneSnapshot {
     pub uploaded_total: u64,
     /// Whether the idempotent backfill walk has completed on this device (D9).
     pub backfill_complete: bool,
+    /// What `failed` counts although it still waits, for whoever publishes next without the
+    /// uploader at hand.
+    pub stuck: StuckUploads,
 }
 
 /// The uploader publishes the whole snapshot each cycle; `reset()` (uploader stopped /
 /// signed out) clears it so a poll never shows a stale upload backlog.
 pub static AUDIO_LANE: PubCell<AudioLaneSnapshot> = PubCell::new();
+
+/// What ends a pause of the uploader early. Only its own thread has the [`Uploader`].
+#[derive(Default)]
+pub struct UploadWakes {
+    retry: AtomicBool,
+    relay_back: AtomicBool,
+}
+
+impl UploadWakes {
+    pub const fn new() -> Self {
+        Self {
+            retry: AtomicBool::new(false),
+            relay_back: AtomicBool::new(false),
+        }
+    }
+
+    /// The user asked to try again.
+    pub fn retry(&self) {
+        self.retry.store(true, Ordering::Release);
+    }
+
+    /// Call at each clean sync cycle, with how many failed right before it.
+    pub fn clean_cycle(&self, failed_before: u32) {
+        if failed_before > 0 {
+            self.relay_back.store(true, Ordering::Release);
+        }
+    }
+
+    /// Tell the uploader what happened since the last call, and whether anything did.
+    pub fn apply(&self, uploader: &mut Uploader) -> bool {
+        let retry = self.retry.swap(false, Ordering::AcqRel);
+        let back = self.relay_back.swap(false, Ordering::AcqRel);
+        if retry {
+            uploader.retry();
+        }
+        if back {
+            uploader.relay_is_back();
+        }
+        retry || back
+    }
+}
+
+pub static UPLOAD_WAKES: UploadWakes = UploadWakes::new();
 
 /// The `DrainHealth` a failed refresh maps to WITHOUT signing out — i.e. for the retryable
 /// [`RefreshFailure::Network`] / [`RefreshFailure::Transient`] cases. Returns `None` for a
