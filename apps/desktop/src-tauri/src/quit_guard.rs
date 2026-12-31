@@ -48,6 +48,7 @@ impl QuitGuard {
     }
 
     /// Whether a session is recording or saving.
+    #[cfg(feature = "sync")]
     pub fn is_busy(&self) -> bool {
         self.busy.load(Ordering::SeqCst)
     }

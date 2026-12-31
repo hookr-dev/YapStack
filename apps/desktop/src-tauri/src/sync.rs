@@ -1386,7 +1386,6 @@ fn publish_audio_lane_to(
 /// the changeset drain persisted when it is near expiry (two independent refreshers would
 /// race reuse-detection, T009).
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 fn spawn_audio_uploader(
     session_running: impl Fn() -> bool + Send + 'static,
     app_audio: Option<PathBuf>,
