@@ -474,7 +474,7 @@ fn write_many(w: &mut World, dev: Dev, n: u32) -> Result<(), String> {
 
 /// Whether `dev` says exactly one recording is still to be uploaded. The relay lists a recording as
 /// soon as it is announced, so its list doesn't tell.
-fn not_uploaded(w: &World, dev: Dev) -> Result<(), String> {
+fn not_uploaded(w: &mut World, dev: Dev) -> Result<(), String> {
     let status = w.on(dev).status()?;
     let owed = status["audioUploadOutstanding"].as_u64().unwrap_or(0)
         + status["audioUploadFailed"].as_u64().unwrap_or(0);
