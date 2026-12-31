@@ -155,7 +155,7 @@ fn unreadable(why: String) -> String {
 
 /// The staged record, if there is one. [`STORAGE_UNREADABLE`] says nothing about the record; any
 /// other error means it is there and can't be opened.
-pub fn load_staged(
+fn load_staged(
     app: &PairingHost<impl SessionStore, impl Fn(&Session, &str)>,
 ) -> Result<Option<StagedRecord>, String> {
     let (Some(key), Some(blob)) = (
@@ -174,7 +174,7 @@ pub fn load_staged(
 }
 
 /// Write the record whole, replacing any earlier one.
-pub fn write_staged(
+fn write_staged(
     app: &PairingHost<impl SessionStore, impl Fn(&Session, &str)>,
     record: &StagedRecord,
 ) -> Result<(), String> {
@@ -190,13 +190,38 @@ pub fn write_staged(
     write_sealed(&(app.staged_path)()?, &key, &json, &staged_aad())
 }
 
-pub fn delete_staged(
+fn delete_staged(
     app: &PairingHost<impl SessionStore, impl Fn(&Session, &str)>,
 ) -> Result<(), String> {
     remove_session_blob(&(app.staged_path)()?, DELETE_REASON_PAIRING_RECORD)?;
     app.renewal
         .store
         .delete(STAGED_KEY_ENTRY, DELETE_REASON_PAIRING_RECORD)
+}
+
+/// Test seam: the record without the checks of [`stage`].
+#[cfg(any(test, feature = "test-support"))]
+pub mod unchecked {
+    use super::*;
+
+    pub fn load_staged(
+        app: &PairingHost<impl SessionStore, impl Fn(&Session, &str)>,
+    ) -> Result<Option<StagedRecord>, String> {
+        super::load_staged(app)
+    }
+
+    pub fn write_staged(
+        app: &PairingHost<impl SessionStore, impl Fn(&Session, &str)>,
+        record: &StagedRecord,
+    ) -> Result<(), String> {
+        super::write_staged(app, record)
+    }
+
+    pub fn delete_staged(
+        app: &PairingHost<impl SessionStore, impl Fn(&Session, &str)>,
+    ) -> Result<(), String> {
+        super::delete_staged(app)
+    }
 }
 
 /// Test seam: a record that can't be opened.
@@ -316,9 +341,9 @@ pub fn staged_question(
 }
 
 /// A sign-in to end at the relay. Erased on drop.
-pub struct SignInToEnd {
-    pub server_url: String,
-    pub refresh_token: Zeroizing<String>,
+struct SignInToEnd {
+    server_url: String,
+    refresh_token: Zeroizing<String>,
 }
 
 impl SignInToEnd {
