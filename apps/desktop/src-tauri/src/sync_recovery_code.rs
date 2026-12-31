@@ -147,6 +147,7 @@ pub(super) fn note_joined(s: &Session) {
     recovery_record::note_joined(&DesktopStore, s)
 }
 
+#[cfg(test)]
 pub(super) fn forget_recovery_code_notices(server_url: &str, email: &str) -> Result<(), String> {
     recovery_record::forget_recovery_code_notices(&DesktopStore, server_url, email)
 }
