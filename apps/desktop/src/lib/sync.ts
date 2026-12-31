@@ -16,6 +16,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  KeyStopDto,
   NewPairingDto,
   NewRecoveryCodeDto,
   PairingOfferDto,
@@ -250,6 +251,9 @@ export interface SyncStatus {
   declined?: boolean;
   /** Devices added to the account since this device last checked, until dismissed (§15.9). */
   addedDevices?: AddedDevice[];
+  /** Why sync stopped, when this device can't go on with the account's key. Optional so older
+   *  status snapshots read as none. */
+  keyStop?: KeyStopDto | null;
   /** ADR 0006 §5: a sync capability notice for lane status. Optional so older status
    *  snapshots read as none. */
   capabilityNotice?: SyncCapabilityNotice | null;

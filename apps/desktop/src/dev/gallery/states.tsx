@@ -15,7 +15,7 @@ import { INSIGHT_STATES } from "./insight-states";
 import { STATS_STATES } from "./stats-states";
 import { SESSION_STATS_STATES } from "./session-stats-states";
 import { RECOVERY_CODE_STATES } from "./recovery-code-states";
-import { SIDEBAR_SYNC_STATES, SYNC_STATES } from "./sync-states";
+import { KEY_STOP_STATES, SIDEBAR_SYNC_STATES, SYNC_STATES } from "./sync-states";
 
 type AppState = ReturnType<typeof useAppStore.getState>;
 
@@ -92,6 +92,7 @@ const persistent = { duration: Infinity } as const;
 
 export const GALLERY: GalleryGroup[] = [
   { title: "Sync settings", states: SYNC_STATES },
+  { title: "Sync stopped over a key", states: KEY_STOP_STATES },
   { title: "Replacing the recovery code", states: RECOVERY_CODE_STATES },
   { title: "Sidebar sync status", states: SIDEBAR_SYNC_STATES },
   {

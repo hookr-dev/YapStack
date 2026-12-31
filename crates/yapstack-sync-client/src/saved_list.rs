@@ -16,6 +16,7 @@ use base64::Engine as _;
 use crate::cache::{cred_cache, load_session, STORAGE_UNREADABLE};
 use crate::device_list::*;
 use crate::key_follow::{follow_key_change, FollowError, Followed, RemovedDevices, SavedLists};
+use crate::key_stop::{clear_key_stop, note_not_followed, KeyStopKind};
 use crate::recovery_record::note_joined;
 use crate::relay::{http_get_roster, refusal_code};
 use crate::remembered::*;
@@ -72,8 +73,7 @@ impl ListRefused {
             return self.sentence().to_string();
         }
         format!(
-            "{} Nothing was changed. If you restored the Relay from a backup, sign out and \
-             sign in again.",
+            "{} Nothing was changed. If you restored the Relay from a backup, sign in again.",
             self.sentence()
         )
     }
@@ -492,9 +492,16 @@ pub fn saved_lists(store: &impl SecretStore, s: &Session) -> Result<SavedLists, 
 }
 
 /// [`follow_key_change`] with what this device saved. The list it returns still has to be saved:
-/// [`save_followed_list`].
+/// [`save_followed_list`]. Why it failed is kept for the status ([`crate::key_stop`]).
 pub async fn follow_with_saved_lists(store: &impl SessionStore) -> Result<Followed, FollowError> {
-    follow_key_change(store, |s| saved_lists(store, s)).await
+    let followed = follow_key_change(store, |s| saved_lists(store, s)).await;
+    match &followed {
+        Ok(_) => clear_key_stop(),
+        Err(e) => {
+            note_not_followed(e);
+        }
+    }
+    followed
 }
 
 enum ListSource {
@@ -613,8 +620,8 @@ pub async fn reanchor_roster(
 }
 
 /// [`reanchor_roster`] for a command that signs with the account's key: if another device changed
-/// that key, this one follows first (CRYPTO_SPEC §16.5). Where it can't, the error is the one
-/// about the list, as if there were nothing to follow.
+/// that key, this one follows first (CRYPTO_SPEC §16.5). Where it can't, the error says why sync
+/// stopped. If the key wasn't changed, it is the one about the list.
 pub async fn reanchor_following(
     store: &impl SessionStore,
     session: &mut Session,
@@ -657,9 +664,14 @@ pub(crate) async fn follow_for_command(
         Err(FollowError::NotAllowed) => return Err("relay error 403: forbidden".to_string()),
         Err(FollowError::NotSignedIn) => return Err("Sign in first.".to_string()),
         Err(FollowError::Storage(e)) => return Err(e),
+        Err(FollowError::NoChange(e)) => {
+            tracing::warn!("sync: the device list doesn't fit the account's key: {e:?}");
+            return Ok(false);
+        }
         Err(e @ (FollowError::RelayWentBack { .. } | FollowError::Refused(_))) => {
             tracing::warn!("sync: this device can't take the account's key: {e:?}");
-            return Ok(false);
+            let stop = note_not_followed(&e).unwrap_or(KeyStopKind::NotConfirmed);
+            return Err(stop.sentence().to_string());
         }
     };
     if !same_account(&now, session) {
@@ -961,6 +973,7 @@ pub fn store_signed_in(
         note_added(store, &stored, before.as_deref(), &members_of(roster))?;
         after();
         clear_refusals(store, &stored.server_url, &stored.email)?;
+        clear_key_stop();
         return Ok(stored);
     }
     let settled: Vec<Uuid> = anchors
@@ -1041,6 +1054,7 @@ pub fn store_signed_in(
     after();
     // A new sign-in is a new request to join (CRYPTO_SPEC §15.10).
     clear_refusals(store, &stored.server_url, &stored.email)?;
+    clear_key_stop();
     Ok(stored)
 }
 

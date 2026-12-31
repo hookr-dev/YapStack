@@ -16,6 +16,7 @@ import {
 } from "@/lib/sync";
 import { RawDetails } from "@/components/Notice";
 import type { SyncDisplay } from "@/lib/syncDisplay";
+import type { KeyStopKind } from "@/lib/types";
 import { describeSyncError } from "@/lib/syncErrors";
 import { useAppStore } from "@/stores/appStore";
 import { cn } from "@/lib/utils";
@@ -96,7 +97,22 @@ export function SyncStatusCard({
     </Button>
   );
 
+  const keyStop = status?.keyStop;
+  const stoppedLine = (stop: NonNullable<typeof keyStop>): Line => ({
+    title: "Sync stopped on this computer",
+    detail: stop.message,
+    actions: KEY_STOP_ACTION[stop.kind] === "sign-in" ? (
+      <Button size="compact" onClick={() => onOpenWizard("sign-in")}>
+        Sign in again
+      </Button>
+    ) : KEY_STOP_ACTION[stop.kind] === "update" ? (
+      <CheckForUpdates variant="default" />
+    ) : undefined,
+  });
+
   const stageLine = (): Line | null => {
+    // Signing in again may be what doesn't help.
+    if (stage === "expired" && keyStop) return stoppedLine(keyStop);
     switch (stage) {
       case "checking":
         return {
@@ -163,6 +179,7 @@ export function SyncStatusCard({
 
   const healthLine = (): Line => {
     const pending = status?.pendingEntries ?? 0;
+    if (health.state === "stopped" && keyStop) return stoppedLine(keyStop);
     switch (health.state) {
       case "unreachable":
         return {
@@ -271,6 +288,16 @@ export function SyncStatusCard({
     </SettingsSection>
   );
 }
+
+/// What leads on from each stop. Where it's the Relay that is wrong, nothing here does.
+const KEY_STOP_ACTION: Record<KeyStopKind, "sign-in" | "update" | null> = {
+  notConfirmed: "sign-in",
+  relayWentBack: "update",
+  removedDeviceBack: "update",
+  otherKey: "update",
+  earlierKeysUnreadable: null,
+  listDoesntFit: null,
+};
 
 const STAGE_ICON = {
   checking: "refresh",

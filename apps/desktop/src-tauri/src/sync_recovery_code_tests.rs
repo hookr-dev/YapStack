@@ -600,7 +600,7 @@ async fn without_an_answer_it_says_it_does_not_know() {
     assert_eq!(
         activate().await,
         RecoveryCodeOutcome::NotActive {
-            why: Stop::KeyMismatch,
+            why: Stop::KeyChanged,
             can_retry: false
         }
     );
@@ -989,7 +989,8 @@ async fn a_new_device_announces_only_later_changes() {
         notice().await,
         Some(RecoveryCodeNotice::ChangedElsewhere {
             device: Some("KitchenPC".into()),
-            version: 2
+            version: 2,
+            key_changed: false
         })
     );
     dismiss_notice(2).unwrap();
@@ -1034,6 +1035,7 @@ async fn a_change_on_another_device_is_said_until_dismissed() {
         Some(RecoveryCodeNotice::ChangedElsewhere {
             device: device.map(str::to_string),
             version,
+            key_changed: false,
         })
     };
     assert_eq!(notice().await, said(Some("KitchenPC"), 1));
@@ -1043,6 +1045,41 @@ async fn a_change_on_another_device_is_said_until_dismissed() {
     // By a device that isn't on the list any more.
     codes(&relay, |c| c.replaced_by(3));
     assert_eq!(notice().await, said(None, 2));
+}
+
+/// A key change replaces the code too, so both are said, once.
+#[tokio::test]
+async fn a_key_changed_with_the_code_is_said_too() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let relay = device();
+    let key_changed = || async {
+        match notice().await {
+            Some(RecoveryCodeNotice::ChangedElsewhere { key_changed, .. }) => Some(key_changed),
+            _ => None,
+        }
+    };
+    codes(&relay, |c| c.replaced_by(2));
+    assert_eq!(key_changed().await, Some(false));
+    update_session(|s| s.epoch = 1).unwrap();
+    assert_eq!(key_changed().await, Some(true));
+    dismiss_notice(1).unwrap();
+    assert_eq!(key_changed().await, None);
+    codes(&relay, |c| c.replaced_by(2));
+    assert_eq!(key_changed().await, Some(false), "the same key as before");
+
+    // The name the screen reads.
+    let notice = RecoveryCodeNotice::ChangedElsewhere {
+        device: None,
+        version: 2,
+        key_changed: true,
+    };
+    let sent = serde_json::to_value(notice).unwrap();
+    assert_eq!(sent["keyChanged"], true);
+
+    // What an earlier version saved has no epoch.
+    let saved: yapstack_sync_client::recovery_record::Record =
+        serde_json::from_str(r#"{"known":"First","shown":null,"sent":[],"told":null}"#).unwrap();
+    assert_eq!(saved.known_epoch, 0);
 }
 
 /// A code belongs to the sign-in it was made in.

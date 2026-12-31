@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useContext, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Loader2, ShieldAlert } from "lucide-react";
 import {
   AlertDialog,
@@ -14,6 +14,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { RawDetails } from "@/components/Notice";
 import { describeSyncError } from "@/lib/syncErrors";
+import { SignInAgain } from "./sign-in-again";
 import { errorText, focusSyncHeading } from "./sync-page";
 
 /// What failed and why, from the error as it was reported. `refused` says what
@@ -36,8 +37,19 @@ export function ActionError({
       <AlertDescription className="min-w-0 text-xs/4 break-words">
         {(error.kind === "auth" && refused) || error.reason}
         {error.details && <RawDetails details={error.details} />}
+        {error.kind === "sign-in" && <SignInAgainButton />}
       </AlertDescription>
     </Alert>
+  );
+}
+
+function SignInAgainButton() {
+  const signInAgain = useContext(SignInAgain);
+  if (!signInAgain) return null;
+  return (
+    <Button type="button" size="compact" variant="secondary" className="mt-2" onClick={signInAgain}>
+      Sign in again
+    </Button>
   );
 }
 

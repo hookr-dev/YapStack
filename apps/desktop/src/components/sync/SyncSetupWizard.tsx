@@ -97,6 +97,7 @@ export function SyncSetupWizard({
   const [step, setStep] = useState<Step>("question");
   const [path, setPath] = useState<SetupPath | "sign-in">("join");
   const wasOn = useRef(false);
+  const expired = useRef(false);
   const [resumeError, setResumeError] = useState<string | null>(null);
   const [direction, setDirection] = useState<"forward" | "backward">("forward");
   // The recovery-code capture owns dismissal: while a fresh code is on screen the
@@ -111,6 +112,7 @@ export function SyncSetupWizard({
     setResumeError(null);
     resumed.current = false;
     wasOn.current = !!syncStatus?.syncEnabled;
+    expired.current = wasOn.current && syncStatus?.phase === "auth_expired";
     if (start === "sign-in") {
       setPath("sign-in");
       setStep("account");
@@ -276,7 +278,7 @@ export function SyncSetupWizard({
         <AccountStep
           key={path}
           path={path}
-          expired={wasOn.current}
+          expired={expired.current}
           onPathChange={setPath}
           onBack={path === "sign-in" ? undefined : () => go("server")}
           onSignedIn={afterSignIn}
@@ -1104,10 +1106,11 @@ function AccountStep({
   );
 }
 
-/** Signing in again helps where the Relay turned this device's sign-in down. */
+/** Signing in again helps where the Relay turned this device's sign-in down, and where the text
+ *  says so. */
 function needsSignIn(raw: string): boolean {
   const { kind } = describeSyncError(raw);
-  return kind === "expired" || kind === "auth";
+  return kind === "expired" || kind === "auth" || kind === "sign-in";
 }
 
 // --- Approval ----------------------------------------------------------------------
@@ -1181,11 +1184,14 @@ function ApprovalStep({
         </StepIcon>
         <StepHeading title="Can't finish setup" />
         <p role="alert" className="text-sm text-pretty text-muted-foreground">
-          Your Relay doesn't list this device. Sign out, then sign in again.
+          Your Relay doesn't list this device. Sign in again.
         </p>
-        <div className="mt-auto flex pt-4">
+        <div className="mt-auto flex gap-2 pt-4">
           <Button variant="outline" className="flex-1" onClick={onCancel}>
             Close
+          </Button>
+          <Button className="flex-1" onClick={onSignInAgain}>
+            Sign in again
           </Button>
         </div>
       </div>

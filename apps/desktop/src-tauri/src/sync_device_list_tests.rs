@@ -922,7 +922,10 @@ async fn after_a_restore_the_person_can_take_the_servers_list() {
         .err()
         .expect("refused");
     assert!(refused.contains("doesn't match"), "{refused}");
-    assert!(refused.contains("sign out and sign in again"), "{refused}");
+    assert!(
+        refused.ends_with("from a backup, sign in again."),
+        "{refused}"
+    );
 
     clear_session().unwrap();
     let refused = sign_in(&url).await.err().expect("refused");
@@ -1584,6 +1587,111 @@ async fn approving_and_removing_go_on_under_the_accounts_new_key() {
             clear_session().unwrap();
         }
     }
+}
+
+/// Sync stops when this device can't take the account's key. The command, the status and a
+/// failed sign-in say why, and nobody is asked twice to sign in again.
+#[tokio::test]
+async fn a_device_that_cannot_take_the_new_key_says_why() {
+    use KeyStopKind::*;
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let stop = || async { sync_status().await.unwrap().key_stop.map(|s| s.kind) };
+    let remove = || async {
+        sync_remove_device(device_fingerprint(2), PASSWORD.into())
+            .await
+            .err()
+            .unwrap()
+    };
+    let at_epoch = |epoch: u32| SignedRoster {
+        vault_key_epoch: epoch,
+        ..list(6, &[1, 2])
+    };
+    // What the relay says about a key that no envelope leads to.
+    let unproven = |epoch: u32| {
+        let (device_list, signature, _) =
+            sign_roster_for_upload(&at_epoch(epoch), &OTHER_KEY).unwrap();
+        serde_json::json!({
+            "vault_key_epoch": epoch, "device_list": device_list, "signature": signature,
+            "wrapped_keyring": B64.encode([1; 80]), "envelopes": [],
+        })
+    };
+    let (url, relay) = serve(Relay {
+        list: Some(at_epoch(2)),
+        devices: vec![(1, "active"), (2, "active")],
+        vault_key: Some(OTHER_KEY),
+        keys: Some(unproven(2)),
+        ..Default::default()
+    });
+    start_clean(&url);
+    signed_in(&url, &list(5, &[1, 2]));
+    let newer_keys = |s: &mut Session| {
+        s.epoch = 1;
+        let mut earlier = Keyring::new();
+        earlier.add(0, &[1; 32]);
+        s.set_keyring(&earlier);
+    };
+    update_session(newer_keys).unwrap();
+    assert_eq!(stop().await, None);
+
+    assert_eq!(remove().await, NotConfirmed.sentence());
+    assert_eq!(stop().await, Some(NotConfirmed));
+    let said = sync_status().await.unwrap().key_stop.unwrap().message;
+    assert_eq!(said, NotConfirmed.sentence());
+
+    // Signing in again finds a key that this device's isn't an earlier one of.
+    assert_eq!(sign_in(&url).await.err().unwrap(), OtherKey.sentence());
+    assert_eq!(stop().await, Some(OtherKey));
+    assert_eq!(remove().await, OtherKey.sentence());
+    assert_eq!(stop().await, Some(OtherKey));
+
+    // The relay is restored from before the change.
+    update_session(|s| s.epoch = 3).unwrap();
+    assert_eq!(remove().await, RelayWentBack.sentence());
+    assert_eq!(sign_in(&url).await.err().unwrap(), OtherKey.sentence());
+    assert_eq!(stop().await, Some(RelayWentBack));
+
+    clear_session().unwrap();
+    signed_in(&url, &list(5, &[1, 2]));
+    assert_eq!(stop().await, None, "signing out ends it");
+
+    // An account that never changed its key: what it is told stays, and nothing stops.
+    {
+        let mut relay = relay.lock().unwrap();
+        (relay.list, relay.keys) = (Some(at_epoch(0)), Some(unproven(0)));
+    }
+    assert_eq!(remove().await, LIST_NOT_SIGNED_BY_KEY);
+    assert_eq!(stop().await, None);
+    clear_session().unwrap();
+}
+
+/// The person signs in again, and the relay's earlier keys hold this device's key.
+#[tokio::test]
+async fn signing_in_again_ends_the_stop() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, _relay) = serve(Relay {
+        list: Some(list(6, &[1, 2])),
+        devices: vec![(1, "active"), (2, "active")],
+        ..Default::default()
+    });
+    start_clean(&url);
+    signed_in(&url, &list(5, &[1, 2]));
+    update_session(|s| s.epoch = 1).unwrap();
+    // No answer to `GET /account/keys`: the relay is from before key changes.
+    let refused = yapstack_sync_client::saved_list::follow_with_saved_lists(&DesktopStore)
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        matches!(
+            refused,
+            yapstack_sync_client::key_follow::FollowError::RelayWentBack { .. }
+        ),
+        "{refused:?}"
+    );
+    assert!(key_stop().is_some());
+    update_session(|s| s.epoch = 0).unwrap();
+    assert!(sign_in(&url).await.unwrap().key_stop.is_none());
+    clear_session().unwrap();
 }
 
 fn key_of(vault_key: &[u8; 32]) -> Option<String> {

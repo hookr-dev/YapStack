@@ -125,8 +125,7 @@ impl PairStop {
 
 const MAKE_A_NEW_CODE: &str = "Pairing stopped. Make a new code on your other computer.";
 const TIMED_OUT: &str = "Pairing took too long. Make a new code on your other computer.";
-const ACCOUNT_UNREADABLE: &str =
-    "This device's account details couldn't be read. Sign out of sync and sign in again.";
+const ACCOUNT_UNREADABLE: &str = "This device's account details couldn't be read. Sign in again.";
 
 impl From<PairError> for PairStop {
     fn from(e: PairError) -> Self {
@@ -1433,7 +1432,7 @@ static NEW: tokio::sync::Mutex<Option<NewSession>> = tokio::sync::Mutex::const_n
 /// Step 3: read a pasted or scanned code. N sends nothing yet.
 pub(super) async fn read_code(text: &str) -> Result<NewPairingDto, String> {
     if load_session()?.is_some() {
-        return Err("Sign out of sync on this device first, then read the code again.".to_string());
+        return Err("This device is already signed in to sync.".to_string());
     }
     // A record left by a stop is settled first, as at start.
     apply_start_rules();

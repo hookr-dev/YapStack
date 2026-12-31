@@ -26,6 +26,7 @@ use zeroize::Zeroizing;
 use crate::cache::*;
 use crate::device_list::*;
 use crate::identity::*;
+use crate::key_stop::note_sign_in_failed;
 use crate::keys::*;
 use crate::recovery_record::forget_recovery_code_notices;
 use crate::relay::*;
@@ -147,7 +148,7 @@ pub async fn sign_up(
 ) -> Result<SignupResultDto, String> {
     // It would replace the saved keys.
     if load_session(store)?.is_some() {
-        return Err("Sign out first.".to_string());
+        return Err("This device is already signed in to sync.".to_string());
     }
     let server_url = base_url(&req.server_url);
 
@@ -305,7 +306,28 @@ pub async fn login_begin(
 /// client_id (so an unknown device enrolls PENDING, §7.5 step 1), authenticate, unwrap the
 /// vault key, VERIFY the served roster signature (§7.5 step 2), and store the session. A
 /// device not yet in the roster is PENDING and surfaces as such (needs approval).
+///
+/// Failing over a live sign-in can say why sync stopped ([`crate::key_stop`]).
 pub async fn login_finish(
+    store: &impl SessionStore,
+    device_name: fn() -> String,
+    password: String,
+    after: impl FnOnce(),
+) -> Result<Session, String> {
+    noting_stop(
+        store,
+        finish_login(store, device_name, password, after).await,
+    )
+}
+
+fn noting_stop<T>(store: &impl SessionStore, signed_in: Result<T, String>) -> Result<T, String> {
+    if let Err(said) = &signed_in {
+        note_sign_in_failed(load_session(store).ok().flatten().as_ref(), said);
+    }
+    signed_in
+}
+
+async fn finish_login(
     store: &impl SessionStore,
     device_name: fn() -> String,
     password: String,
@@ -431,7 +453,21 @@ pub async fn login_finish(
 /// authenticate via `recovery_auth_key`, receive `wrapped_vault_key_recovery`, unwrap the
 /// vault key with the recovery key, verify the roster, and store the session (vault key →
 /// keychain). The raw recovery code and recovery key never leave this process.
+///
+/// Failing over a live sign-in can say why sync stopped ([`crate::key_stop`]).
 pub async fn recover(
+    app: &RenewalHost<impl SessionStore, impl Fn(&Session, &str)>,
+    device_name: fn() -> String,
+    server_url: String,
+    email: String,
+    recovery_code: String,
+    after: impl FnOnce(),
+) -> Result<Session, String> {
+    let recovered = recover_with(app, device_name, server_url, email, recovery_code, after).await;
+    noting_stop(&app.store, recovered)
+}
+
+async fn recover_with(
     app: &RenewalHost<impl SessionStore, impl Fn(&Session, &str)>,
     device_name: fn() -> String,
     server_url: String,
@@ -951,7 +987,10 @@ mod tests {
         let before = stored(&store, &url);
         assert!(before.0.is_some() && before.1.is_some());
         let again = run(sign_up(&store, name, account(&url), || told += 1));
-        assert_eq!(again.err().unwrap(), "Sign out first.");
+        assert_eq!(
+            again.err().unwrap(),
+            "This device is already signed in to sync."
+        );
         let elsewhere = Flaky::default();
         let session = std::mem::take(&mut *cred_cache().write().unwrap());
         let again = run(sign_up(&elsewhere, name, account(&url), || told += 1));
@@ -1107,7 +1146,7 @@ mod tests {
             assert_eq!(passwords.last().unwrap().vault_key_epoch, 1);
         }
 
-        // A change this device can't follow is said as before, and nothing is sent again.
+        // A change this device can't follow says why, and nothing is sent again.
         {
             let mut relay = relay.lock().unwrap();
             relay.epoch = 3;
@@ -1115,7 +1154,7 @@ mod tests {
         }
         let change = change_password(&app, Some(PASSWORD.into()), "a new one".into());
         let told = run(change).unwrap_err();
-        assert!(told.starts_with("relay error 409"), "{told}");
+        assert_eq!(told, crate::key_stop::KeyStopKind::NotConfirmed.sentence());
         assert_eq!(relay.lock().unwrap().passwords.len(), 1);
         let now = app.store.load_session_from_store().unwrap().unwrap();
         assert_eq!(now.vault_key().unwrap(), NEW_KEY);

@@ -1698,6 +1698,35 @@ biometrics: boolean }
  */
 export type InterruptedRecording = { session_id: string; saved_seconds: number }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
+/**
+ * Why sync stopped, in words, and what kind of stop it is.
+ */
+export type KeyStopDto = { kind: KeyStopKind; message: string }
+export type KeyStopKind =
+/**
+ * The relay is on an earlier key than this device.
+ */
+"relayWentBack" |
+/**
+ * A check of a changed key failed. Signing in again can prove the key another way.
+ */
+"notConfirmed" |
+/**
+ * The list that came with the changed key brings back a removed device.
+ */
+"removedDeviceBack" |
+/**
+ * Signing in again found a key that isn't proven to follow this device's.
+ */
+"otherKey" |
+/**
+ * Signing in again found that the relay's earlier keys are missing or don't open.
+ */
+"earlierKeysUnreadable" |
+/**
+ * Signing in again found a list that the account's key doesn't fit.
+ */
+"listDoesntFit"
 export type LastRecoveryCode =
 /**
  * It was never sent to the relay, so it isn't active.
@@ -2043,7 +2072,7 @@ export type RecoveryCodeNotice =
 /**
  * Another device replaced the code. `device` is `None` when it isn't on the list any more.
  */
-{ kind: "changedElsewhere"; device: string | null; version: number } |
+{ kind: "changedElsewhere"; device: string | null; version: number; keyChanged: boolean } |
 /**
  * The relay has an earlier code again, for example after it was restored from a backup.
  */
@@ -2130,6 +2159,11 @@ export type RecoveryCodeStop =
  * nothing. Another device can make one.
  */
 { reason: "keyMismatch" } |
+/**
+ * Another device changed the account's key after the code was made. This device can make
+ * another one.
+ */
+{ reason: "keyChanged" } |
 /**
  * No fingerprint or face counts on this computer: ask for the account password.
  */
@@ -2449,6 +2483,10 @@ declined: boolean;
  * CRYPTO_SPEC §15.9: devices that appeared on a verified device list, until dismissed.
  */
 addedDevices: AddedDevice[];
+/**
+ * Sync stopped because this device can't go on with the account's key.
+ */
+keyStop: KeyStopDto | null;
 /**
  * ADR 0006 §5: a sync capability notice for lane status, or `None`.
  */

@@ -98,6 +98,18 @@ pub enum FollowError {
     },
     /// A check of §16.5 failed. Sync stops.
     Refused(RotationError),
+    /// The account is on its first key, as this device is, and what the relay sends with it doesn't
+    /// fit. Not a key change.
+    NoChange(RotationError),
+}
+
+impl FollowError {
+    fn without_a_change(self) -> Self {
+        match self {
+            Self::Refused(e) => Self::NoChange(e),
+            e => e,
+        }
+    }
 }
 
 impl From<RotationError> for FollowError {
@@ -176,6 +188,7 @@ pub async fn follow_key_change<S: SessionStore>(
                     before = now;
                     continue;
                 }
+                _ if served.vault_key_epoch == 0 => return Err(e.without_a_change()),
                 _ => return Err(e),
             },
         };

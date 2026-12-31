@@ -21,6 +21,7 @@ import {
 } from "@/test/tauri-mocks";
 import { useAppStore } from "@/stores/appStore";
 import type { SyncStatus, RelayConnState, DeviceRosterEntry } from "@/lib/sync";
+import type { KeyStopKind } from "@/lib/types";
 import { SETUP_QUESTION } from "./SetupChoices";
 import { SyncTab } from "./SyncTab";
 
@@ -557,6 +558,113 @@ describe("SyncTab — on", () => {
     render(<SyncTab />);
     const bar = screen.getByRole("progressbar", { name: "Changes sent" });
     expect(bar.firstElementChild).toHaveStyle({ transform: "translateX(-1%)" });
+  });
+
+  describe("stopped over the account's key", () => {
+    const stopped = (kind: KeyStopKind, rest: Partial<SyncStatus> = {}) =>
+      setup({
+        email: "user@example.com",
+        status: makeStatus({ roster: [SELF, PEER], keyStop: { kind, message: `Why: ${kind}.` }, ...rest }),
+      });
+    const AT_RISK =
+      "Your notes stay here, but this deletes keys your Relay no longer has. Changes that need them can't be read again.";
+
+    it.each<[KeyStopKind, string | null]>([
+      ["notConfirmed", "Sign in again"],
+      ["relayWentBack", "Check for updates"],
+      ["removedDeviceBack", "Check for updates"],
+      ["otherKey", "Check for updates"],
+      ["earlierKeysUnreadable", null],
+      ["listDoesntFit", null],
+    ])("%s says why once, with %s", (kind, action) => {
+      stopped(kind, { phase: "auth_expired", lastError: EXPIRED });
+      render(<SyncTab />);
+      expect(screen.getByRole("status")).toHaveTextContent(/^Sync stopped on this computer$/);
+      expect(screen.getAllByText(`Why: ${kind}.`)).toHaveLength(1);
+      for (const name of ["Sign in again", "Check for updates"]) {
+        expect(screen.queryAllByRole("button", { name })).toHaveLength(name === action ? 1 : 0);
+      }
+      for (const name of ["Sign in", "Try again"]) {
+        expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+      }
+    });
+
+    it("signs in again, without saying that the sign-in expired", async () => {
+      stopped("notConfirmed");
+      render(<SyncTab />);
+      await userEvent.click(screen.getByRole("button", { name: "Sign in again" }));
+      const dialog = screen.getByRole("dialog");
+      expect(within(dialog).getByRole("textbox", { name: "Email" })).toHaveValue("user@example.com");
+      expect(within(dialog).queryByText(/expired/)).not.toBeInTheDocument();
+    });
+
+    it("with sync off, an expired sign-in doesn't ask for what didn't help", () => {
+      stopped("otherKey", { syncEnabled: false, phase: "auth_expired", roster: [], lastError: CANT_RENEW });
+      render(<SyncTab />);
+      expect(screen.getByRole("status")).toHaveTextContent(/^Sync stopped on this computer$/);
+      expect(screen.queryByRole("button", { name: "Sign in" })).not.toBeInTheDocument();
+      expect(screen.queryByText(/Sign in again/)).not.toBeInTheDocument();
+    });
+
+    it.each(["Sign out", "Change Relay"])("%s says what is lost", async (name) => {
+      stopped("relayWentBack");
+      render(<SyncTab />);
+      await userEvent.click(screen.getByRole("button", { name }));
+      expect(screen.getByRole("alertdialog")).toHaveAccessibleDescription(AT_RISK);
+    });
+
+    it("doesn't send anyone to sign out for a forgotten password", async () => {
+      stopped("relayWentBack");
+      render(<SyncTab />);
+      await userEvent.click(screen.getByRole("button", { name: "Change password" }));
+      expect(screen.getByRole("dialog")).toHaveAccessibleDescription(
+        "Your other devices will ask for the new password.",
+      );
+    });
+
+    it("hides that the Relay went back to an older code, which can't be replaced now", async () => {
+      const { invoke } = await import("@tauri-apps/api/core");
+      vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+        cmd === "sync_recovery_code_status"
+          ? { biometrics: false, problem: null, changedAt: null, waiting: false, lastCode: null, notice: { kind: "wentBack", version: 1 } }
+          : null,
+      );
+      const notice = "Your Relay went back to an older recovery code";
+      setup({ email: "user@example.com", status: makeStatus() });
+      render(<SyncTab />);
+      expect(await screen.findByText(notice)).toBeInTheDocument();
+      act(() =>
+        useAppStore.setState({
+          syncStatus: makeStatus({ keyStop: { kind: "relayWentBack", message: "Why." } }),
+        }),
+      );
+      expect(screen.queryByText(notice)).not.toBeInTheDocument();
+    });
+  });
+
+  it("a list from before a restore offers to sign in again, on top of the dialog", async () => {
+    const restored =
+      "The device list on your Relay is older than the one this device last checked. Nothing was changed. If you restored the Relay from a backup, sign in again.";
+    setup({ email: "user@example.com", status: makeStatus({ roster: [SELF, PEER] }) });
+    const { invoke } = await import("@tauri-apps/api/core");
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "sync_remove_device") throw restored;
+      return null;
+    });
+    render(<SyncTab />);
+    await userEvent.click(screen.getByRole("button", { name: "Details for Work Laptop" }));
+    await userEvent.click(screen.getByRole("button", { name: "Remove Work Laptop" }));
+    const remove = screen.getByRole("alertdialog");
+    await userEvent.type(within(remove).getByLabelText("Your password"), "secret");
+    await userEvent.click(within(remove).getByRole("button", { name: "Remove device" }));
+    expect(await within(remove).findByText(restored)).toBeInTheDocument();
+    await userEvent.click(within(remove).getByRole("button", { name: "Sign in again" }));
+    expect(await screen.findByRole("dialog", { name: "Set up sync" })).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Set up sync" })).toBeNull());
+    // Back where it was, to try again.
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+    expect(within(remove).getByRole("button", { name: "Sign in again" })).toHaveFocus();
   });
 
   describe("Relay unreachable", () => {

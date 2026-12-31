@@ -28,12 +28,19 @@ import { CodeBlock } from "./wizard-parts";
 
 /// What happened to the account's recovery code since this device last said, until dismissed
 /// (CRYPTO_SPEC §16.7).
-export function RecoveryCodeNoticeCard({ recovery }: { recovery: RecoveryCodeState }) {
+export function RecoveryCodeNoticeCard({
+  recovery,
+  stopped,
+}: {
+  recovery: RecoveryCodeState;
+  /** Sync stopped over the account's key, so replacing the code can't work. */
+  stopped?: boolean;
+}) {
   const dismiss = useAttempt(recovery.dismiss);
   const { status, untold, unsettled } = recovery;
   const notice = status?.notice;
   // The code saved last may be the one that was just sent, and that one can still work.
-  if (notice?.kind === "wentBack" && unsettled) return null;
+  if (notice?.kind === "wentBack" && (unsettled || stopped)) return null;
   let text: ReturnType<typeof noticeText> | null = null;
   if (notice) text = noticeText(notice);
   else if (untold) text = untoldText(untold);
@@ -104,20 +111,24 @@ const NOT_ACTIVE = {
 
 function noticeText(notice: RecoveryCodeNotice): { title: ReactNode; body: ReactNode } {
   switch (notice.kind) {
-    case "changedElsewhere":
+    case "changedElsewhere": {
+      const what = notice.keyChanged
+        ? "Your encryption key and recovery code were changed"
+        : "Your recovery code was replaced";
       return notice.device
         ? {
             title: (
               <>
-                Your recovery code was replaced on <bdi>{notice.device}</bdi>
+                {what} on <bdi>{notice.device}</bdi>
               </>
             ),
             body: "Codes you saved before that no longer work. If it wasn't you, remove that device, change your password, then replace the code here.",
           }
         : {
-            title: "Your recovery code was replaced on another device",
+            title: `${what} on another device`,
             body: "Codes you saved before that no longer work. If it wasn't you, change your password, then replace the code here.",
           };
+    }
     case "wentBack":
       return {
         title: "Your Relay went back to an older recovery code",
@@ -583,6 +594,18 @@ function ReplaceDialog({
                   Discard new code
                 </Button>
                 {tryAgain}
+              </DialogFooter>
+            </>
+          );
+        }
+        if (result.why.reason === "keyChanged") {
+          // The change replaced the code from before too, so there is none to keep.
+          return (
+            <>
+              {heading("The new code won't work", why.reason)}
+              <DialogFooter>
+                {makeAnother}
+                {close("Done")}
               </DialogFooter>
             </>
           );

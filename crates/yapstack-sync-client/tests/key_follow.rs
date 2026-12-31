@@ -1187,8 +1187,8 @@ fn a_command_follows_a_change_before_it_signs() {
     assert_eq!(paths, [list, "/account/keys?after=1", list, list]);
 }
 
-/// A relay on an earlier key, or a list nobody can explain: the command stops as it did before
-/// there was anything to follow, and nothing changes.
+/// A relay on an earlier key, or a list nobody can explain: the command says why, and nothing
+/// changes.
 #[test]
 fn a_command_that_cannot_follow_changes_nothing() {
     let forged = {
@@ -1196,10 +1196,10 @@ fn a_command_that_cannot_follow_changes_nothing() {
         forged.signature = B64.encode([1; 64]);
         forged
     };
-    let not_ours = yapstack_sync_client::device_list::LIST_NOT_SIGNED_BY_KEY;
+    use yapstack_sync_client::key_stop::KeyStopKind::{NotConfirmed, RelayWentBack};
     for (epoch, answer, why) in [
-        (1, ok(&plain_answer(1, 1)), not_ours),
-        (3, ok(&forged), not_ours),
+        (1, ok(&plain_answer(1, 1)), RelayWentBack.sentence()),
+        (3, ok(&forged), NotConfirmed.sentence()),
         (
             3,
             (503, String::new()),

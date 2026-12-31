@@ -894,7 +894,7 @@ async fn a_code_is_used_once() {
     assert!(read_code(&fresh.code().to_text())
         .await
         .unwrap_err()
-        .contains("Sign out"));
+        .contains("already signed in"));
     clear_session().unwrap();
 }
 
@@ -1273,7 +1273,7 @@ async fn trusted_without_its_salt_stops_before_the_code() {
     let err = start_trusted_at(pc::RelayAddress::from_saved(&url).unwrap())
         .await
         .expect_err("no code without the salt");
-    assert!(err.contains("Sign out of sync and sign in again"), "{err}");
+    assert!(err.contains("couldn't be read. Sign in again"), "{err}");
     assert!(!relay.lock().unwrap().open, "no session opened");
     clear_session().unwrap();
 }

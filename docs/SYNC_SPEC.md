@@ -481,8 +481,9 @@ or uploads a signed list (sign-in, recovery, approve, remove) compares it with w
 in the session and the account's anchors at that moment, under the session lock, and saves
 it in the same step. A list older than the saved one, or a different one with the same
 counter, is refused with its own message and nothing is saved or uploaded. For a signed-in
-device the message adds "If you restored the server from a backup, sign out and sign in
-again." A sign-in refused this way shows the server's devices (`sync_refused_device_list`), marking
+device the message adds "If you restored the Relay from a backup, sign in again.", with a
+button for it where it shows on the Sync page: signing out would delete the only copy of keys the
+Relay may have lost (CRYPTO_SPEC §16). A sign-in refused this way shows the server's devices (`sync_refused_device_list`), marking
 those not on the saved list and those this device saw removed, and offers "It was restored.
 Use this list" (`sync_accept_device_list`). A list that brings back a removed device needs a
 separate confirmation, and so does an account with another vault key than any anchor for
@@ -1429,7 +1430,7 @@ the dialog until acknowledged. Codes appear in the approval step, the approver's
 and a device's Details. The approval step advances only when the Relay lists this device
 as approved (`isSelfApproved`). An empty or failed list is never an approval, after signing
 in too: the step then says it is checking, and keeps the approvers it last knew. A list that
-loaded without this device, or with it removed, says to sign out and sign in again. Signing
+loaded without this device, or with it removed, offers to sign in again. Signing
 in again resumes sync only where it was on.
 
 ### 10.3 One status derivation
@@ -1437,7 +1438,7 @@ in again resumes sync only where it was on.
 `deriveSyncHealth({ conn, status, signedIn, syncEnabled })` is how sync is
 doing on this device, in precedence order:
 
-`off` → `unreachable` (probe failure or drain `unreachable`) → `auth-expired` →
+`off` → `stopped` (`keyStop`, below) → `unreachable` (probe failure or drain `unreachable`) → `auth-expired` →
 `update-needed` (`update-required` notice) → `error` (phase error or any `lastError`) →
 `syncing` (a push held by `waiting-for-devices` or `relay-needs-update` reads as
 `pending`) → `catching-up` (phase or `pullBehind > 0`) → `backing-up` (recordings
@@ -1461,6 +1462,25 @@ once it has landed.
 The glyph polls every 5 s (2 s while syncing, catching up or backing up recordings) once the user has ever signed
 in or enabled sync, and raises a persistent "A new device is requesting access" toast per
 pending peer count change.
+
+**Sync stopped over the account's key.** The status carries `keyStop` (`key_stop.rs`) while this
+device can't go on with the account's key. It is kept in memory: a command that follows the key
+or a sign-in sets it, and either one succeeding, or signing out, clears it. The page then says
+"Sync stopped on this computer" with the reason, also when the sign-in has expired:
+
+| `kind` | When | Button |
+| --- | --- | --- |
+| `notConfirmed` | The key was changed and the change didn't pass this device's checks | Sign in again |
+| `relayWentBack` | The Relay serves an earlier key than this device has | Check for updates |
+| `removedDeviceBack` | The Relay's list brings back a removed device | Check for updates |
+| `otherKey` | A sign-in found a key this device can't place | Check for updates |
+| `earlierKeysUnreadable`, `listDoesntFit` | A sign-in could open the key, but not what belongs to it | None: only the Relay's owner can help |
+
+One failed sign-in replaces `notConfirmed` with its own reason; it never replaces `relayWentBack`.
+An account whose key was never changed has no `keyStop`. While stopped, the Sign out and Change
+Relay dialogs say which keys are lost, the password dialog doesn't suggest signing out, and the
+notice that the Relay went back to an older recovery code is hidden, since the code can't be
+replaced then.
 
 ### 10.4 First-run onboarding
 

@@ -49,6 +49,9 @@ pub enum RecoveryCodeStop {
     /// This device doesn't hold the account's current key, so a code made here would open
     /// nothing. Another device can make one.
     KeyMismatch,
+    /// Another device changed the account's key after the code was made. This device can make
+    /// another one.
+    KeyChanged,
     /// No fingerprint or face counts on this computer: ask for the account password.
     PasswordNeeded,
     /// The fingerprint or face check was cancelled or didn't match.
@@ -164,7 +167,7 @@ pub(super) async fn remember_after_joining(s: &Session) {
         return;
     }
     if let Ok(info) = info(s).await {
-        settle(s, |r| r.joined(&CodeId::of(&info)));
+        settle(s, |r| r.joined(&CodeId::of(&info), s.epoch));
     }
 }
 
@@ -258,7 +261,7 @@ impl Reply {
             (403, Some("wrong_password")) => RecoveryCodeStop::WrongPassword,
             (403, _) => RecoveryCodeStop::NotApproved,
             _ if self.lacks_route() => RecoveryCodeStop::RelayNeedsUpdate,
-            (409, Some("key_epoch_stale")) => RecoveryCodeStop::KeyMismatch,
+            (409, Some("key_epoch_stale")) => RecoveryCodeStop::KeyChanged,
             (429, _) => RecoveryCodeStop::TooManyTries,
             (404 | 405 | 500..=599, _) => RecoveryCodeStop::Unreachable,
             (status, _) => {
@@ -477,7 +480,7 @@ pub(super) async fn status() -> Result<RecoveryCodeStatusDto, RecoveryCodeStop> 
         // A code that became active meanwhile makes this answer an old one.
         let current = r.known == asked;
         if let Some(now) = now.as_ref().filter(|_| current) {
-            r.joined(now);
+            r.joined(now, s.epoch);
             r.told = Some(now.clone());
         }
         (r.clone(), current)
@@ -493,7 +496,7 @@ pub(super) async fn status() -> Result<RecoveryCodeStatusDto, RecoveryCodeStop> 
         notice: now
             .as_ref()
             .filter(|_| current)
-            .and_then(|now| r.notice(now, waiting)),
+            .and_then(|now| r.notice(now, s.epoch, waiting)),
     };
     match answer {
         Ok(info) => {
@@ -517,7 +520,7 @@ pub(super) fn dismiss_notice(version: u32) -> Result<(), String> {
             return;
         };
         let never_sent = r.never_sent();
-        r.learned(now);
+        r.learned(now, s.epoch);
         if never_sent && waiting.is_some() || r.shown.as_ref().is_some_and(|c| r.sent.contains(c)) {
             return;
         }
@@ -550,7 +553,7 @@ pub(super) async fn make(password: Option<String>) -> Result<NewRecoveryCodeDto,
         })?;
     let now = current(&s)?;
     if now.vault_key_b64 != s.vault_key_b64 {
-        return Err(RecoveryCodeStop::KeyMismatch);
+        return Err(RecoveryCodeStop::KeyChanged);
     }
     let (code, id, body) = new_code(checked, &now, list.vault_key_epoch, version)?;
     // Without the record a restart couldn't say what became of the code, so it isn't shown.
@@ -720,7 +723,7 @@ pub(super) async fn activate() -> RecoveryCodeOutcome {
         // Only the relay's own answer names this code.
         if reply.status == 200 && reply.json().is_ok_and(|info| CodeId::of(&info) == w.id) {
             settle(&s, |r| {
-                r.learned(w.id.clone());
+                r.learned(w.id.clone(), s.epoch);
                 r.sent.clear();
                 r.shown = None;
             });
@@ -779,7 +782,7 @@ async fn replaced(s: &Session, w: &Arc<Waiting>) -> RecoveryCodeOutcome {
     };
     let device = changed_by(s, &info).await;
     // Told here, so the notice needn't say it again.
-    settle(s, |r| r.learned(CodeId::of(&info)));
+    settle(s, |r| r.learned(CodeId::of(&info), s.epoch));
     RecoveryCodeOutcome::Replaced {
         device,
         this_device: info.changed_by == Some(s.client_id),

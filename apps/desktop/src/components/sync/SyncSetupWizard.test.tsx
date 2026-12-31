@@ -836,7 +836,7 @@ describe("SyncSetupWizard — approval can't be checked", () => {
     expect(await within(dialog()).findByRole("button", { name: "Turn on sync" })).toBeInTheDocument();
   });
 
-  const NOT_LISTED = "Your Relay doesn't list this device. Sign out, then sign in again.";
+  const NOT_LISTED = "Your Relay doesn't list this device. Sign in again.";
 
   it("opening setup when the first check failed doesn't count as approved or as not listed", () => {
     setup({ email: "user@example.com", status: makeStatus({ roster: [], lastError: SEND_FAILED }) });
@@ -872,6 +872,14 @@ describe("SyncSetupWizard — approval can't be checked", () => {
     expect(within(dialog()).getByRole("alert")).toHaveTextContent(NOT_LISTED);
     expect(within(dialog()).queryByText(/Asking your Relay|continues by itself/)).not.toBeInTheDocument();
     expect(within(dialog()).queryByRole("button", { name: "Turn on sync" })).not.toBeInTheDocument();
+  });
+
+  it("signs in again from there, without saying that the sign-in expired", async () => {
+    setup({ email: "user@example.com", status: makeStatus({ roster: [PEER] }) });
+    const { dialog } = renderWizard();
+    await userEvent.click(within(dialog()).getByRole("button", { name: "Sign in again" }));
+    expect(await within(dialog()).findByRole("textbox", { name: "Email" })).toHaveValue("user@example.com");
+    expect(within(dialog()).queryByText(/expired/)).not.toBeInTheDocument();
   });
 
   it("a sign-in the Relay won't renew is said once, with the way out", () => {

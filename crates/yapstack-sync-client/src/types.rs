@@ -5,6 +5,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::key_stop::KeyStopKind;
 use crate::version::VersionAdvisory;
 use crate::B64;
 
@@ -172,6 +173,8 @@ pub struct SyncStatusDto {
     pub declined: bool,
     /// CRYPTO_SPEC §15.9: devices that appeared on a verified device list, until dismissed.
     pub added_devices: Vec<AddedDevice>,
+    /// Sync stopped because this device can't go on with the account's key.
+    pub key_stop: Option<KeyStopDto>,
     /// ADR 0006 §5: a sync capability notice for lane status, or `None`.
     pub capability_notice: Option<SyncCapabilityNoticeDto>,
     /// ADR 0006 §5.9: this app is older than the relay's `min_client_version`, refreshed
@@ -185,6 +188,23 @@ pub struct SyncStatusDto {
     /// workspace, so known before the relay answers), or `None` while no drain runs or no
     /// level is known yet. UX only: it enables features, never authorizes a push.
     pub relay_capability: Option<RelayCapabilityDto>,
+}
+
+/// Why sync stopped, in words, and what kind of stop it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyStopDto {
+    pub kind: KeyStopKind,
+    pub message: String,
+}
+
+impl From<KeyStopKind> for KeyStopDto {
+    fn from(kind: KeyStopKind) -> Self {
+        Self {
+            kind,
+            message: kind.sentence().to_string(),
+        }
+    }
 }
 
 /// The workspace's sync capability levels as lane status shows them.
