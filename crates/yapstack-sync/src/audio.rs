@@ -19,6 +19,8 @@
 //! `_yapstack_audio_upload_queue` is a LOCAL, non-CRR'd table (underscore-prefixed like the
 //! outbox), so it survives restart and never syncs. Each entry moves
 //! `pending → sealing → uploading → done`, or `→ failed` (with `attempts` + `last_error`).
+//! A failure that waiting can clear puts it back to `pending` and pauses the lane instead
+//! ([`Uploader`]).
 //! Failures are surfaced through [`lane_status`] under a DISTINCT lane label — never silent
 //! (repo posture; SYNC_REMEDIATION F2). Retryable on app start ([`reset_in_flight`] +
 //! [`retry_failed`]) and via a manual-retry seam. Enqueue is INSERT-OR-IGNORE by `part_id`,
@@ -30,6 +32,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
 use rusqlite::{Connection, OptionalExtension};
 
@@ -63,7 +66,7 @@ const BUSY_RETRY_ATTEMPTS: u32 = 5;
 
 /// Backoff before the FIRST retry; doubles each attempt (200ms → 400 → 800 → 1.6s, ~3s of
 /// total patience on top of the connection's own `busy_timeout`).
-const BUSY_RETRY_BASE_DELAY: std::time::Duration = std::time::Duration::from_millis(200);
+const BUSY_RETRY_BASE_DELAY: Duration = Duration::from_millis(200);
 
 /// True when `e` is SQLite's transient contention class — `SQLITE_BUSY` (including the
 /// `SQLITE_BUSY_SNAPSHOT` extended code, which the busy handler itself does NOT retry) or
@@ -152,7 +155,7 @@ impl UploadState {
 /// The crypto context the uploader needs to seal a blob: the account vault key, the tenant
 /// id (16-byte UUID), and the current vault-key rotation epoch. Supplied by the desktop
 /// (vault key from the OS keychain) when it starts the lane; the engine never persists it.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AudioSealContext {
     pub vault_key: [u8; 32],
     pub tenant_id: [u8; 16],
@@ -203,8 +206,16 @@ pub enum DrainStep {
     DroppedDeleted { part_id: String },
     /// The relay was asked whether it still has an uploaded blob. If not, it's queued again.
     Rechecked { part_id: String, present: bool },
-    /// The upload failed; the entry is marked `failed` and surfaced via [`lane_status`].
+    /// Trying again won't help. The entry is marked `failed` and surfaced via [`lane_status`];
+    /// for a recheck, all of them stop instead ([`StuckUploads::Rechecks`]).
     Failed { part_id: String, error: String },
+    /// Trying again later can help. The entry still waits, and the lane should do nothing for
+    /// `pause`.
+    Waiting {
+        part_id: String,
+        error: String,
+        pause: Duration,
+    },
 }
 
 /// Create the durable local queue table (idempotent).
@@ -654,48 +665,6 @@ pub fn downloaded_parts(cache_dir: &Path) -> Vec<(String, PathBuf)> {
         .collect()
 }
 
-/// Ask the relay about the next `recheck` entry. A presign for the hash it was uploaded under
-/// also restores the relay's record of the part, so a blob still in storage needs no upload;
-/// the second ask is for a relay that had to recreate that record and doesn't look in storage
-/// until it exists.
-async fn recheck_one<T: SyncTransport + ?Sized>(
-    conn: &Connection,
-    transport: &T,
-) -> Result<DrainStep, SyncError> {
-    let next: Option<(String, String, String, i64)> = conn
-        .query_row(
-            "SELECT part_id, session_id, sha256, size_bytes FROM _yapstack_audio_upload_queue \
-             WHERE state='recheck' ORDER BY part_id LIMIT 1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
-        .optional()?;
-    let Some((part_id, session_id, sha256, size)) = next else {
-        return Ok(DrainStep::Idle);
-    };
-    if !part_source_exists(conn, &part_id)? {
-        delete_entry(conn, &part_id)?;
-        return Ok(DrainStep::DroppedDeleted { part_id });
-    }
-    let mut present = false;
-    for _ in 0..2 {
-        present |= transport
-            .presign_audio(&sha256, size.max(0) as u64, &part_id, &session_id)
-            .await?
-            .already_exists;
-        if present {
-            break;
-        }
-    }
-    let state = if present {
-        UploadState::Done
-    } else {
-        UploadState::Pending
-    };
-    set_state(conn, &part_id, state)?;
-    Ok(DrainStep::Rechecked { part_id, present })
-}
-
 /// Reset `failed` entries to `pending` (app-start retry + the manual-retry seam).
 ///
 /// # Errors
@@ -748,28 +717,32 @@ pub fn sweep_orphan_temps(temp_dir: &Path) -> Result<u64, SyncError> {
     Ok(removed)
 }
 
-/// The next entry to process: NORMAL before LOW, oldest first, only `pending`. `done`,
-/// `failed`, and in-flight entries are skipped (failed is re-armed via [`retry_failed`]).
-fn next_ready(conn: &Connection) -> Result<Option<QueueEntry>, SyncError> {
+/// The first entry in `state` that `wanted` accepts: NORMAL before LOW, oldest first.
+fn first_in(
+    conn: &Connection,
+    state: UploadState,
+    wanted: impl Fn(&str) -> bool,
+) -> Result<Option<QueueEntry>, SyncError> {
     ensure_queue_table(conn)?;
-    let row = conn
-        .query_row(
-            "SELECT part_id, source_path, session_id, priority, attempts \
-             FROM _yapstack_audio_upload_queue WHERE state='pending' \
-             ORDER BY priority ASC, created_at ASC, part_id ASC LIMIT 1",
-            [],
-            |r| {
-                Ok(QueueEntry {
-                    part_id: r.get(0)?,
-                    source_path: r.get(1)?,
-                    session_id: r.get(2)?,
-                    priority: r.get(3)?,
-                    attempts: r.get(4)?,
-                })
-            },
-        )
-        .ok();
-    Ok(row)
+    let mut stmt = conn.prepare(
+        "SELECT part_id, source_path, session_id, priority, attempts \
+         FROM _yapstack_audio_upload_queue WHERE state=?1 \
+         ORDER BY priority ASC, created_at ASC, part_id ASC",
+    )?;
+    let mut rows = stmt.query([state.as_str()])?;
+    while let Some(r) = rows.next()? {
+        let part_id: String = r.get(0)?;
+        if wanted(&part_id) {
+            return Ok(Some(QueueEntry {
+                part_id,
+                source_path: r.get(1)?,
+                session_id: r.get(2)?,
+                priority: r.get(3)?,
+                attempts: r.get(4)?,
+            }));
+        }
+    }
+    Ok(None)
 }
 
 fn set_state(conn: &Connection, part_id: &str, state: UploadState) -> Result<(), SyncError> {
@@ -837,77 +810,463 @@ fn part_source_exists(conn: &Connection, part_id: &str) -> Result<bool, SyncErro
     Ok(false)
 }
 
-/// Opens a queued recording by path and owner id; see [`drain_one`].
+/// Opens a queued recording by path and owner id; see [`Uploader::drain_one`].
 pub type OpenRecording<'a> = dyn Fn(&str, &str) -> std::io::Result<std::fs::File> + 'a;
 
-/// Process ONE queued blob (the one-in-flight throttle): pick the next entry, seal its
-/// source to an encrypted temp file (content-addressed in the same pass), presign
-/// (existence-checked, D8), and stream-upload it if the relay doesn't already have it. A
-/// deleted part is dropped silently; any failure marks the entry `failed` (surfaced via
-/// [`lane_status`]) and returns [`DrainStep::Failed`] WITHOUT propagating — the lane is
-/// best-effort and must never wedge.
-///
-/// `open_recording(path, owner_id)` opens the source if it's a recording this device uploads
-/// (see [`backfill_walk`]), and otherwise refuses; the entry is then marked failed.
-///
-/// The caller loops until [`DrainStep::Idle`] to drain the lane, one blob at a time. Runs
-/// on a current-thread runtime (the `&Connection` is held across `.await`, same pattern as
-/// the changeset outbox drain).
-///
-/// # Errors
-/// Only sqlite/queue-bookkeeping errors propagate; upload failures are captured as
-/// `DrainStep::Failed`.
-pub async fn drain_one<T: SyncTransport + ?Sized>(
-    conn: &Connection,
-    transport: &T,
-    ctx: &AudioSealContext,
-    temp_dir: &Path,
-    open_recording: &OpenRecording<'_>,
-) -> Result<DrainStep, SyncError> {
-    let Some(entry) = next_ready(conn)? else {
-        return recheck_one(conn, transport).await;
-    };
+/// Failures in a row after which the lane shows as failed, and after which one recording lets
+/// the others go first.
+const TRIES: u32 = 5;
+const FIRST_PAUSE: Duration = Duration::from_secs(8);
+const LONGEST_PAUSE: Duration = Duration::from_secs(5 * 60);
+/// The most a server can make the lane wait with `Retry-After`.
+const LONGEST_RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
+/// A recording that failed [`TRIES`] times isn't sent again by itself once this much was sent
+/// for it. Enough for a short recording to get through a long outage, and little on a metered
+/// connection.
+const DATA_FOR_FAILURES: u64 = 64 * 1024 * 1024;
+/// How long [`TRIES`] failures take with the usual pauses. A longer pause that the server asked
+/// for doesn't hide the trouble for longer than that.
+const HIDDEN_FOR: Duration = Duration::from_secs(8 + 16 + 32 + 64);
 
-    // Deleted-part entries are dropped SILENTLY (D9). "Part row" here is the source row in
-    // EITHER session_audio_parts or dictation_history (S3 dictation fold-in).
-    if !part_source_exists(conn, &entry.part_id)? {
-        delete_entry(conn, &entry.part_id)?;
-        return Ok(DrainStep::DroppedDeleted {
-            part_id: entry.part_id,
-        });
-    }
-
-    match upload_entry(conn, transport, ctx, temp_dir, open_recording, &entry).await {
-        Ok(already_exists) => {
-            set_state(conn, &entry.part_id, UploadState::Done)?;
-            Ok(DrainStep::Uploaded {
-                part_id: entry.part_id,
-                already_exists,
-            })
-        }
-        Err(e) => {
-            let msg = e.to_string();
-            mark_failed(conn, &entry.part_id, &msg)?;
-            Ok(DrainStep::Failed {
-                part_id: entry.part_id,
-                error: msg,
-            })
-        }
+/// Whether trying again later can help, with nothing changed on this device.
+fn is_passing(e: &SyncError) -> bool {
+    match e {
+        SyncError::Network(_) | SyncError::Unauthorized | SyncError::RateLimited { .. } => true,
+        SyncError::UploadCut { error, .. } => is_passing(error),
+        SyncError::Http(e) => match e.status().map(|s| s.as_u16()) {
+            Some(status) => status == 408 || (status >= 500 && status != 507),
+            // The connection broke, or something else answered, like a hotel's sign-in page.
+            None => !e.is_builder(),
+        },
+        e => is_busy_error(e),
     }
 }
 
-/// The fallible core of a single upload. Returns whether the relay already had the object
-/// (existence-checked dedup, no bytes moved).
-async fn upload_entry<T: SyncTransport + ?Sized>(
+/// What the lane shows as failed although its entries still wait.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum StuckUploads {
+    #[default]
+    None,
+    /// The relay refused a recheck, so none is asked about until the next start or a retry.
+    Rechecks,
+    /// The last [`TRIES`] tries failed, or that time has passed. The lane keeps trying.
+    All,
+}
+
+/// An encrypted recording kept between tries. Sealing again would give it a new hash, which the
+/// relay counts against the account's quotas as another upload.
+struct Sealed {
+    entry: QueueEntry,
+    /// Length and modification time of the recording it was made from.
+    source: (u64, Option<SystemTime>),
+    ctx: AudioSealContext,
+    file: tempfile::NamedTempFile,
+    sha256: String,
+    size: u64,
+}
+
+/// The upload lane's memory between steps. A new one, at each start of the lane, tries
+/// everything again.
+#[derive(Default)]
+pub struct Uploader {
+    free_space: Option<Box<FreeSpaceFn>>,
+    /// The latest first. A second one is of another recording, set aside while that one waits
+    /// behind the others. They are deleted with this.
+    sealed: Vec<Sealed>,
+    /// Failures in a row that waiting can clear, whichever recording had them.
+    failures: u32,
+    /// The time spent waiting since the first of `failures`.
+    waited: Duration,
+    /// The recording that failed last while the relay and its storage could be reached, and how
+    /// often in a row.
+    failing: Option<(String, u32)>,
+    /// For each recording that failed, how often and how many bytes were sent, since it was
+    /// first tried or the user asked to try again.
+    spent: HashMap<String, (u32, u64)>,
+    /// Recordings that failed [`TRIES`] times. They go after all others, and take turns.
+    behind: VecDeque<String>,
+    recheck_refused: bool,
+}
+
+impl Uploader {
+    #[must_use]
+    pub fn new(free_space: Box<FreeSpaceFn>) -> Self {
+        Self {
+            free_space: Some(free_space),
+            ..Self::default()
+        }
+    }
+
+    /// The relay can be reached again, so the pauses start over.
+    pub fn relay_is_back(&mut self) {
+        self.failures = 0;
+        self.waited = Duration::ZERO;
+    }
+
+    /// The lane has done nothing for `time`.
+    pub fn waited(&mut self, time: Duration) {
+        if self.failures > 0 {
+            self.waited += time;
+        }
+    }
+
+    /// The user asked to try again.
+    pub fn retry(&mut self) {
+        self.relay_is_back();
+        self.failing = None;
+        self.spent.clear();
+        self.behind.clear();
+        self.recheck_refused = false;
+    }
+
+    #[must_use]
+    pub fn stuck(&self) -> StuckUploads {
+        if self.failures >= TRIES || self.waited >= HIDDEN_FOR {
+            StuckUploads::All
+        } else if self.recheck_refused {
+            StuckUploads::Rechecks
+        } else {
+            StuckUploads::None
+        }
+    }
+
+    /// Forget entries whose recording was deleted, so that none is counted until its turn comes.
+    ///
+    /// # Errors
+    /// Propagates any sqlite error.
+    pub fn drop_deleted(&mut self, conn: &Connection) -> Result<(), SyncError> {
+        ensure_queue_table(conn)?;
+        let mut gone = String::from(
+            "SELECT part_id FROM _yapstack_audio_upload_queue AS q \
+             WHERE state IN ('pending','recheck','failed') \
+             AND NOT EXISTS (SELECT 1 FROM session_audio_parts WHERE id = q.part_id)",
+        );
+        if crate::schema::table_exists(conn, "dictation_history")? {
+            gone += " AND NOT EXISTS (SELECT 1 FROM dictation_history WHERE id = q.part_id)";
+        }
+        let gone: Vec<String> = conn
+            .prepare(&gone)?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        for part_id in gone {
+            delete_entry(conn, &part_id)?;
+            self.forget(&part_id);
+        }
+        Ok(())
+    }
+
+    /// Process ONE queued blob (the one-in-flight throttle): pick the next entry, seal its
+    /// source to an encrypted temp file (content-addressed in the same pass), presign
+    /// (existence-checked, D8), and stream-upload it if the relay doesn't already have it. With
+    /// nothing to upload, ask the relay about one `recheck` entry. A deleted part is dropped
+    /// silently. A failure never propagates: it either pauses the lane ([`DrainStep::Waiting`])
+    /// or marks the entry `failed` ([`DrainStep::Failed`]), so no recording holds up the rest.
+    ///
+    /// `open_recording(path, owner_id)` opens the source if it's a recording this device uploads
+    /// (see [`backfill_walk`]), and otherwise refuses; the entry is then marked failed.
+    ///
+    /// The caller loops until [`DrainStep::Idle`] or [`DrainStep::Waiting`], one blob at a time.
+    /// Runs on a current-thread runtime (the `&Connection` is held across `.await`, same pattern
+    /// as the changeset outbox drain).
+    ///
+    /// # Errors
+    /// Only sqlite/queue-bookkeeping errors propagate.
+    pub async fn drain_one<T: SyncTransport + ?Sized>(
+        &mut self,
+        conn: &Connection,
+        transport: &T,
+        ctx: &AudioSealContext,
+        temp_dir: &Path,
+        open_recording: &OpenRecording<'_>,
+    ) -> Result<DrainStep, SyncError> {
+        let Some((entry, recheck)) = self.next(conn)? else {
+            return Ok(DrainStep::Idle);
+        };
+        let part_id = entry.part_id.clone();
+
+        // Deleted-part entries are dropped SILENTLY (D9). "Part row" here is the source row in
+        // EITHER session_audio_parts or dictation_history (S3 dictation fold-in).
+        if !part_source_exists(conn, &part_id)? {
+            delete_entry(conn, &part_id)?;
+            self.forget(&part_id);
+            return Ok(DrainStep::DroppedDeleted { part_id });
+        }
+
+        let result = if recheck {
+            recheck_part(conn, transport, &entry).await
+        } else {
+            self.upload(conn, transport, ctx, temp_dir, open_recording, &entry)
+                .await
+        };
+        match result {
+            Ok(step) => {
+                self.forget(&part_id);
+                self.relay_is_back();
+                self.failing = None;
+                Ok(step)
+            }
+            Err(e @ SyncError::Sqlite(_)) if recheck => Err(e),
+            Err(e) if is_passing(&e) => self.try_later(conn, part_id, recheck, temp_dir, &e),
+            Err(e) => {
+                if matches!(e, SyncError::Http(_) | SyncError::UploadCut { .. }) {
+                    // An answer, so the relay and its storage are there.
+                    self.relay_is_back();
+                }
+                if recheck {
+                    self.recheck_refused = true;
+                    Ok(DrainStep::Failed {
+                        part_id,
+                        error: e.to_string(),
+                    })
+                } else {
+                    self.give_up(conn, part_id, &e)
+                }
+            }
+        }
+    }
+
+    /// The entry to try next, and whether it is a recheck. A recording that is sealed goes
+    /// before others that haven't failed too often, so that a try after an outage encrypts
+    /// nothing before the relay answers.
+    fn next(&mut self, conn: &Connection) -> Result<Option<(QueueEntry, bool)>, SyncError> {
+        let kept: Vec<String> = self
+            .sealed
+            .iter()
+            .map(|s| s.entry.part_id.clone())
+            .collect();
+        for part_id in kept {
+            match first_in(conn, UploadState::Pending, |id| id == part_id)? {
+                Some(entry) if !self.behind.contains(&part_id) => return Ok(Some((entry, false))),
+                Some(_) => {}
+                None => self.sealed.retain(|s| s.entry.part_id != part_id),
+            }
+        }
+        let states = if self.recheck_refused {
+            &[UploadState::Pending][..]
+        } else {
+            &[UploadState::Pending, UploadState::Recheck][..]
+        };
+        for &state in states {
+            if let Some(entry) = first_in(conn, state, |id| !self.behind.iter().any(|b| b == id))? {
+                return Ok(Some((entry, state == UploadState::Recheck)));
+            }
+        }
+        while let Some(part_id) = self.behind.front() {
+            for &state in states {
+                if let Some(entry) = first_in(conn, state, |id| id == part_id)? {
+                    return Ok(Some((entry, state == UploadState::Recheck)));
+                }
+            }
+            self.behind.pop_front();
+        }
+        Ok(None)
+    }
+
+    fn forget(&mut self, part_id: &str) {
+        self.sealed.retain(|s| s.entry.part_id != part_id);
+        self.behind.retain(|id| id != part_id);
+        self.spent.remove(part_id);
+    }
+
+    /// Without `needed` bytes to spare, no encrypted file is kept.
+    fn make_room(&mut self, needed: u64, temp_dir: &Path) {
+        let free = self.free_space.as_ref().and_then(|f| f(temp_dir));
+        if free.is_some_and(|free| free < needed.saturating_add(NO_SPACE_HEADROOM_BYTES)) {
+            self.sealed.clear();
+        }
+    }
+
+    fn give_up(
+        &mut self,
+        conn: &Connection,
+        part_id: String,
+        e: &SyncError,
+    ) -> Result<DrainStep, SyncError> {
+        self.forget(&part_id);
+        let error = e.to_string();
+        mark_failed(conn, &part_id, &error)?;
+        Ok(DrainStep::Failed { part_id, error })
+    }
+
+    fn try_later(
+        &mut self,
+        conn: &Connection,
+        part_id: String,
+        recheck: bool,
+        temp_dir: &Path,
+        e: &SyncError,
+    ) -> Result<DrainStep, SyncError> {
+        self.failures = self.failures.saturating_add(1);
+        let (cause, sent) = match e {
+            SyncError::UploadCut { sent, error } => (&**error, *sent),
+            e => (e, 0),
+        };
+        let limited = matches!(cause, SyncError::RateLimited { .. });
+        let answered = matches!(cause, SyncError::Http(_)) || (sent > 0 && !limited);
+        if answered || sent > 0 {
+            let (tries, bytes) = self.spent.entry(part_id.clone()).or_default();
+            *tries += 1;
+            *bytes += sent;
+            if *tries >= TRIES && *bytes >= DATA_FOR_FAILURES {
+                self.relay_is_back();
+                return self.give_up(conn, part_id, e);
+            }
+        }
+        // Not when nothing could be reached: another recording would fail the same way.
+        if answered {
+            let tries = match self.failing.take() {
+                Some((id, tries)) if id == part_id => tries + 1,
+                _ => 1,
+            };
+            if tries == TRIES {
+                self.behind.retain(|id| *id != part_id);
+                self.behind.push_back(part_id.clone());
+            } else {
+                self.failing = Some((part_id.clone(), tries));
+            }
+        }
+        if !recheck {
+            with_busy_retry("wait_for_relay", || {
+                set_state(conn, &part_id, UploadState::Pending)
+            })?;
+        }
+        self.make_room(0, temp_dir);
+        let mut pause = FIRST_PAUSE
+            .saturating_mul(1 << (self.failures - 1).min(6))
+            .min(LONGEST_PAUSE);
+        if let SyncError::RateLimited {
+            retry_after: Some(asked),
+        } = cause
+        {
+            pause = pause.max((*asked).min(LONGEST_RETRY_AFTER));
+        }
+        Ok(DrainStep::Waiting {
+            part_id,
+            error: e.to_string(),
+            pause,
+        })
+    }
+
+    /// The fallible core of a single upload.
+    async fn upload<T: SyncTransport + ?Sized>(
+        &mut self,
+        conn: &Connection,
+        transport: &T,
+        ctx: &AudioSealContext,
+        temp_dir: &Path,
+        open_recording: &OpenRecording<'_>,
+        entry: &QueueEntry,
+    ) -> Result<DrainStep, SyncError> {
+        let local = |what: &str, e: std::io::Error| SyncError::Transport(format!("{what}: {e}"));
+        let src = open_recording(&entry.source_path, &entry.session_id)
+            .map_err(|e| local("open audio source", e))?;
+        let meta = src.metadata().map_err(|e| local("read audio source", e))?;
+        let source = (meta.len(), meta.modified().ok());
+        let kept = self
+            .sealed
+            .iter()
+            .position(|s| s.entry.part_id == entry.part_id)
+            .map(|at| self.sealed.remove(at))
+            .filter(|s| {
+                s.entry.session_id == entry.session_id
+                    && s.source == source
+                    && s.ctx == *ctx
+                    && s.file.path().exists()
+            });
+        let sealed = match kept {
+            Some(sealed) => sealed,
+            None => {
+                self.sealed.truncate(1);
+                self.make_room(meta.len(), temp_dir);
+                set_state(conn, &entry.part_id, UploadState::Sealing)?;
+                let (file, sha256, size) = seal(ctx, temp_dir, entry, src)?;
+                Sealed {
+                    entry: entry.clone(),
+                    source,
+                    ctx: ctx.clone(),
+                    file,
+                    sha256,
+                    size,
+                }
+            }
+        };
+        self.sealed.insert(0, sealed);
+        let sealed = &self.sealed[0];
+        set_sealed(conn, &entry.part_id, &sealed.sha256, sealed.size)?;
+
+        // Existence-checked presign (D8): `already_exists` → done, no bytes moved.
+        let resp = transport
+            .presign_audio(
+                &sealed.sha256,
+                sealed.size,
+                &entry.part_id,
+                &entry.session_id,
+            )
+            .await?;
+        if !resp.already_exists {
+            let url = resp.upload_url.ok_or_else(|| {
+                SyncError::Transport("audio presign returned no upload_url".into())
+            })?;
+            transport
+                .put_audio(&url, sealed.file.path(), sealed.size)
+                .await?;
+        }
+        set_state(conn, &entry.part_id, UploadState::Done)?;
+        Ok(DrainStep::Uploaded {
+            part_id: entry.part_id.clone(),
+            already_exists: resp.already_exists,
+        })
+    }
+}
+
+/// Ask the relay about one `recheck` entry. A presign for the hash it was uploaded under also
+/// restores the relay's record of the part, so a blob still in storage needs no upload; the
+/// second ask is for a relay that had to recreate that record and doesn't look in storage until
+/// it exists.
+async fn recheck_part<T: SyncTransport + ?Sized>(
     conn: &Connection,
     transport: &T,
+    entry: &QueueEntry,
+) -> Result<DrainStep, SyncError> {
+    let (sha256, size): (String, i64) = conn.query_row(
+        "SELECT sha256, size_bytes FROM _yapstack_audio_upload_queue WHERE part_id=?1",
+        [&entry.part_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let mut present = false;
+    for _ in 0..2 {
+        present |= transport
+            .presign_audio(
+                &sha256,
+                size.max(0) as u64,
+                &entry.part_id,
+                &entry.session_id,
+            )
+            .await?
+            .already_exists;
+        if present {
+            break;
+        }
+    }
+    let state = if present {
+        UploadState::Done
+    } else {
+        UploadState::Pending
+    };
+    set_state(conn, &entry.part_id, state)?;
+    Ok(DrainStep::Rechecked {
+        part_id: entry.part_id.clone(),
+        present,
+    })
+}
+
+/// Seal a recording to an encrypted temp file, computing sha256 + size in the SAME pass.
+fn seal(
     ctx: &AudioSealContext,
     temp_dir: &Path,
-    open_recording: &OpenRecording<'_>,
     entry: &QueueEntry,
-) -> Result<bool, SyncError> {
-    set_state(conn, &entry.part_id, UploadState::Sealing)?;
-
+    src: std::fs::File,
+) -> Result<(tempfile::NamedTempFile, String, u64), SyncError> {
     let part_bytes = uuid_bytes(&entry.part_id)
         .ok_or_else(|| SyncError::Codec(format!("part_id not a UUID: {}", entry.part_id)))?;
     let session_bytes = uuid_bytes(&entry.session_id)
@@ -918,38 +1277,18 @@ async fn upload_entry<T: SyncTransport + ?Sized>(
         part_id: part_bytes,
         epoch: ctx.epoch,
     };
-
-    // Seal source file → encrypted temp file, computing sha256 + size in the SAME pass.
     std::fs::create_dir_all(temp_dir)
         .map_err(|e| SyncError::Transport(format!("audio temp dir: {e}")))?;
     let temp = tempfile::Builder::new()
         .prefix(SEAL_TEMP_PREFIX)
         .tempfile_in(temp_dir)
         .map_err(|e| SyncError::Transport(format!("audio temp file: {e}")))?;
-    let src = open_recording(&entry.source_path, &entry.session_id)
-        .map_err(|e| SyncError::Transport(format!("open audio source: {e}")))?;
-
-    let (sha_hex, size) = {
-        let file = std::fs::File::create(temp.path())
-            .map_err(|e| SyncError::Transport(format!("audio temp create: {e}")))?;
-        let mut hw = HashingWriter::new(std::io::BufWriter::new(file));
-        seal_blob(&ctx.vault_key, &id, src, &mut hw)?;
-        hw.finish()?
-    };
-    set_sealed(conn, &entry.part_id, &sha_hex, size)?;
-
-    // Existence-checked presign (D8): `already_exists` → done, no bytes moved.
-    let resp = transport
-        .presign_audio(&sha_hex, size, &entry.part_id, &entry.session_id)
-        .await?;
-    if resp.already_exists {
-        return Ok(true);
-    }
-    let url = resp
-        .upload_url
-        .ok_or_else(|| SyncError::Transport("audio presign returned no upload_url".into()))?;
-    transport.put_audio(&url, temp.path(), size).await?;
-    Ok(false)
+    let file = std::fs::File::create(temp.path())
+        .map_err(|e| SyncError::Transport(format!("audio temp create: {e}")))?;
+    let mut hw = HashingWriter::new(std::io::BufWriter::new(file));
+    seal_blob(&ctx.vault_key, &id, src, &mut hw)?;
+    let (sha256, size) = hw.finish()?;
+    Ok((temp, sha256, size))
 }
 
 /// A `Write` that tees into an inner writer while streaming a SHA-256 and byte count, so a
@@ -1007,7 +1346,7 @@ fn uuid_bytes(s: &str) -> Option<[u8; 16]> {
 fn chrono_now() -> String {
     // A stable timestamp string; the value is informational (presence = walk ran).
     // Avoids a chrono dep in this crate by using SystemTime.
-    let now = std::time::SystemTime::now()
+    let now = SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
@@ -1185,7 +1524,7 @@ pub async fn fetch_blob_to_cache<'a, T: SyncTransport + ?Sized>(
         }
         tokio::select! {
             res = &mut download => break res,
-            () = tokio::time::sleep(std::time::Duration::from_millis(100)) => {
+            () = tokio::time::sleep(Duration::from_millis(100)) => {
                 let (_, total) = progress.snapshot();
                 if total > 0 {
                     if let Some(needed) = space_shortfall(free_space, cache_dir, total, 0) {
