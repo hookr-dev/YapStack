@@ -2457,6 +2457,59 @@ async fn a_token_that_runs_out_while_waiting_for_the_list_is_renewed_once() {
     clear_session().unwrap();
 }
 
+/// The person signs out, or in to another relay or account, while T waits to read the list again,
+/// and T's old token has run out by then. T stops, and the new sign-in's token is neither sent nor
+/// renewed.
+#[tokio::test]
+async fn a_sign_in_that_changes_while_waiting_for_the_list_is_left_alone() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    for to in ["nothing", "another relay", "another account"] {
+        let (elsewhere, other) = serve(relay_with_list());
+        let mut reads = None;
+        let (at, relay, n) = added_with(|relay| {
+            let dropped = drops_out(relay, 1);
+            let mut drop_out = relay.hook.take().unwrap();
+            relay.hook = Some(Box::new(move |relay, request, body| {
+                let answer = drop_out(relay, request, body);
+                if relay.ran_out || !matches!(answer, Some(None)) {
+                    return answer;
+                }
+                // The first read is lost, and the first pause begins. From now on every token is
+                // refused.
+                relay.ran_out = true;
+                relay.t_bearer = Some("nobody has this".into());
+                if to == "nothing" {
+                    clear_session().unwrap();
+                    return answer;
+                }
+                let mut s = load_session().unwrap().unwrap();
+                s.bearer = "new-access".into();
+                s.refresh_token = Some("new-refresh".into());
+                if to == "another relay" {
+                    s.server_url = elsewhere.clone();
+                } else {
+                    s.tenant_id = Uuid::from_u128(5);
+                }
+                store_session(&s).unwrap();
+                answer
+            }));
+            reads = Some(dropped);
+        })
+        .await;
+        assert_eq!(stopped(at), SIGN_IN_EXPIRED, "{to}");
+        // The lost one, and the refused one with T's old token.
+        assert_eq!(reads.unwrap().load(Ordering::SeqCst), 2, "{to}");
+        let relay = relay.lock().unwrap();
+        assert_eq!(relay.uploads.len(), 1, "{to}");
+        assert!(!relay.slots.contains_key(&5), "{to}: no M5");
+        assert!(relay.renewals.is_empty(), "{to}");
+        assert!(!relay.bearers.contains("new-access"), "{to}");
+        assert_eq!(other.lock().unwrap().requests, 0, "{to}");
+        n.abort();
+    }
+    clear_session().unwrap();
+}
+
 /// The relay took the upload, but T can't save the new list, here because the account's key changed
 /// on this device meanwhile. Then the other device gets no keys.
 #[tokio::test]
