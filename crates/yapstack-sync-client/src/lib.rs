@@ -9,6 +9,7 @@ pub mod binding;
 pub mod cache;
 mod cutover;
 pub mod device_list;
+pub mod device_notices;
 // The sync loop reads the list. Only tests reach this from outside.
 #[cfg(not(any(test, feature = "test-support")))]
 mod device_watch;
