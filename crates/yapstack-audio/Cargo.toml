@@ -5,6 +5,10 @@ edition = "2021"
 license.workspace = true
 repository.workspace = true
 
+[features]
+# Fake devices for other crates' tests. Enable it only as a dev-dependency.
+test-support = []
+
 [dependencies]
 cpal = { workspace = true }
 yapstack-common = { path = "../yapstack-common" }

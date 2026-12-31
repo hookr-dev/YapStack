@@ -241,6 +241,12 @@ pub struct AudioManager {
     /// Set when the last `start_mic` opened the system default because the
     /// requested mic couldn't be opened. Cleared on every `start_mic`.
     mic_fallback: Option<MicFallback>,
+    /// Whether the person has this capture on: set when a start opens it or
+    /// anything asks for a restart, cleared only by `stop_all`. Stays set
+    /// when a restart fails and leaves the stream down, so later device
+    /// changes and recordings know to bring it back.
+    mic_wanted: bool,
+    system_wanted: bool,
 }
 
 impl AudioManager {
@@ -259,6 +265,18 @@ impl AudioManager {
         let mut manager = Self::new();
         manager.mic_buffer = Some(mic);
         manager.system_buffer = Some(system);
+        manager
+    }
+
+    /// A manager whose streams open on these fakes, never on a real device.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_fake_devices(
+        mic: Arc<crate::fake::FakeDevices>,
+        system: Arc<crate::fake::FakeDevices>,
+    ) -> Self {
+        let mut manager = Self::new();
+        manager.mic.fake = Some(mic);
+        manager.system.fake = Some(system);
         manager
     }
 
@@ -289,6 +307,8 @@ impl AudioManager {
             system_output_watcher,
             devices_watcher,
             mic_fallback: None,
+            mic_wanted: false,
+            system_wanted: false,
         }
     }
 
@@ -325,7 +345,7 @@ impl AudioManager {
     /// to it and starts the stream. The buffer uses the device's actual
     /// sample rate and channel count, so each buffer carries its own format.
     fn open_mic(&mut self, device_id: Option<&str>) -> Result<()> {
-        let device_config = MicrophoneCapture::query_device_config(device_id)?;
+        let device_config = self.mic.query_device_config(device_id)?;
         let buffer = Arc::new(AudioRingBuffer::with_duration(
             self.config.capture_history_seconds,
             device_config.sample_rate,
@@ -333,6 +353,7 @@ impl AudioManager {
         ));
         self.mic.start(device_id, Arc::clone(&buffer))?;
         self.mic_buffer = Some(buffer);
+        self.mic_wanted = true;
         Ok(())
     }
 
@@ -347,7 +368,7 @@ impl AudioManager {
         // actual stream format. Output devices are typically stereo (2ch) while
         // the mic config may be mono — using the wrong channel count causes the
         // buffer to report duration at the wrong rate.
-        let device_config = SystemAudioCapture::query_device_config()?;
+        let device_config = self.system.query_device_config()?;
 
         let buffer = Arc::new(AudioRingBuffer::with_duration(
             self.config.capture_history_seconds,
@@ -356,6 +377,7 @@ impl AudioManager {
         ));
         self.system.start(Arc::clone(&buffer))?;
         self.system_buffer = Some(buffer);
+        self.system_wanted = true;
         self.state = CaptureState::Capturing;
         self.error_message = None;
         Ok(())
@@ -397,6 +419,8 @@ impl AudioManager {
     }
 
     pub fn stop_all(&mut self) -> Result<()> {
+        self.mic_wanted = false;
+        self.system_wanted = false;
         let mut had_error = false;
 
         if self.mic.is_running() {
@@ -443,6 +467,18 @@ impl AudioManager {
                 .then(|| self.mic.last_device_name().map(str::to_string))
                 .flatten(),
         }
+    }
+
+    /// Whether the mic should be capturing, even if its stream is down
+    /// right now. Follow-up restarts must check this first: restarting a
+    /// capture the person stopped would turn it on again.
+    pub fn mic_wanted(&self) -> bool {
+        self.mic_wanted
+    }
+
+    /// [`Self::mic_wanted`] for system audio.
+    pub fn system_audio_wanted(&self) -> bool {
+        self.system_wanted
     }
 
     pub fn check_system_audio_permission(&self) -> PermissionStatus {
@@ -999,6 +1035,7 @@ impl AudioManager {
             .mic_buffer
             .clone()
             .ok_or(AudioError::NoBufferAvailable)?;
+        self.mic_wanted = true;
 
         let stored_id = self.mic.last_device_id().map(|s| s.to_string());
         let stored_name = self.mic.last_device_name().map(|s| s.to_string());
@@ -1042,7 +1079,7 @@ impl AudioManager {
             }
             tried_any = true;
 
-            let probed = match MicrophoneCapture::query_device_config(candidate) {
+            let probed = match self.mic.query_device_config(candidate) {
                 Ok(c) => c,
                 Err(e) => {
                     warn!("restart: probing {} ({:?}) failed: {}", label, candidate, e);
@@ -1059,11 +1096,7 @@ impl AudioManager {
                     let bound_is_default = derive_bound_is_default(
                         target,
                         prior_bound_is_default,
-                        || {
-                            crate::device::default_input_device()
-                                .ok()
-                                .and_then(|info| info.id)
-                        },
+                        || self.mic.default_device_id(),
                         new_device_id.as_deref(),
                     );
                     self.mic.set_bound_is_default(bound_is_default);
@@ -1110,13 +1143,14 @@ impl AudioManager {
             .system_buffer
             .clone()
             .ok_or(AudioError::NoBufferAvailable)?;
+        self.system_wanted = true;
 
         let old_device_id = self.system.last_device_id().map(|s| s.to_string());
 
         // Stop the old stream (ignore errors — it may already be dead)
         let _ = self.system.stop();
 
-        let probed = SystemAudioCapture::query_device_config()?;
+        let probed = self.system.query_device_config()?;
         let (buffer, outcome) = self.pick_buffer_for_restart(&existing, probed);
 
         self.system.start(Arc::clone(&buffer))?;
@@ -1207,6 +1241,7 @@ impl Default for AudioManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fake::FakeDevices;
 
     // --- Start-path fallback (no hardware: fakes drive the open calls) ---
 
@@ -1787,14 +1822,13 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(target_os = "windows", ignore)] // WASAPI COM cleanup crashes on CI
     fn test_restart_mic_keeps_buffer_slot() {
         // After restart the mic_buffer slot stays populated regardless of
         // outcome — either the original Arc (format match) or a fresh buffer
         // (format mismatch, e.g. device changed between 48 kHz stereo and
         // 44.1 kHz mono). The slot staying populated is what the live loop
         // relies on for `RestartOutcome` reset logic.
-        let mut manager = AudioManager::new();
+        let mut manager = fake_manager().0;
         let buffer = Arc::new(AudioRingBuffer::with_duration(10.0, 16000, 1));
         buffer.write(&[0.1, 0.2, 0.3]);
         manager.mic_buffer = Some(Arc::clone(&buffer));
@@ -1804,15 +1838,49 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(target_os = "windows", ignore)] // WASAPI COM cleanup crashes on CI
     fn test_restart_system_keeps_buffer_slot() {
-        let mut manager = AudioManager::new();
+        let mut manager = fake_manager().0;
         let buffer = Arc::new(AudioRingBuffer::with_duration(10.0, 48000, 2));
         buffer.write(&[0.1, 0.2, 0.3, 0.4]);
         manager.system_buffer = Some(Arc::clone(&buffer));
 
         let _ = manager.restart_system_audio();
         assert!(manager.system_buffer.is_some());
+    }
+
+    type Fakes = (Arc<FakeDevices>, Arc<FakeDevices>);
+
+    fn fake_manager() -> (AudioManager, Fakes) {
+        let mic = Arc::new(FakeDevices::new("mic"));
+        let system = Arc::new(FakeDevices::new("speakers"));
+        let manager = AudioManager::with_fake_devices(Arc::clone(&mic), Arc::clone(&system));
+        (manager, (mic, system))
+    }
+
+    #[test]
+    fn capture_stays_wanted_when_its_restart_fails() {
+        let (mut manager, (mic, system)) = fake_manager();
+        assert!(!manager.mic_wanted() && !manager.system_audio_wanted());
+        manager.start_capture(CaptureSource::Mixed, None).unwrap();
+        mic.fail_next_opens(usize::MAX);
+        system.fail_next_opens(usize::MAX);
+        assert!(manager.restart_mic(RestartTarget::FollowDefault).is_err());
+        assert!(manager.restart_system_audio().is_err());
+
+        let status = manager.status();
+        assert!(!status.mic_active && !status.system_audio_active);
+        assert!(manager.mic_wanted() && manager.system_audio_wanted());
+    }
+
+    #[test]
+    fn stop_ends_the_wish_and_a_narrower_start_does_not_bring_it_back() {
+        let (mut manager, _) = fake_manager();
+        manager.start_capture(CaptureSource::Mixed, None).unwrap();
+        manager.stop_all().unwrap();
+        assert!(!manager.mic_wanted() && !manager.system_audio_wanted());
+
+        manager.start_capture(CaptureSource::MicOnly, None).unwrap();
+        assert!(manager.mic_wanted() && !manager.system_audio_wanted());
     }
 
     #[test]

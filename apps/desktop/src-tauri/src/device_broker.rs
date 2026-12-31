@@ -21,6 +21,12 @@
 //! sometimes `DefaultSystemOutput` in rapid succession; the broker
 //! emits one consolidated set of FE events at the trailing edge and
 //! dispatches at most one restart per Source per debounce window.
+//!
+//! A direct restart that fails is tried again after each of
+//! [`RETRY_PAUSES`]: right after undocking, the OS can refuse a new stream
+//! for a moment. Pending retries live in the broker's own loop, so a newer
+//! default-device change simply replaces them and no lock is held during a
+//! pause. During a live session the session's watchdog retries instead.
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -30,17 +36,66 @@ use tauri::{AppHandle, Emitter};
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
+use yapstack_audio::device::DeviceLiveness;
+use yapstack_audio::manager::RestartTarget;
 use yapstack_audio::system::device_watcher::{DeviceEvent, DeviceEventSink};
+use yapstack_audio::{AudioError, AudioManager};
+use yapstack_common::types::AudioDeviceInfo;
 
 use crate::commands::audio::AudioDeviceInfoDto;
-use crate::commands::audio::AudioManagerState;
-use crate::commands::live_transcription::{LiveSessionPresent, RestartIntent, RestartIntentInbox};
+use crate::commands::audio::{
+    mic_unavailable_words, AudioManagerState, SYSTEM_AUDIO_STOPPED_WORDS,
+};
+use crate::commands::live_transcription::{
+    source_display_name, AudioSourceLabel, LiveSessionPresent, RestartIntent, RestartIntentInbox,
+    StreamHealthEvent,
+};
 
 /// Coalescing window for bursty Core Audio listener events. 250 ms is
 /// short enough that the FE sees device changes almost instantly and
 /// long enough to absorb the typical bluetooth-handshake event burst
 /// (Devices → DefaultOutput → DefaultSystemOutput within ~50 ms).
 const DEBOUNCE_MS: u64 = 250;
+
+/// Pauses before trying a failed direct restart again. After the last one
+/// the broker gives up until the next default-device change.
+const RETRY_PAUSES: [Duration; 3] = [
+    Duration::from_millis(500),
+    Duration::from_millis(1500),
+    Duration::from_secs(4),
+];
+
+/// What the broker asks of the OS and tells the window. Tests replace both.
+trait Surroundings: Send + Sync {
+    /// The current default input (Mic) or output (System).
+    fn default_device(&self, source: AudioSourceLabel) -> Option<AudioDeviceInfo>;
+    /// Whether the device with this bare (no cpal prefix) ID is usable.
+    fn liveness(&self, bare_id: &str) -> DeviceLiveness;
+    fn devices_changed(&self);
+    fn stream_health(&self, event: StreamHealthEvent);
+}
+
+impl Surroundings for AppHandle {
+    fn default_device(&self, source: AudioSourceLabel) -> Option<AudioDeviceInfo> {
+        match source {
+            AudioSourceLabel::Mic => yapstack_audio::device::default_input_device(),
+            AudioSourceLabel::System => yapstack_audio::device::default_output_device(),
+        }
+        .ok()
+    }
+
+    fn liveness(&self, bare_id: &str) -> DeviceLiveness {
+        yapstack_audio::device::device_liveness(bare_id)
+    }
+
+    fn devices_changed(&self) {
+        emit_devices_changed(self);
+    }
+
+    fn stream_health(&self, event: StreamHealthEvent) {
+        let _ = self.emit("stream-health", event);
+    }
+}
 
 /// Spawn the device-change broker on the Tauri async runtime. Returns
 /// immediately; the broker runs until the shutdown signal flips to
@@ -50,27 +105,62 @@ pub fn spawn(
     audio_state: AudioManagerState,
     restart_intent_inbox: RestartIntentInbox,
     live_session_present: LiveSessionPresent,
-    mut shutdown_rx: watch::Receiver<bool>,
+    shutdown_rx: watch::Receiver<bool>,
 ) {
     tauri::async_runtime::spawn(async move {
-        let (tx, mut rx) = mpsc::unbounded_channel::<DeviceEvent>();
+        let (tx, rx) = mpsc::unbounded_channel::<DeviceEvent>();
 
         // Build the sink. The closure runs on the Core Audio listener
         // thread; it must not block or .await, so it only forwards into
         // the unbounded channel and returns.
-        let sink_tx = tx.clone();
         let sink: DeviceEventSink = Arc::new(move |event| {
-            let _ = sink_tx.send(event);
+            let _ = tx.send(event);
         });
-        {
-            let manager = audio_state.lock().await;
-            manager.subscribe_device_events(Some(sink));
-        }
-        drop(tx);
+        audio_state.lock().await.subscribe_device_events(Some(sink));
 
         info!("device broker: started");
+        Broker {
+            surroundings: app_handle,
+            audio_state,
+            inbox: restart_intent_inbox,
+            live_session_present,
+            mic_retry: None,
+            system_retry: None,
+        }
+        .run(rx, shutdown_rx)
+        .await;
+    });
+}
 
+/// A failed direct restart waiting to be tried again.
+#[derive(Debug, Clone, Copy)]
+struct Retry {
+    /// 1 for the first retry.
+    number: usize,
+    at: Instant,
+}
+
+struct Broker<S> {
+    surroundings: S,
+    audio_state: AudioManagerState,
+    inbox: RestartIntentInbox,
+    live_session_present: LiveSessionPresent,
+    mic_retry: Option<Retry>,
+    system_retry: Option<Retry>,
+}
+
+impl<S: Surroundings> Broker<S> {
+    async fn run(
+        mut self,
+        mut rx: mpsc::UnboundedReceiver<DeviceEvent>,
+        mut shutdown_rx: watch::Receiver<bool>,
+    ) {
         loop {
+            let next_retry = [self.mic_retry, self.system_retry]
+                .into_iter()
+                .flatten()
+                .map(|r| r.at)
+                .min();
             tokio::select! {
                 maybe_event = rx.recv() => match maybe_event {
                     Some(first_event) => {
@@ -102,31 +192,277 @@ pub fn spawn(
                             state.default_output,
                             state.default_system_output,
                         );
-                        flush(
-                            &app_handle,
-                            &audio_state,
-                            &restart_intent_inbox,
-                            &live_session_present,
-                            state,
-                        )
-                        .await;
+                        self.flush(state).await;
                     }
                     None => {
                         info!("device broker: sink detached, exiting");
                         break;
                     }
                 },
+                _ = tokio::time::sleep_until(next_retry.unwrap_or_else(Instant::now)),
+                    if next_retry.is_some() => self.run_due_retries().await,
                 _ = shutdown_rx.changed() => {
                     if *shutdown_rx.borrow() {
-                        let manager = audio_state.lock().await;
-                        manager.subscribe_device_events(None);
+                        self.audio_state.lock().await.subscribe_device_events(None);
                         info!("device broker: shutdown signal received, exiting");
                         break;
                     }
                 }
             }
         }
-    });
+    }
+
+    async fn flush(&mut self, state: CollapsedEvents) {
+        // FE event emission. Re-enumerate the device list whenever any
+        // kind fired, not only on `DeviceListChanged`: a default-only
+        // change updates `is_default` flags on the existing dtos, and we
+        // need the FE store to see the new flags. (Cheap on macOS: a
+        // single Core Audio enumeration round-trip.) Per-kind events are
+        // intentionally not surfaced — there's no FE consumer and the
+        // re-emitted device list carries everything the UI needs.
+        let any_default_changed =
+            state.default_input || state.default_output || state.default_system_output;
+        if state.device_list || any_default_changed {
+            self.surroundings.devices_changed();
+        }
+
+        // Restart dispatch — Output and SystemOutput coalesce into one
+        // System restart. Each dispatch is `IsAlive`-gated to absorb the
+        // AirPods/Bluetooth revert window. A bare `DeviceListChanged` must
+        // not restart anything, not even a stream that is down: opening the
+        // loopback adds and removes a device itself, so a failing restart
+        // would keep triggering the next one.
+        if state.default_input {
+            self.restart_or_plan_retry(AudioSourceLabel::Mic, 0).await;
+        }
+        if state.default_output || state.default_system_output {
+            self.restart_or_plan_retry(AudioSourceLabel::System, 0)
+                .await;
+        }
+    }
+
+    async fn run_due_retries(&mut self) {
+        let now = Instant::now();
+        for (source, retry) in [
+            (AudioSourceLabel::Mic, self.mic_retry),
+            (AudioSourceLabel::System, self.system_retry),
+        ] {
+            if let Some(retry) = retry.filter(|r| r.at <= now) {
+                self.restart_or_plan_retry(source, retry.number).await;
+            }
+        }
+    }
+
+    /// Restarts `source` for a device change (`retry` 0) or as the given
+    /// retry. Whatever was pending for it is replaced: by the next retry if
+    /// this one failed, else by nothing.
+    async fn restart_or_plan_retry(&mut self, source: AudioSourceLabel, retry: usize) {
+        let result = self.restart(source, retry > 0).await;
+        let next = match result {
+            Ok(()) => None,
+            Err(e) => {
+                warn!(
+                    "device broker: direct {:?} restart failed (try {}/{}): {}",
+                    source,
+                    retry + 1,
+                    RETRY_PAUSES.len() + 1,
+                    e
+                );
+                let pause = RETRY_PAUSES.get(retry);
+                if pause.is_none() {
+                    self.report_failure(source, &e).await;
+                }
+                pause.map(|pause| Retry {
+                    number: retry + 1,
+                    at: Instant::now() + *pause,
+                })
+            }
+        };
+        match source {
+            AudioSourceLabel::Mic => self.mic_retry = next,
+            AudioSourceLabel::System => self.system_retry = next,
+        }
+    }
+
+    async fn report_failure(&self, source: AudioSourceLabel, error: &AudioError) {
+        let status = self.audio_state.lock().await.status();
+        let message = match source {
+            AudioSourceLabel::Mic if status.system_audio_active => mic_unavailable_words(None),
+            AudioSourceLabel::System if status.mic_active => SYSTEM_AUDIO_STOPPED_WORDS.to_string(),
+            _ => {
+                let tries = RETRY_PAUSES.len() + 1;
+                let name = source_display_name(&source);
+                format!("{name} stream restart failed: {error} (attempt {tries}/{tries})")
+            }
+        };
+        // Not "restart_abandoned": the next device change tries again.
+        self.surroundings.stream_health(StreamHealthEvent {
+            source,
+            status: "restart_failed".into(),
+            message,
+            bound_device_name: None,
+        });
+    }
+
+    /// Resolves the current default device, gates on its liveness (one
+    /// re-check at +250 ms if it isn't alive yet), then routes the restart
+    /// through the live-transcription inbox if a session is running, or
+    /// restarts the stream directly if the person has capture on. `Err` only
+    /// when a direct restart failed.
+    ///
+    /// A retry only revives a stream that is still down, and leaves it to
+    /// the session if one started meanwhile.
+    async fn restart(&self, source: AudioSourceLabel, is_retry: bool) -> Result<(), AudioError> {
+        // Snapshot bound state under the lock; release before doing any
+        // sleep/gate work so we don't block other async actors.
+        let (bound, explicit_mic, running) = {
+            let manager = self.audio_state.lock().await;
+            let bound = match source {
+                AudioSourceLabel::Mic => manager.mic_device_id(),
+                AudioSourceLabel::System => manager.system_audio_bound_device(),
+            };
+            (
+                bound.map(str::to_string),
+                matches!(source, AudioSourceLabel::Mic) && !manager.mic_bound_is_default(),
+                is_running(&manager, source),
+            )
+        };
+
+        let mut target = RestartTarget::FollowDefault;
+        if explicit_mic {
+            // Explicit pick — strict policy. Honor the pick *only* when we
+            // can confirm Alive. `Absent` (genuinely unplugged), `Dead`, and
+            // `Unknown` (couldn't tell) all fall through to failover, since
+            // it is safer to bind to the new default than to silently keep
+            // a stale binding when an explicit pick may have disappeared.
+            // See `DeviceLiveness` docs in the audio crate for the policy
+            // split between this call site and `alive_gate`.
+            let liveness = bound
+                .as_deref()
+                .map(strip_cpal_prefix)
+                .map(|id| self.surroundings.liveness(id))
+                .unwrap_or(DeviceLiveness::Unknown);
+            if liveness == DeviceLiveness::Alive {
+                if running || self.live_session_present.load(Ordering::Acquire) {
+                    info!(
+                        "device broker: explicit Mic ({:?}) still alive — ignoring DefaultInputChanged",
+                        bound
+                    );
+                    return Ok(());
+                }
+                target = RestartTarget::PreserveBinding;
+            } else {
+                info!(
+                    "device broker: explicit Mic ({:?}) liveness={:?} — falling over to system default",
+                    bound, liveness
+                );
+            }
+        }
+
+        let default = self.surroundings.default_device(source);
+        self.alive_gate(default.as_ref().and_then(|d| d.id.as_deref()))
+            .await;
+
+        let sent = !is_retry
+            && try_send_intent(
+                &self.inbox,
+                match source {
+                    AudioSourceLabel::Mic => RestartIntent::Mic,
+                    AudioSourceLabel::System => RestartIntent::System,
+                },
+            );
+        // Decided and done under one lock, so a stop that came in during a
+        // pause or the gate above always wins.
+        let mut manager = self.audio_state.lock().await;
+        match decide_routing(
+            sent,
+            self.live_session_present.load(Ordering::Acquire),
+            is_wanted(&manager, source),
+        ) {
+            RoutingDecision::SentThroughInbox => {
+                info!(
+                    "device broker: routing {:?} failover to live loop (from={:?} → to={:?})",
+                    source,
+                    bound,
+                    default.map(|d| d.name)
+                );
+                return Ok(());
+            }
+            RoutingDecision::SkipLiveSession => {
+                debug!(
+                    "device broker: a live session owns the audio — skipping direct {:?} restart",
+                    source
+                );
+                return Ok(());
+            }
+            RoutingDecision::SkipNotWanted => {
+                debug!(
+                    "device broker: no live loop and {:?} capture is off — skipping restart",
+                    source
+                );
+                return Ok(());
+            }
+            RoutingDecision::DirectRestart => {}
+        }
+        if is_retry && is_running(&manager, source) {
+            return Ok(());
+        }
+
+        let report = match source {
+            AudioSourceLabel::Mic => manager.restart_mic(target),
+            AudioSourceLabel::System => manager.restart_system_audio(),
+        }?;
+        if report.same_device {
+            warn!(
+                "device broker: direct {:?} restart re-bound to the same device ({:?}) — \
+                 OS may still be settling; retry on next event",
+                source, report.new_device_id
+            );
+        } else {
+            info!(
+                "device broker: direct {:?} restart succeeded ({:?}, bound={:?})",
+                source, report.outcome, report.bound_device_name
+            );
+        }
+        Ok(())
+    }
+
+    /// Bluetooth/AirPods absorbs the default-device change before the route
+    /// is fully alive. Lenient policy: `Alive` and `Unknown` (couldn't tell)
+    /// proceed immediately — a genuine "couldn't tell" must not stall a
+    /// restart that the actual cpal `start` will validate anyway. `Dead` and
+    /// `Absent` get one more debounce window to settle, then fall through;
+    /// a restart that fails after that is retried.
+    async fn alive_gate(&self, id: Option<&str>) {
+        let Some(id) = id else {
+            return;
+        };
+        let bare = strip_cpal_prefix(id);
+        match self.surroundings.liveness(bare) {
+            DeviceLiveness::Alive | DeviceLiveness::Unknown => return,
+            DeviceLiveness::Dead | DeviceLiveness::Absent => {}
+        }
+        debug!(
+            "device broker: target {} not yet alive — waiting {}ms before restart",
+            bare, DEBOUNCE_MS
+        );
+        tokio::time::sleep(Duration::from_millis(DEBOUNCE_MS)).await;
+    }
+}
+
+fn is_running(manager: &AudioManager, source: AudioSourceLabel) -> bool {
+    let status = manager.status();
+    match source {
+        AudioSourceLabel::Mic => status.mic_active,
+        AudioSourceLabel::System => status.system_audio_active,
+    }
+}
+
+fn is_wanted(manager: &AudioManager, source: AudioSourceLabel) -> bool {
+    match source {
+        AudioSourceLabel::Mic => manager.mic_wanted(),
+        AudioSourceLabel::System => manager.system_audio_wanted(),
+    }
 }
 
 /// Tracks which kinds of events fired during a debounce window. Booleans
@@ -151,231 +487,31 @@ impl CollapsedEvents {
     }
 }
 
-async fn flush(
-    app_handle: &AppHandle,
-    audio_state: &AudioManagerState,
-    inbox: &RestartIntentInbox,
-    live_session_present: &LiveSessionPresent,
-    state: CollapsedEvents,
-) {
-    // FE event emission. Re-enumerate the device list whenever any
-    // kind fired, not only on `DeviceListChanged`: a default-only
-    // change updates `is_default` flags on the existing dtos, and we
-    // need the FE store to see the new flags. (Cheap on macOS: a
-    // single Core Audio enumeration round-trip.) Per-kind events are
-    // intentionally not surfaced — there's no FE consumer and the
-    // re-emitted device list carries everything the UI needs.
-    let any_default_changed =
-        state.default_input || state.default_output || state.default_system_output;
-    if state.device_list || any_default_changed {
-        emit_devices_changed(app_handle);
-    }
-
-    // Restart dispatch — Output and SystemOutput coalesce into one
-    // System restart. Each dispatch is `IsAlive`-gated to absorb the
-    // AirPods/Bluetooth revert window.
-    if state.default_input {
-        dispatch_mic_restart(audio_state, inbox, live_session_present).await;
-    }
-    if state.default_output || state.default_system_output {
-        dispatch_system_restart(audio_state, inbox, live_session_present).await;
-    }
-}
-
-/// Resolve the current default-input UID, gate on `device_liveness`
-/// (one re-check at +250 ms if the device isn't yet alive), then route
-/// the restart through the live-transcription inbox if a session is
-/// running, or call `AudioManager::restart_mic` directly if a non-live
-/// Capture is active.
-///
-/// Skips entirely when the user explicitly picked a non-default Mic
-/// that is still alive — `DefaultInputChanged` only matters for that
-/// user when their device disappears; that case arrives as a
-/// `DeviceListChanged` instead and is handled by FE reconciliation
-/// resetting `selectedMicDeviceId` to follow-default. No-op when no
-/// Capture is active.
-async fn dispatch_mic_restart(
-    audio_state: &AudioManagerState,
-    inbox: &RestartIntentInbox,
-    live_session_present: &LiveSessionPresent,
-) {
-    // Snapshot bound state under the lock; release before doing any
-    // sleep/gate work so we don't block other async actors.
-    let (bound_is_default, bound_uid, mic_active) = {
-        let manager = audio_state.lock().await;
-        let status = manager.status();
-        (
-            manager.mic_bound_is_default(),
-            manager.mic_device_id().map(|s| s.to_string()),
-            status.mic_active,
-        )
-    };
-
-    if !bound_is_default {
-        // Explicit pick — strict policy. Honor the pick *only* when we
-        // can confirm Alive. `Absent` (genuinely unplugged), `Dead`, and
-        // `Unknown` (couldn't tell) all fall through to failover, since
-        // it is safer to bind to the new default than to silently keep
-        // a stale binding when an explicit pick may have disappeared.
-        // See `DeviceLiveness` docs in the audio crate for the policy
-        // split between this call site and `alive_gate`.
-        let liveness = bound_uid
-            .as_deref()
-            .map(strip_cpal_prefix)
-            .map(yapstack_audio::device::device_liveness)
-            .unwrap_or(yapstack_audio::device::DeviceLiveness::Unknown);
-        if liveness == yapstack_audio::device::DeviceLiveness::Alive {
-            info!(
-                "device broker: explicit Mic ({:?}) still alive — ignoring DefaultInputChanged",
-                bound_uid
-            );
-            return;
-        }
-        info!(
-            "device broker: explicit Mic ({:?}) liveness={:?} — falling over to system default",
-            bound_uid, liveness
-        );
-    }
-
-    let new_default = yapstack_audio::device::default_input_device().ok();
-    let default_uid = new_default.as_ref().and_then(|info| info.id.clone());
-    let default_name = new_default.as_ref().map(|info| info.name.clone());
-    alive_gate(default_uid.as_deref()).await;
-
-    let sent = try_send_intent(inbox, RestartIntent::Mic);
-    let decision = decide_routing(
-        sent,
-        live_session_present.load(Ordering::Acquire),
-        mic_active,
-    );
-    match decision {
-        RoutingDecision::SentThroughInbox => {
-            info!(
-                "device broker: routing Mic failover to live loop (from={:?} → to={:?})",
-                bound_uid, default_name
-            );
-            return;
-        }
-        RoutingDecision::SkipMidStop => {
-            debug!(
-                "device broker: live session in teardown — skipping direct Mic restart \
-                 (event arrived after inbox close, before loop exit)"
-            );
-            return;
-        }
-        RoutingDecision::SkipNoActiveCapture => {
-            debug!("device broker: no live loop and Mic not active — skipping restart");
-            return;
-        }
-        RoutingDecision::DirectRestart => {}
-    }
-
-    let mut manager = audio_state.lock().await;
-    match manager.restart_mic(yapstack_audio::manager::RestartTarget::FollowDefault) {
-        Ok(report) => {
-            if report.same_device {
-                warn!(
-                    "device broker: direct Mic restart re-bound to the same device ({:?}) — \
-                     OS may still be settling; retry on next event",
-                    report.new_device_id
-                );
-            } else {
-                info!(
-                    "device broker: direct Mic restart succeeded ({:?}, bound={:?})",
-                    report.outcome, report.bound_device_name
-                );
-            }
-        }
-        Err(e) => warn!("device broker: direct Mic restart failed: {}", e),
-    }
-}
-
-async fn dispatch_system_restart(
-    audio_state: &AudioManagerState,
-    inbox: &RestartIntentInbox,
-    live_session_present: &LiveSessionPresent,
-) {
-    let new_default = yapstack_audio::device::default_output_device().ok();
-    let default_uid = new_default.as_ref().and_then(|info| info.id.clone());
-    let default_name = new_default.as_ref().map(|info| info.name.clone());
-    let (bound_name, system_active) = {
-        let manager = audio_state.lock().await;
-        (
-            manager.system_audio_bound_device().map(|s| s.to_string()),
-            manager.status().system_audio_active,
-        )
-    };
-    alive_gate(default_uid.as_deref()).await;
-
-    let sent = try_send_intent(inbox, RestartIntent::System);
-    let decision = decide_routing(
-        sent,
-        live_session_present.load(Ordering::Acquire),
-        system_active,
-    );
-    match decision {
-        RoutingDecision::SentThroughInbox => {
-            info!(
-                "device broker: routing System failover to live loop (from={:?} → to={:?})",
-                bound_name, default_name
-            );
-            return;
-        }
-        RoutingDecision::SkipMidStop => {
-            debug!("device broker: live session in teardown — skipping direct System restart");
-            return;
-        }
-        RoutingDecision::SkipNoActiveCapture => {
-            debug!("device broker: no live loop and System audio not active — skipping restart");
-            return;
-        }
-        RoutingDecision::DirectRestart => {}
-    }
-
-    let mut manager = audio_state.lock().await;
-    match manager.restart_system_audio() {
-        Ok(report) => {
-            if report.same_device {
-                warn!(
-                    "device broker: direct System restart re-bound to the same device ({:?}) — \
-                     OS may still be settling",
-                    report.new_device_id
-                );
-            } else {
-                info!(
-                    "device broker: direct System restart succeeded ({:?}, bound={:?})",
-                    report.outcome, report.bound_device_name
-                );
-            }
-        }
-        Err(e) => warn!("device broker: direct System restart failed: {}", e),
-    }
-}
-
 /// Outcome of `decide_routing` — the four mutually exclusive choices
 /// the broker can make once it has tried the live-loop inbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RoutingDecision {
     /// Intent was queued through the inbox; the live loop will handle it.
     SentThroughInbox,
-    /// Inbox is empty but a live session is mid-stop. Skip — a direct
-    /// restart would race the loop's snapshotted final-flush positions.
-    SkipMidStop,
-    /// Inbox empty, no live session, and the relevant capture stream
-    /// is not active either. Nothing to restart.
-    SkipNoActiveCapture,
-    /// Inbox empty, no live session, capture is active. Direct restart
+    /// Nothing was queued but a live session is there: mid-stop, where a
+    /// direct restart would race the loop's snapshotted final-flush
+    /// positions, or started since a retry was planned, where its own
+    /// watchdog revives a stream that is down.
+    SkipLiveSession,
+    /// No live session, and the person doesn't have this capture on.
+    SkipNotWanted,
+    /// No live session, and capture is wanted, whether its stream runs or
+    /// an earlier restart left it down. Direct restart
     /// via `AudioManager::restart_*` is safe.
     DirectRestart,
 }
 
-/// Pure routing decision used by `dispatch_mic_restart` /
-/// `dispatch_system_restart`. Extracted so the four-way branching is
-/// unit-testable without a real `AudioManager` or `AppHandle`.
+/// Pure routing decision used by `Broker::restart`. Extracted so the
+/// four-way branching is unit-testable without a real `AudioManager`.
 fn decide_routing(
     intent_sent: bool,
     live_session_present: bool,
-    capture_active: bool,
+    capture_wanted: bool,
 ) -> RoutingDecision {
     if intent_sent {
         return RoutingDecision::SentThroughInbox;
@@ -386,10 +522,10 @@ fn decide_routing(
         // with the flag still set means we're inside the teardown
         // window and a direct restart would replace the ring buffer
         // mid-finalize.
-        return RoutingDecision::SkipMidStop;
+        return RoutingDecision::SkipLiveSession;
     }
-    if !capture_active {
-        return RoutingDecision::SkipNoActiveCapture;
+    if !capture_wanted {
+        return RoutingDecision::SkipNotWanted;
     }
     RoutingDecision::DirectRestart
 }
@@ -427,31 +563,6 @@ fn strip_cpal_prefix(uid: &str) -> &str {
         }
     }
     uid
-}
-
-/// Bluetooth/AirPods absorbs the default-device change before the route
-/// is fully alive. Lenient policy: `Alive` and `Unknown` (couldn't tell)
-/// proceed immediately — a genuine "couldn't tell" must not stall a
-/// restart that the actual cpal `start` will validate anyway. `Dead` and
-/// `Absent` get one more debounce window to settle, then fall through;
-/// the restart attempt itself surfaces a real failure via `stream-health`
-/// if it doesn't recover.
-async fn alive_gate(uid: Option<&str>) {
-    use yapstack_audio::device::DeviceLiveness;
-
-    let Some(uid) = uid else {
-        return;
-    };
-    let bare = strip_cpal_prefix(uid);
-    match yapstack_audio::device::device_liveness(bare) {
-        DeviceLiveness::Alive | DeviceLiveness::Unknown => return,
-        DeviceLiveness::Dead | DeviceLiveness::Absent => {}
-    }
-    debug!(
-        "device broker: target {} not yet alive — waiting {}ms before restart",
-        bare, DEBOUNCE_MS
-    );
-    tokio::time::sleep(Duration::from_millis(DEBOUNCE_MS)).await;
 }
 
 fn emit_devices_changed(app_handle: &AppHandle) {
@@ -621,29 +732,27 @@ mod tests {
         // P2 ultrareview fix.
         assert_eq!(
             decide_routing(false, true, true),
-            RoutingDecision::SkipMidStop
+            RoutingDecision::SkipLiveSession
         );
         assert_eq!(
             decide_routing(false, true, false),
-            RoutingDecision::SkipMidStop
+            RoutingDecision::SkipLiveSession
         );
     }
 
     #[test]
-    fn decide_routing_skips_when_no_active_capture() {
-        // No live session, no capture stream — nothing for a restart
-        // to act on.
+    fn decide_routing_skips_when_capture_is_not_wanted() {
+        // No live session, and the person has capture off.
         assert_eq!(
             decide_routing(false, false, false),
-            RoutingDecision::SkipNoActiveCapture
+            RoutingDecision::SkipNotWanted
         );
     }
 
     #[test]
-    fn decide_routing_direct_restart_when_idle_capture_active() {
-        // No live loop owns audio state and the capture stream is
-        // active (e.g. legacy `start_capture` without
-        // `start_live_transcription`). Direct restart is safe.
+    fn decide_routing_direct_restart_when_idle_capture_is_wanted() {
+        // No live loop owns audio state and capture is on (Rewind).
+        // Direct restart is safe.
         assert_eq!(
             decide_routing(false, false, true),
             RoutingDecision::DirectRestart
@@ -660,5 +769,379 @@ mod tests {
         let inbox: RestartIntentInbox = Arc::new(StdMutex::new(Some(tx)));
 
         assert!(!try_send_intent(&inbox, RestartIntent::Mic));
+    }
+
+    // --- Failed restarts (fake devices, paused time) ---
+
+    use yapstack_audio::fake::FakeDevices;
+    use yapstack_common::types::CaptureSource;
+
+    #[derive(Clone, Default)]
+    struct FakeSurroundings {
+        absent: Arc<StdMutex<Vec<String>>>,
+        health: Arc<StdMutex<Vec<StreamHealthEvent>>>,
+    }
+
+    impl Surroundings for FakeSurroundings {
+        fn default_device(&self, _source: AudioSourceLabel) -> Option<AudioDeviceInfo> {
+            None
+        }
+        fn liveness(&self, bare_id: &str) -> DeviceLiveness {
+            if self.absent.lock().unwrap().iter().any(|id| id == bare_id) {
+                DeviceLiveness::Absent
+            } else {
+                DeviceLiveness::Alive
+            }
+        }
+        fn devices_changed(&self) {}
+        fn stream_health(&self, event: StreamHealthEvent) {
+            self.health.lock().unwrap().push(event);
+        }
+    }
+
+    /// A running broker with Rewind on, on fake devices.
+    struct Rig {
+        source: AudioSourceLabel,
+        audio: AudioManagerState,
+        devices: Arc<FakeDevices>,
+        inbox: RestartIntentInbox,
+        live: LiveSessionPresent,
+        around: FakeSurroundings,
+        events: mpsc::UnboundedSender<DeviceEvent>,
+        _shutdown: watch::Sender<bool>,
+    }
+
+    /// Long enough for every retry to have run.
+    const ALL_RETRIES: Duration = Duration::from_secs(60);
+    /// Long enough for a device change's own restart, before the first retry.
+    const FIRST_TRY: Duration = Duration::from_millis(DEBOUNCE_MS + 100);
+
+    impl Rig {
+        fn new(source: AudioSourceLabel, mic_device: Option<&str>) -> Self {
+            let mic = Arc::new(FakeDevices::new("mic"));
+            let system = Arc::new(FakeDevices::new("speakers"));
+            let mut manager =
+                AudioManager::with_fake_devices(Arc::clone(&mic), Arc::clone(&system));
+            manager
+                .start_capture(CaptureSource::Mixed, mic_device)
+                .unwrap();
+            let audio: AudioManagerState = Arc::new(tokio::sync::Mutex::new(manager));
+            let inbox: RestartIntentInbox = Arc::default();
+            let live: LiveSessionPresent = Arc::default();
+            let around = FakeSurroundings::default();
+            let (events, rx) = mpsc::unbounded_channel();
+            let (_shutdown, shutdown_rx) = watch::channel(false);
+            tokio::spawn(
+                Broker {
+                    surroundings: around.clone(),
+                    audio_state: Arc::clone(&audio),
+                    inbox: Arc::clone(&inbox),
+                    live_session_present: Arc::clone(&live),
+                    mic_retry: None,
+                    system_retry: None,
+                }
+                .run(rx, shutdown_rx),
+            );
+            Rig {
+                source,
+                audio,
+                devices: match source {
+                    AudioSourceLabel::Mic => mic,
+                    AudioSourceLabel::System => system,
+                },
+                inbox,
+                live,
+                around,
+                events,
+                _shutdown,
+            }
+        }
+
+        fn both() -> [Self; 2] {
+            [
+                Rig::new(AudioSourceLabel::Mic, None),
+                Rig::new(AudioSourceLabel::System, None),
+            ]
+        }
+
+        /// Fails the next `tries` restarts. One mic restart opens up to three
+        /// candidates.
+        fn fail_restarts(&self, tries: usize) {
+            self.devices
+                .fail_next_opens(tries.saturating_mul(self.opens_per_failure()));
+        }
+
+        fn opens_per_failure(&self) -> usize {
+            match self.source {
+                AudioSourceLabel::Mic => 3,
+                AudioSourceLabel::System => 1,
+            }
+        }
+
+        fn change_device(&self, new_default: &str) {
+            self.devices.set_default(new_default);
+            let event = match self.source {
+                AudioSourceLabel::Mic => DeviceEvent::DefaultInputChanged,
+                AudioSourceLabel::System => DeviceEvent::DefaultOutputChanged,
+            };
+            self.events.send(event).unwrap();
+        }
+
+        async fn running(&self) -> bool {
+            is_running(&*self.audio.lock().await, self.source)
+        }
+
+        async fn bound(&self) -> Option<String> {
+            let manager = self.audio.lock().await;
+            match self.source {
+                AudioSourceLabel::Mic => manager.mic_bound_device(),
+                AudioSourceLabel::System => manager.system_audio_bound_device(),
+            }
+            .map(str::to_string)
+        }
+
+        fn opens(&self) -> usize {
+            self.devices.opens().len()
+        }
+
+        fn reports(&self) -> Vec<(String, String)> {
+            let health = self.around.health.lock().unwrap();
+            health
+                .iter()
+                .map(|e| (e.status.clone(), e.message.clone()))
+                .collect()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_restart_is_retried_until_it_works() {
+        for rig in Rig::both() {
+            rig.fail_restarts(2);
+            rig.change_device("dock");
+            tokio::time::sleep(FIRST_TRY).await;
+            assert!(!rig.running().await);
+
+            tokio::time::sleep(ALL_RETRIES).await;
+            assert!(rig.running().await, "{:?} stayed off", rig.source);
+            assert_eq!(rig.bound().await.as_deref(), Some("dock"));
+            assert!(rig.reports().is_empty(), "nothing is lost, so say nothing");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retries_end_with_one_report_and_the_next_device_change_tries_again() {
+        for rig in Rig::both() {
+            let opens = rig.opens();
+            rig.fail_restarts(usize::MAX);
+            rig.change_device("dock");
+            tokio::time::sleep(ALL_RETRIES).await;
+            let tries = (rig.opens() - opens) / rig.opens_per_failure();
+            assert_eq!(tries, 1 + RETRY_PAUSES.len());
+            let words = match rig.source {
+                AudioSourceLabel::Mic => "Microphone couldn't start. Recording system audio only.",
+                AudioSourceLabel::System => "System audio stopped. Recording your mic only.",
+            };
+            assert_eq!(rig.reports(), [("restart_failed".into(), words.into())]);
+
+            rig.fail_restarts(0);
+            rig.change_device("speakers again");
+            tokio::time::sleep(FIRST_TRY).await;
+            assert!(rig.running().await, "{:?} stayed off", rig.source);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_during_a_pause_wins() {
+        for rig in Rig::both() {
+            rig.fail_restarts(1);
+            rig.change_device("dock");
+            tokio::time::sleep(FIRST_TRY).await;
+            // The lock is free during the pause.
+            rig.audio.try_lock().unwrap().stop_all().unwrap();
+            let opens = rig.opens();
+
+            tokio::time::sleep(ALL_RETRIES).await;
+            rig.change_device("speakers again");
+            tokio::time::sleep(ALL_RETRIES).await;
+            assert!(!rig.running().await);
+            assert_eq!(rig.opens(), opens);
+            assert!(rig.reports().is_empty());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_while_waiting_for_the_device_wins() {
+        let mut manager = AudioManager::with_fake_devices(
+            Arc::new(FakeDevices::new("mic")),
+            Arc::new(FakeDevices::new("speakers")),
+        );
+        manager.start_capture(CaptureSource::Mixed, None).unwrap();
+        let audio: AudioManagerState = Arc::new(tokio::sync::Mutex::new(manager));
+
+        struct NotYetAlive;
+        impl Surroundings for NotYetAlive {
+            fn default_device(&self, _source: AudioSourceLabel) -> Option<AudioDeviceInfo> {
+                Some(AudioDeviceInfo {
+                    id: Some("dock".into()),
+                    name: "dock".into(),
+                    device_type: yapstack_common::types::DeviceType::Output,
+                    is_default: true,
+                })
+            }
+            fn liveness(&self, _bare_id: &str) -> DeviceLiveness {
+                DeviceLiveness::Dead
+            }
+            fn devices_changed(&self) {}
+            fn stream_health(&self, _event: StreamHealthEvent) {}
+        }
+        let broker = Broker {
+            surroundings: NotYetAlive,
+            audio_state: Arc::clone(&audio),
+            inbox: Arc::default(),
+            live_session_present: Arc::default(),
+            mic_retry: None,
+            system_retry: None,
+        };
+        for source in [AudioSourceLabel::Mic, AudioSourceLabel::System] {
+            let stop = async {
+                tokio::time::sleep(Duration::from_millis(DEBOUNCE_MS / 2)).await;
+                audio.lock().await.stop_all().unwrap();
+            };
+            let (restarted, ()) = tokio::join!(broker.restart(source, false), stop);
+            restarted.unwrap();
+            assert!(!is_running(&*audio.lock().await, source));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_device_change_replaces_the_pending_retries() {
+        for rig in Rig::both() {
+            let opens = rig.opens();
+            rig.fail_restarts(usize::MAX);
+            rig.change_device("dock");
+            // Past the second retry, so only the long last pause is left.
+            tokio::time::sleep(FIRST_TRY + RETRY_PAUSES[0] + RETRY_PAUSES[1]).await;
+            rig.change_device("speakers again");
+            tokio::time::sleep(ALL_RETRIES).await;
+
+            // Three tries for the first change, then a full new round.
+            let tries = (rig.opens() - opens) / rig.opens_per_failure();
+            assert_eq!(tries, 3 + 1 + RETRY_PAUSES.len());
+            assert_eq!(rig.reports().len(), 1);
+
+            // And one that works leaves nothing pending behind it.
+            rig.fail_restarts(1);
+            rig.change_device("dock");
+            tokio::time::sleep(FIRST_TRY).await;
+            rig.change_device("speakers again");
+            tokio::time::sleep(FIRST_TRY).await;
+            assert_eq!(rig.bound().await.as_deref(), Some("speakers again"));
+            let opens = rig.opens();
+            tokio::time::sleep(ALL_RETRIES).await;
+            assert_eq!(rig.opens(), opens);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_retry_leaves_a_stream_that_is_back_alone() {
+        for rig in Rig::both() {
+            rig.fail_restarts(1);
+            rig.change_device("dock");
+            tokio::time::sleep(FIRST_TRY).await;
+            {
+                // What a recording's preflight does.
+                let mut manager = rig.audio.lock().await;
+                match rig.source {
+                    AudioSourceLabel::Mic => manager.restart_mic(RestartTarget::FollowDefault),
+                    AudioSourceLabel::System => manager.restart_system_audio(),
+                }
+                .unwrap();
+            }
+            let opens = rig.opens();
+            tokio::time::sleep(ALL_RETRIES).await;
+            assert_eq!(rig.opens(), opens);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_live_session_takes_over_from_the_broker() {
+        for rig in Rig::both() {
+            rig.fail_restarts(1);
+            rig.change_device("dock");
+            tokio::time::sleep(FIRST_TRY).await;
+            // A recording starts during the pause.
+            let (tx, mut intents) = mpsc::unbounded_channel();
+            *rig.inbox.lock().unwrap() = Some(tx);
+            rig.live.store(true, Ordering::Release);
+            let opens = rig.opens();
+            tokio::time::sleep(ALL_RETRIES).await;
+            assert_eq!(rig.opens(), opens);
+            assert!(intents.try_recv().is_err());
+
+            // Its loop gets the next device change, though the stream is down.
+            rig.change_device("speakers again");
+            tokio::time::sleep(ALL_RETRIES).await;
+            assert_eq!(rig.opens(), opens);
+            // An explicit mic that is still there stays the watchdog's job;
+            // here the mic follows the default.
+            let intent = intents.try_recv().expect("intent for the live loop");
+            assert_eq!(
+                matches!(intent, RestartIntent::Mic),
+                matches!(rig.source, AudioSourceLabel::Mic)
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn capture_the_person_did_not_ask_for_stays_off() {
+        for rig in Rig::both() {
+            {
+                let mut manager = rig.audio.lock().await;
+                manager.stop_all().unwrap();
+                let other = match rig.source {
+                    AudioSourceLabel::Mic => CaptureSource::SystemOnly,
+                    AudioSourceLabel::System => CaptureSource::MicOnly,
+                };
+                manager.start_capture(other, None).unwrap();
+            }
+            let opens = rig.opens();
+            rig.change_device("dock");
+            tokio::time::sleep(ALL_RETRIES).await;
+            assert!(!rig.running().await);
+            assert_eq!(rig.opens(), opens);
+        }
+    }
+
+    /// Opening the loopback changes the device list by itself, so reacting to
+    /// that would let a failing restart trigger the next one for ever.
+    #[tokio::test(start_paused = true)]
+    async fn a_device_list_change_alone_does_not_start_new_tries() {
+        for rig in Rig::both() {
+            rig.fail_restarts(usize::MAX);
+            rig.change_device("dock");
+            tokio::time::sleep(ALL_RETRIES).await;
+            let opens = rig.opens();
+            rig.events.send(DeviceEvent::DeviceListChanged).unwrap();
+            tokio::time::sleep(ALL_RETRIES).await;
+            assert_eq!(rig.opens(), opens);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_picked_mic_is_kept_while_it_runs_and_comes_back_when_it_was_down() {
+        let rig = Rig::new(AudioSourceLabel::Mic, Some("usb"));
+        rig.change_device("dock");
+        tokio::time::sleep(ALL_RETRIES).await;
+        assert_eq!(rig.opens(), 1, "a picked mic that works is left alone");
+
+        // Unplugged while nothing else opens either, then plugged in again.
+        rig.around.absent.lock().unwrap().push("usb".into());
+        rig.fail_restarts(1);
+        rig.change_device("mic");
+        tokio::time::sleep(FIRST_TRY).await;
+        assert!(!rig.running().await);
+        rig.around.absent.lock().unwrap().clear();
+        tokio::time::sleep(ALL_RETRIES).await;
+        assert_eq!(rig.bound().await.as_deref(), Some("usb"));
     }
 }

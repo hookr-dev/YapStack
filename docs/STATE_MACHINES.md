@@ -27,7 +27,7 @@ ADR 0007 names `session_jobs` and `recording_runs`. Neither exists in code yet.
 - **Owner.** Rust. `AudioRingBuffer` (`crates/yapstack-audio/src/ring_buffer.rs`) and `AudioManager` (`manager.rs`), driven by `src-tauri/src/commands/audio.rs`. The renderer starts capture in `autoSetup`, restarts it on a settings change, and displays it.
 - **States.** `CaptureState`: `Idle`, `Capturing`, `Error`. The buffer lives in memory only. Rewind is the `backfill_seconds` a session start asks for.
 - **Boundary.** Commands `start_capture` (an already-running capture is success), `stop_capture`, `get_capture_status`, `get_buffer_info`, `peek_capture_energy`. Events `capture-status` and `buffer-info` (emitted on change from the capture poll loop in `lib.rs`), `devices-changed`, `stream-health`.
-- **Rules.** The renderer never restarts capture while a session is active. A device-broker restart during a live session goes through the live loop (`LiveSessionPresent`, `RestartIntentInbox`), not straight to the manager.
+- **Rules.** The renderer never restarts capture while a session is active. A device-broker restart during a live session goes through the live loop (`LiveSessionPresent`, `RestartIntentInbox`), not straight to the manager. A restart that fails leaves capture wanted but its stream down; the broker's retries, the next default-device change or the next recording bring it back. `stop_capture` ends the wish, also during a retry pause.
 - **Tests.** Rust only: the `tests` modules in `crates/yapstack-audio/src/`, `src-tauri/src/commands/audio.rs` and `src-tauri/src/device_broker.rs`. Gap: no vitest covers the capture or buffer events.
 
 ## Dictation
