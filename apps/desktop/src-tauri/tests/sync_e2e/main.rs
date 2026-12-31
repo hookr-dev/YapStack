@@ -7,6 +7,7 @@
 
 mod device;
 mod key_change;
+mod pairing;
 mod relay;
 mod scenarios;
 mod world;

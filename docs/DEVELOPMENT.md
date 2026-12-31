@@ -380,7 +380,8 @@ Add `-- recording` to run only the scenarios with that word in their name; they 
 
 - **Your relay** gets a few throwaway `@example.com` accounts, and is never stopped or changed. Scenarios that stop, wipe, restore or change the clock of a relay start their own from the same images, on free ports of this machine, and remove it with its volumes. If the test itself is killed, remove what is left with `docker compose -p <project> down -v`; its projects are named `yapstack-e2e-*`.
 - **Your library is out of reach.** Each device is a process in its own temporary folder, with a file instead of the keychain. macOS kills it if it reads the real home folder or another device's folder, or writes anywhere but its own. The run starts by proving that, and stops if a forbidden path can be opened.
-- **After a failure** the devices' folders and logs are kept; the test prints where.
+- **After a failure** the devices' folders and logs are kept; the test prints where. A pairing's code and number are in neither, nor in the output, which shows `<hidden 0>` for them. If the test is killed (Ctrl-C too), the numbers of its pairings stay in its folder until the next run starts and deletes them.
+- **The pairing scenarios** (`pairing.rs`) wait when the relay's limits for one address are used up. Only with `sync-e2e` does the app make a pairing code for a relay on this computer.
 - **A wait that runs out on a busy machine proves nothing.** Run that scenario again by itself.
 
 **Changing the account's key.** The `key-change-*` scenarios (`key_change.rs`) wait for the app to follow a key change (CRYPTO_SPEC §16.12, step 6), so they run only when a word that starts with `key-change` is given. What the shared client and the sync engine do can be tested already.
