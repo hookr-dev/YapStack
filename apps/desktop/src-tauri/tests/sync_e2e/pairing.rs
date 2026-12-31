@@ -3,6 +3,8 @@
 //! that reads it. The scenarios only have stand-ins for the code and the number, see
 //! `device.rs`.
 
+use std::time::Duration;
+
 use serde_json::{json, Value};
 use yapstack_sync_client::test_support::proxy::{At, Proxy};
 
@@ -13,6 +15,9 @@ use crate::world::{ensure, entries, own_entry, text, workspace, Account, Dev, Re
 const T_STATUS: &str = "sync_pair_status";
 const N_STATUS: &str = "sync_pair_new_status";
 const UPLOAD: &str = "PUT /devices/roster";
+
+/// How long [`device`] leaves the question open before it looks.
+const BEFORE_YES: Duration = Duration::from_secs(8);
 
 /// Wait until a side of the pairing is at `phase`, and return what its screen gets. Stops early
 /// if the pairing does.
@@ -191,6 +196,8 @@ pub fn device(w: &mut World, r: &mut Report) -> Result<(), String> {
 
     let (_, number) = show_number(w, t, n)?;
     let fingerprint = add(w, t, n, &number, &account)?;
+    // Something that signs it in without Yes needn't do so at once.
+    std::thread::sleep(BEFORE_YES);
     r.check(
         waits_for_yes(w, n, &number, &from_t),
         "before Yes the new device is signed out and has nothing",
