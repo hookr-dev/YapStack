@@ -62,8 +62,10 @@ async fn drain_all(
     temp: &std::path::Path,
 ) -> Vec<DrainStep> {
     let mut steps = Vec::new();
+    let mut uploader = audio::Uploader::default();
     loop {
-        let step = audio::drain_one(conn, relay, ctx, temp, &open)
+        let step = uploader
+            .drain_one(conn, relay, ctx, temp, &open)
             .await
             .unwrap();
         if step == DrainStep::Idle {
@@ -293,7 +295,8 @@ async fn drain_uploads_nothing_the_caller_refuses_to_open() {
         assert_eq!((asked, owner), (path.as_str(), SESSION_A));
         Err(std::io::ErrorKind::PermissionDenied.into())
     };
-    let step = audio::drain_one(&conn, &relay, &ctx(), dir.path(), &refuse)
+    let step = audio::Uploader::default()
+        .drain_one(&conn, &relay, &ctx(), dir.path(), &refuse)
         .await
         .unwrap();
     assert!(matches!(step, DrainStep::Failed { .. }), "{step:?}");

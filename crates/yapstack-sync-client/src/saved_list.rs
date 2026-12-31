@@ -586,10 +586,38 @@ pub async fn reanchor_roster(
     store: &impl SessionStore,
     session: &mut Session,
 ) -> Result<SignedRoster, String> {
+    read_and_save_list(store, session)
+        .await
+        .map_err(|e| match e {
+            ListNotRead::NoAnswer(e) | ListNotRead::Refused(e) => e,
+        })
+}
+
+/// Why [`read_and_save_list`] failed.
+pub enum ListNotRead {
+    /// The relay didn't serve a list. The error is [`http_get_roster`]'s, not for the screen.
+    NoAnswer(String),
+    /// The list, or what is saved, was refused, and this says why.
+    Refused(String),
+}
+
+impl From<String> for ListNotRead {
+    fn from(why: String) -> Self {
+        Self::Refused(why)
+    }
+}
+
+/// [`reanchor_roster`], for a caller that has its own words for a relay that doesn't answer.
+pub async fn read_and_save_list(
+    store: &impl SessionStore,
+    session: &mut Session,
+) -> Result<SignedRoster, ListNotRead> {
     let (mut overtaken, mut key_changed) = (false, false);
     loop {
         let before = saved_for_session(store, session)?.counter;
-        let fetched = http_get_roster(session).await?;
+        let fetched = http_get_roster(session)
+            .await
+            .map_err(ListNotRead::NoAnswer)?;
         let vault_key = zeroize::Zeroizing::new(session.vault_key()?);
         let (roster, fingerprint) = verify_roster_signed(
             Some(&fetched.device_list),
@@ -607,7 +635,7 @@ pub async fn reanchor_roster(
                 overtaken = true;
             }
             Err(NotSaved::KeyChanged) if !key_changed => key_changed = true,
-            Err(refused) => return Err(refused.while_signed_in()),
+            Err(refused) => return Err(refused.while_signed_in().into()),
         }
     }
 }
