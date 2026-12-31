@@ -19,10 +19,16 @@ use tauri::AppHandle;
 use super::*;
 use crate::db_service::{self, DbService, DbServiceState};
 
+/// The name this device goes by, instead of this computer's: the name of its folder.
+pub(super) static DEVICE_NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 /// Run one device whose every file lives under `root`, until stdin closes.
 pub fn run_device(root: &Path) -> Result<(), String> {
     let root = root.canonicalize().map_err(|e| e.to_string())?;
     require_confined(&root)?;
+    if let Some(name) = root.file_name() {
+        DEVICE_NAME.get_or_init(|| name.to_string_lossy().into_owned());
+    }
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_ansi(false)
