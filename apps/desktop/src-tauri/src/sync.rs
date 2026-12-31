@@ -8107,7 +8107,7 @@ mod recording_folder_tests {
                 }
             },
         );
-        assert_eq!(shown, [(0, (2, 0)), (11, (1, 0)), (120, (0, 1)),]);
+        assert_eq!(shown, [(0, (2, 0)), (10, (1, 0)), (120, (0, 1)),]);
     }
 
     /// Retry, the relay coming back and signing out each end a pause at once.

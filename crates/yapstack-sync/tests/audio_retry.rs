@@ -457,6 +457,18 @@ async fn two_recordings_that_always_fail_take_turns() {
     lane.uploads(3).await;
 }
 
+#[tokio::test]
+async fn never_more_than_two_files_are_kept() {
+    let mut lane = Lane::with(4);
+    for failing in 1..=4 {
+        *lane.relay.broken.lock().unwrap() = Some((part(failing), 100));
+        for _ in 0..5 {
+            lane.waits(failing).await;
+            assert_eq!(lane.sealed_files(), failing.min(2) as usize);
+        }
+    }
+}
+
 /// Two recordings can have the same length and time.
 #[tokio::test]
 async fn a_kept_file_is_never_used_for_another_recording() {
@@ -501,6 +513,13 @@ async fn a_recording_is_given_up_once_its_failures_used_too_much_data() {
             assert_eq!(lane.sealed_files(), 0);
             assert_eq!(lane.step().await, DrainStep::Idle, "{again}");
             audio::retry_failed(&lane.conn).unwrap();
+            lane.uploader.retry();
+        }
+        // Retry before that starts the count over, too.
+        for _ in 0..2 {
+            for _ in 1..tries {
+                lane.waits(1).await;
+            }
             lane.uploader.retry();
         }
         *lane.relay.broken.lock().unwrap() = None;
