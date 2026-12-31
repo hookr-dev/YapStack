@@ -692,15 +692,16 @@ const CHECK_PAUSES: [Duration; 3] = [
 ];
 
 /// The relay's list, to see whether an upload arrived. The first read always happens; it is
-/// repeated only while the pairing has time left and Add device is open. A token that ran out is
-/// renewed once.
+/// repeated only while the pairing has time left and Add device is open. A token that ran out, also
+/// during the pauses, is renewed once.
 async fn list_after_upload(
     session: &mut Session,
     deadline: Instant,
     closed: &AtomicBool,
 ) -> Result<RosterFetchResponse, PairStop> {
     let mut read = http_get_roster(session).await;
-    if read.as_ref().is_err_and(|e| token_refused(e)) {
+    let mut renewed = read.as_ref().is_err_and(|e| token_refused(e));
+    if renewed {
         session.bearer = renew_for(session).await?;
         read = http_get_roster(session).await;
     }
@@ -717,6 +718,11 @@ async fn list_after_upload(
         match tokio::time::timeout(left, http_get_roster(session)).await {
             Ok(again) => read = again,
             Err(_) => break,
+        }
+        if !renewed && read.as_ref().is_err_and(|e| token_refused(e)) {
+            renewed = true;
+            session.bearer = renew_for(session).await?;
+            read = http_get_roster(session).await;
         }
     }
     read.map_err(|e| no_list(&e))
