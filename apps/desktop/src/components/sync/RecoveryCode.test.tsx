@@ -421,13 +421,53 @@ describe("what became of the code", () => {
     expect(await dialog(title)).toHaveAccessibleDescription(text);
   });
 
-  it("offers another code when the key was changed meanwhile", async () => {
-    app.outcomes = [{ outcome: "notActive", why: { reason: "keyChanged" }, canRetry: false }];
-    show();
-    await switchCodes();
-    await dialog("The new code won't work");
-    await click("Make another code");
-    await dialog("Replace recovery code");
+  describe("when the key was changed meanwhile, no code works", () => {
+    const changed: RecoveryCodeOutcome = {
+      outcome: "notActive",
+      why: { reason: "keyChanged" },
+      canRetry: false,
+    };
+    const another = () => screen.getByRole("button", { name: "Make another code" });
+
+    it("leads to another code", async () => {
+      app.outcomes = [changed];
+      show();
+      await switchCodes();
+      const step = await dialog("The new code won't work");
+      expect(another()).toHaveFocus();
+      expect(another()).toHaveAttribute("data-variant", "default");
+      expect(screen.getByRole("button", { name: "Done" })).toHaveAttribute("data-variant", "outline");
+      // Focus passes over the title, so the button says what happened.
+      expect(another()).toHaveAccessibleDescription(
+        /won't work.*Your encryption key was changed on another device/,
+      );
+      expect(step).toBeInTheDocument();
+      await userEvent.keyboard("{Enter}");
+      await dialog("Replace recovery code");
+    });
+
+    it("also when trying again finds it out", async () => {
+      app.outcomes = [
+        { outcome: "notActive", why: { reason: "unreachable" }, canRetry: true },
+        changed,
+      ];
+      show();
+      await switchCodes();
+      await dialog("The new code isn't active yet");
+      await click("Try again");
+      await dialog("The new code won't work");
+      expect(another()).toHaveFocus();
+    });
+
+    it("the other reasons keep Done as the main button", async () => {
+      app.outcomes = [{ outcome: "notActive", why: { reason: "noCode" }, canRetry: false }];
+      show();
+      await switchCodes();
+      const step = await dialog("The new code won't work");
+      expect(within(step).getByRole("heading")).toHaveFocus();
+      expect(another()).toHaveAttribute("data-variant", "outline");
+      expect(screen.getByRole("button", { name: "Done" })).toHaveAttribute("data-variant", "default");
+    });
   });
 
   it("keeps technical text behind Details", async () => {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { AlertTriangle, Check, Copy, KeyRound, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
@@ -387,16 +387,26 @@ function ReplaceDialog({
     else onClose();
   };
 
-  // Each step is read out from its title, unless a field in it took focus.
+  // Each step is read out from its title, unless a field in it took focus or one button is the
+  // only way on.
   const title = useRef<HTMLHeadingElement>(null);
+  const wayOn = useRef<HTMLButtonElement>(null);
+  const headingId = useId();
   const first = useRef(true);
-  const stepKey = step.at === "result" ? step.result.outcome : step.at;
+  const keyChanged =
+    step.at === "result" &&
+    step.result.outcome === "notActive" &&
+    step.result.why.reason === "keyChanged";
+  const outcome = step.at === "result" ? step.result.outcome : step.at;
+  const stepKey = keyChanged ? "keyChanged" : outcome;
   useEffect(() => {
     if (first.current) {
       first.current = false;
       return;
     }
-    if (!(document.activeElement instanceof HTMLInputElement)) title.current?.focus();
+    if (!(document.activeElement instanceof HTMLInputElement)) {
+      (wayOn.current ?? title.current)?.focus();
+    }
   }, [stepKey]);
 
   // The same answer again changes nothing on the screen, so it's said. Keyed, so each is.
@@ -407,7 +417,7 @@ function ReplaceDialog({
   );
 
   const heading = (text: string, description: ReactNode) => (
-    <DialogHeader className="pr-6">
+    <DialogHeader id={headingId} className="pr-6">
       <DialogTitle ref={title} tabIndex={-1} className="leading-snug outline-none">
         {text}
       </DialogTitle>
@@ -604,8 +614,10 @@ function ReplaceDialog({
             <>
               {heading("The new code won't work", why.reason)}
               <DialogFooter>
-                {makeAnother}
-                {close("Done")}
+                {close("Done", "outline")}
+                <Button ref={wayOn} size="sm" aria-describedby={headingId} onClick={again}>
+                  Make another code
+                </Button>
               </DialogFooter>
             </>
           );
