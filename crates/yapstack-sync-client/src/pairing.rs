@@ -32,7 +32,8 @@ pub type Background = Pin<Box<dyn Future<Output = ()> + Send>>;
 /// - Start sync after a Yes ([`crate::new_device::answer_yes`]).
 /// - Call [`crate::new_device::drop_staged_for_sign_in`] after every sign-in with a password, a
 ///   recovery code or a new account.
-/// - Read the account's device list when sync starts and every 15 minutes (§15.9).
+/// - Run the sync loop ([`crate::drain::spawn_drain`]), which reads the account's device list when
+///   it starts and every 15 minutes (§15.9).
 ///
 /// For an app on a phone:
 ///

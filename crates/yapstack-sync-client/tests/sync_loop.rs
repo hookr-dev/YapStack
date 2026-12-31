@@ -14,12 +14,20 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use serde_json::{json, Value};
 use uuid::Uuid;
+use yapstack_crypto::roster::{RosterDeviceEntry, SignedRoster};
 use yapstack_sync::crypto::ChangesetCipher;
 use yapstack_sync::transport::HttpTransport;
 use yapstack_sync::{conversion, outbox, CrsqlDb, CRSQLITE_ENGINE_VERSION, SYNC_SCHEMA_VERSION};
 use yapstack_sync_client::cache::{cred_cache, load_session, store_session};
+use yapstack_sync_client::device_list::sign_roster_for_upload;
+#[cfg(feature = "test-support")]
+use yapstack_sync_client::device_watch::{ListWatch, LIST_WATCH_INTERVAL};
 use yapstack_sync_client::drain::{spawn_drain, DrainHandle, DrainHost, SyncAppliedEvent};
-use yapstack_sync_client::removed::REMOVED;
+#[cfg(feature = "test-support")]
+use yapstack_sync_client::pairing::skew_clock;
+use yapstack_sync_client::pairing::Background;
+use yapstack_sync_client::remembered::{was_removed, KEYCHAIN_ACCOUNT_ANCHOR_PREFIX};
+use yapstack_sync_client::removed::{hold_drain_or_end_while_removed, REMOVED};
 use yapstack_sync_client::renewal::RenewalHost;
 use yapstack_sync_client::secrets::{SecretStore, SessionStore};
 use yapstack_sync_client::status::*;
@@ -53,6 +61,8 @@ struct Relay {
     refuses_streams: bool,
     /// Pulls wait while this is set.
     holds_pulls: bool,
+    /// Without this it has no device list.
+    list: Option<Value>,
     /// The newest change it says it has, if that isn't the last of `changes`.
     says_newest: Option<usize>,
 }
@@ -104,6 +114,7 @@ impl Relay {
                 "contiguous": true,
                 "per_client": [],
             }),
+            "/devices/roster" if self.list.is_some() => self.list.clone().unwrap(),
             _ => return ("404 Not Found", json!({})),
         };
         ("200 OK", body)
@@ -241,11 +252,16 @@ fn stream(mut sock: TcpStream, relay: &Shared, token: &str) -> std::io::Result<(
 #[derive(Default)]
 struct Store {
     secrets: Mutex<BTreeMap<String, String>>,
+    /// How often the saved device list was looked for.
+    looked_for_anchors: AtomicUsize,
     session: Mutex<Option<Session>>,
 }
 
 impl SecretStore for Store {
     fn get(&self, account: &str) -> Result<Option<String>, String> {
+        if account.starts_with(KEYCHAIN_ACCOUNT_ANCHOR_PREFIX) {
+            self.looked_for_anchors.fetch_add(1, Ordering::SeqCst);
+        }
         Ok(self.secrets.lock().unwrap().get(account).cloned())
     }
     fn set(&self, account: &str, value: &str) -> Result<(), String> {
@@ -276,6 +292,8 @@ impl SessionStore for Store {
     }
     fn log_session_boot_trace(&self, _read_error: bool) {}
 }
+
+type Renewal = RenewalHost<Store, fn(&Session, &str)>;
 
 /// The file of a library before sync is turned on. Made once: each migration waits for the disk,
 /// which is slow on Windows. Turning on sync gives each copy its own id.
@@ -324,8 +342,6 @@ struct ThisDevice {
     store: &'static Store,
     library: PathBuf,
     applied: Receiver<SyncAppliedEvent>,
-    /// How often the loop gave the app a turn to look at the device list.
-    list_turns: Arc<AtomicUsize>,
     _dir: tempfile::TempDir,
     _alone: MutexGuard<'static, ()>,
 }
@@ -338,7 +354,24 @@ impl Drop for ThisDevice {
     }
 }
 
+/// The counter of the saved list, each time the app was told that the list was read. A panic in
+/// the step itself would be lost with its task, so the tests look here.
+static LIST_READS: Mutex<Vec<i64>> = Mutex::new(Vec::new());
+
+fn list_reads() -> Vec<i64> {
+    LIST_READS.lock().unwrap().clone()
+}
+
+fn after_list_read(s: Session) -> Background {
+    Box::pin(async move {
+        LIST_READS.lock().unwrap().push(s.roster_counter);
+    })
+}
+
 fn nothing_from_before() {
+    LIST_READS.lock().unwrap().clear();
+    #[cfg(feature = "test-support")]
+    skew_clock(Duration::ZERO);
     reset_published_lane_state(None);
     *cred_cache().write().unwrap() = Default::default();
 }
@@ -352,10 +385,7 @@ fn alone() -> MutexGuard<'static, ()> {
 }
 
 /// This device with sync on, signed in with `token` at `url`.
-fn start(alone: MutexGuard<'static, ()>, url: &str, token: &str) -> ThisDevice {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("yapstack.db");
-    add_tag(&library(&path), "this", "Work");
+fn signed_in(url: &str, token: &str) -> (&'static Renewal, Session) {
     let session = Session {
         server_url: url.into(),
         email: "loop@example.com".into(),
@@ -374,24 +404,27 @@ fn start(alone: MutexGuard<'static, ()>, url: &str, token: &str) -> ThisDevice {
         keyring_b64: None,
     };
     let on_refused: fn(&Session, &str) = |_, _| {};
-    let renewal: &'static _ = Box::leak(Box::new(RenewalHost {
+    let renewal: &'static Renewal = Box::leak(Box::new(RenewalHost {
         store: Store::default(),
         timeout: Duration::from_secs(5),
         on_refused,
     }));
     store_session(&renewal.store, &session).unwrap();
+    (renewal, session)
+}
+
+fn start(alone: MutexGuard<'static, ()>, url: &str, token: &str) -> ThisDevice {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("yapstack.db");
+    add_tag(&library(&path), "this", "Work");
+    let (renewal, session) = signed_in(url, token);
     let (tell, applied) = channel();
-    let list_turns = Arc::<AtomicUsize>::default();
-    let turns = list_turns.clone();
     let drain = spawn_drain(
         DrainHost {
             renewal,
             version: "1.0.0",
             removed_recheck: Duration::from_secs(60),
-            mark_removed: |_: &Session| Ok(()),
-            watch_device_list: move |_: &tokio::runtime::Runtime, _| {
-                turns.fetch_add(1, Ordering::SeqCst);
-            },
+            after_list_read,
         },
         move |event| {
             let _ = tell.send(event);
@@ -412,7 +445,6 @@ fn start(alone: MutexGuard<'static, ()>, url: &str, token: &str) -> ThisDevice {
         store: &renewal.store,
         library: path,
         applied,
-        list_turns,
         _dir: dir,
         _alone: alone,
     }
@@ -659,14 +691,49 @@ fn a_change_from_another_device_is_merged_tidied_and_announced() {
     });
 }
 
+/// The list the relay has: this device, signed with the account's key.
+fn signed_list() -> Value {
+    let roster = SignedRoster {
+        version: 1,
+        tenant_id: TENANT,
+        vault_key_epoch: 0,
+        counter: 1,
+        devices: vec![RosterDeviceEntry {
+            client_id: THIS_DEVICE,
+            ed25519_pub: B64.encode([5; 32]),
+            label: "This".into(),
+            added_at: "2026-12-31T00:00:00Z".into(),
+        }],
+    };
+    let (device_list, signature, _) = sign_roster_for_upload(&roster, &KEY).unwrap();
+    json!({
+        "device_list": device_list, "signature": signature, "counter": 1, "vault_key_epoch": 0,
+    })
+}
+
 /// That is how a device added or removed elsewhere is noticed.
 #[test]
-fn the_app_looks_at_the_device_list_only_when_the_relay_is_there() {
+fn the_loop_reads_the_device_list_only_when_the_relay_is_there() {
     {
         let alone = alone();
-        let (url, _relay) = serve(normal());
-        let this = start(alone, &url, "access");
-        cycle_until("its turn", || this.list_turns.load(Ordering::SeqCst) >= 2);
+        let (url, relay) = serve(Relay {
+            list: Some(signed_list()),
+            ..normal()
+        });
+        let _this = start(alone, &url, "access");
+        cycle_until("the first read", || !list_reads().is_empty());
+        // Later cycles look at the time again.
+        let cycles = relay.lock().unwrap().times("/sync/pull");
+        cycle_until("two more cycles", || {
+            relay.lock().unwrap().times("/sync/pull") >= cycles + 2
+        });
+        assert_eq!(relay.lock().unwrap().times("/devices/roster"), 1);
+        assert_eq!(list_reads(), [1], "the sign-in as the list left it");
+        #[cfg(feature = "test-support")]
+        {
+            skew_clock(LIST_WATCH_INTERVAL);
+            cycle_until("the next read", || list_reads() == [1, 1]);
+        }
     }
     let alone = alone();
     let (url, tried) = nobody();
@@ -679,5 +746,75 @@ fn the_app_looks_at_the_device_list_only_when_the_relay_is_there() {
     let health = DRAIN_HEALTH.get();
     assert!(matches!(health, DrainHealth::Unreachable(_)), "{health:?}");
     assert!(tried.load(Ordering::SeqCst) > 0);
-    assert_eq!(this.list_turns.load(Ordering::SeqCst), 0);
+    // A read that the first cycle started would have run by the end of the next one. The first
+    // thing it does is look for the saved list.
+    let before = tried.load(Ordering::SeqCst);
+    cycle_until("another try", || tried.load(Ordering::SeqCst) > before + 1);
+    assert_eq!(this.store.looked_for_anchors.load(Ordering::SeqCst), 0);
+}
+
+/// A list signed with another key is refused, and the app isn't told of a read.
+#[test]
+fn the_app_is_not_told_of_a_list_that_was_refused() {
+    let alone = alone();
+    let mut list = signed_list();
+    list["signature"] = json!(B64.encode([0; 64]));
+    let (url, relay) = serve(Relay {
+        list: Some(list),
+        ..normal()
+    });
+    let _this = start(alone, &url, "access");
+    cycle_until("the read", || {
+        relay.lock().unwrap().times("/devices/roster") == 1
+    });
+    let cycles = relay.lock().unwrap().times("/sync/pull");
+    cycle_until("two more cycles", || {
+        relay.lock().unwrap().times("/sync/pull") >= cycles + 2
+    });
+    assert!(list_reads().is_empty());
+}
+
+/// When the sign-in of a removed device can't be renewed either, the loop ends it and remembers
+/// the removal, so that the app still says so after a restart.
+#[test]
+fn a_removed_device_is_remembered_when_its_sign_in_ends() {
+    let _alone = alone();
+    let (url, _relay) = serve(Relay::default());
+    let (renewal, session) = signed_in(&url, "access");
+    REMOVED.set(true);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let stop = AtomicBool::new(false);
+    let held = hold_drain_or_end_while_removed(renewal, Duration::from_millis(1), &stop);
+    assert!(rt.block_on(held).is_err());
+    assert!(was_removed(&renewal.store, &session).unwrap());
+    let left = load_session(&renewal.store).unwrap().unwrap();
+    assert!(left.refresh_token.is_none());
+    nothing_from_before();
+}
+
+/// A relay that stops answering doesn't hold up the sync loop: the read runs on its own, and
+/// a second one doesn't start while it does.
+#[cfg(feature = "test-support")]
+#[test]
+fn the_list_read_never_holds_up_the_sync_loop() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _alone = alone();
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", silent.local_addr().unwrap());
+    let store = &signed_in(&url, "access").0.store;
+    let mut watch = ListWatch::new();
+    let started = Instant::now();
+    watch.tick(&rt, store, after_list_read, started);
+    assert!(started.elapsed() < Duration::from_millis(500));
+    assert!(watch.reading());
+    // Due again, but the first read is still waiting.
+    watch.tick(&rt, store, after_list_read, started + LIST_WATCH_INTERVAL);
+    assert!(watch.reading());
+    nothing_from_before();
 }
