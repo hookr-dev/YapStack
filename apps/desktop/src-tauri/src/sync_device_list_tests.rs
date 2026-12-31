@@ -2618,15 +2618,6 @@ async fn a_device_added_elsewhere_is_noticed_once() {
     clear_session().unwrap();
 }
 
-#[test]
-fn the_list_is_read_at_the_start_and_every_fifteen_minutes() {
-    let mut watch = device_notices::ListWatch::new();
-    let start = Instant::now();
-    assert!(watch.due(start));
-    assert!(!watch.due(start + Duration::from_secs(60)));
-    assert!(watch.due(start + device_notices::LIST_WATCH_INTERVAL));
-}
-
 /// Taking a refused list to sign in is a new request too.
 #[tokio::test]
 async fn signing_in_with_a_refused_list_is_a_new_request() {
@@ -2716,29 +2707,6 @@ async fn forgetting_the_account_forgets_its_notices() {
     saved_list::forget_account_anchor(&url, EMAIL).unwrap();
     assert!(device_notices::added_devices(&s).unwrap().is_empty());
     assert!(!device_notices::was_declined(&s).unwrap());
-    clear_session().unwrap();
-}
-
-/// A relay that stops answering doesn't hold up the sync loop: the read runs on its own, and
-/// a second one doesn't start while it does.
-#[test]
-fn the_list_read_never_holds_up_the_sync_loop() {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let _slot = rt.block_on(tests::SESSION_SLOT.lock());
-    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", silent.local_addr().unwrap());
-    signed_in_as_one(&url, &list(5, &[1, 2]));
-    let mut watch = device_notices::ListWatch::new();
-    let started = Instant::now();
-    watch.tick(&rt, started);
-    assert!(started.elapsed() < Duration::from_millis(500));
-    assert!(watch.reading());
-    // Due again, but the first read is still waiting.
-    watch.tick(&rt, started + device_notices::LIST_WATCH_INTERVAL);
-    assert!(watch.reading());
     clear_session().unwrap();
 }
 

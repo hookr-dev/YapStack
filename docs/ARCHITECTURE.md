@@ -16,7 +16,7 @@ yapstack/
 │   ├── yapstack-transcription-sidecar/  # Standalone Parakeet inference binary
 │   ├── yapstack-crypto/           # E2E primitives: AEAD envelopes, KDFs, roster signing, device pairing, vault-key rotation (the relay's part is built, no app uses it yet), KATs
 │   ├── yapstack-sync/             # Sync engine: CRDT capture/merge, outbox, audio blobs, transport
-│   ├── yapstack-sync-client/      # What every app shares to talk to a relay: session type and its sealed file, device identity, turning sync on and recovering from a stop halfway, requests, renewing the sign-in, the sync loop, sync status and wake-ups, what a device remembers about each account and its signed device list, saving a sign-in, the pairing a new device has not confirmed yet, probe, key wrapping, device-list checks
+│   ├── yapstack-sync-client/      # What every app shares to talk to a relay: session type and its sealed file, device identity, turning sync on and recovering from a stop halfway, requests, renewing the sign-in, the sync loop, sync status and wake-ups, what a device remembers about each account and its signed device list, saving a sign-in, the pairing requests to the relay, the new device's side of pairing up to its owner's answer, probe, key wrapping, device-list checks
 │   ├── yapstack-schema/           # Local SQLite schema: migration list, open policy, read-only open
 │   ├── yapstack-duplicates/       # Which microphone lines repeat the system audio
 │   ├── yapstack-library/          # Read-only queries over the local library, for agent access, search and stats
