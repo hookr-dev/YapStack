@@ -576,14 +576,8 @@ async fn wait_new(want: impl Fn(&NewPairingDto) -> bool) -> NewPairingDto {
     panic!("N never got there: {:?}", new_status().await);
 }
 
-/// T opens Add device, and N reads its code and runs until it shows the number.
-async fn until_number(
-    url: &str,
-) -> (
-    String,
-    [u8; 16],
-    tokio::task::JoinHandle<Result<Flow, PairStop>>,
-) {
+/// T opens Add device, and N reads its code and starts.
+async fn start_both(url: &str) -> ([u8; 16], tokio::task::JoinHandle<Result<Flow, PairStop>>) {
     forget_pairings().await;
     let address = pc::RelayAddress::from_saved(url).unwrap();
     let TrustedPairingDto::Showing { code, .. } = start_trusted_at(address).await.unwrap() else {
@@ -605,6 +599,18 @@ async fn until_number(
         )
         .await
     });
+    (session_id, n)
+}
+
+/// The same, until N shows the number.
+async fn until_number(
+    url: &str,
+) -> (
+    String,
+    [u8; 16],
+    tokio::task::JoinHandle<Result<Flow, PairStop>>,
+) {
+    let (session_id, n) = start_both(url).await;
     let NewPairingDto::Showing { number, .. } =
         wait_new(|s| matches!(s, NewPairingDto::Showing { .. })).await
     else {
@@ -2624,19 +2630,57 @@ async fn only_the_new_device_asks_for_a_code_from_the_other_computer() {
             assert_eq!(why, MAKE_A_NEW_CODE);
         }
     }
-    // Everything else T says is written in its own part of the source, which names N's sentences
-    // only where the mailbox picks one.
-    let (t, _) = include_str!("sync_pairing.rs")
-        .split_once("// ----- N: the device that reads the code -----")
-        .unwrap();
-    for source in [t, include_str!("sync_pairing_check.rs")] {
+    // Everything else a side says is in its own source: T's never sends the person elsewhere, and
+    // N's names none of T's sentences and turns every pairing error into its own.
+    for source in [
+        include_str!("sync_pairing.rs"),
+        include_str!("sync_pairing_check.rs"),
+    ] {
         assert!(!source.contains(THERE));
     }
-    let code = |name: &str| {
-        let lines = t.lines().filter(|l| !l.trim_start().starts_with("//"));
+    let count = |source: &str, name: &str| {
+        let lines = source.lines().filter(|l| !l.trim_start().starts_with("//"));
         lines.filter(|l| l.contains(name)).count()
     };
-    assert_eq!([code("NEW_CODE_THERE"), code("TIMED_OUT_THERE")], [1, 1]);
-    assert_eq!(code("stopped_on_n"), 0);
+    let shared = include_str!("../../../../crates/yapstack-sync-client/src/pairing.rs");
+    // Where it is written, and where the mailbox picks it.
+    for name in ["NEW_CODE_THERE", "TIMED_OUT_THERE"] {
+        assert_eq!(count(shared, name), 2, "{name}");
+    }
+    let n = include_str!("../../../../crates/yapstack-sync-client/src/pairing_new.rs");
+    assert_eq!(count(n, "MAKE_A_NEW_CODE"), 0);
+    assert_eq!(count(n, "TIMED_OUT"), count(n, "TIMED_OUT_THERE"));
+    // Its own line, and the five errors of the pairing itself.
+    assert_eq!(count(n, "stopped_on_n"), 6);
     clear_session().unwrap();
+}
+
+/// What T sends can't be read: N stops in its own words, at each of the messages.
+#[tokio::test]
+async fn the_new_device_says_where_to_make_a_new_code() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    for slot in [2, 4, 5] {
+        let (url, _relay) = serve(Relay {
+            oversized: Some((slot, 8)),
+            ..relay_with_list()
+        });
+        trusted_at(&url);
+        let n = if slot == 5 {
+            let (number, session_id, n) = until_number(&url).await;
+            compare_number(&number).await.unwrap();
+            let _ = add_device(checked(session_id)).await;
+            n
+        } else {
+            start_both(&url).await.1
+        };
+        let Err(PairStop(why)) = n.await.unwrap() else {
+            panic!("it read message {slot}");
+        };
+        assert_eq!(
+            why, "Pairing stopped. Make a new code on your other computer.",
+            "message {slot}"
+        );
+        forget_pairings().await;
+        clear_session().unwrap();
+    }
 }

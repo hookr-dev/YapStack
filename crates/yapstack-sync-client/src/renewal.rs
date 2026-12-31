@@ -23,7 +23,8 @@ pub struct RenewalHost<S, F> {
     pub store: S,
     /// How long one request may take: [`RENEWAL_TIMEOUT`], except in an app's own tests.
     pub timeout: Duration,
-    /// The relay refused a renewal of this sign-in with this body.
+    /// The relay refused a renewal of this sign-in with this body. An app calls
+    /// [`crate::device_notices::note_refused_renewal`].
     pub on_refused: F,
 }
 

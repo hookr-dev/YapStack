@@ -329,6 +329,26 @@ async fn reading_a_code_waits_for_the_question() {
     finish();
 }
 
+/// Reading a code settles a leftover record first, as at start: here one that Yes confirmed
+/// and didn't publish. It would block every new code until the next start.
+#[tokio::test]
+async fn a_leftover_record_doesnt_block_a_new_code() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    staged_at(&url).await;
+    let mut r = load_staged().unwrap().unwrap();
+    r.confirmed = true;
+    write_staged(&r).unwrap();
+    let new = pc::TrustedWaiting::start(pc::RelayAddress::from_saved(&url).unwrap()).unwrap();
+    let read = read_code(&new.code().to_text()).await.unwrap();
+    assert!(matches!(read, NewPairingDto::Read { .. }), "{read:?}");
+    assert!(load_staged().unwrap().is_none());
+    settle().await;
+    assert_eq!(relay.lock().unwrap().signed_out, ["n-refresh"]);
+    forget_pairings().await;
+    finish();
+}
+
 /// A refusal at staging: nothing is staged, the sign-in is ended, and the other computer
 /// gets no M6, so it never shows the setup as finished.
 #[tokio::test]
@@ -1198,6 +1218,114 @@ async fn yes_moves_the_anchor_before_publishing() {
     let anchor = saved_list::load_account_anchor(&url, EMAIL).unwrap();
     assert_eq!(anchor.map(|a| a.roster_counter), Some(5));
     finish();
+}
+
+/// The staged record has a file of its own, next to the session's: a write to the session's file
+/// would replace the sign-in.
+#[test]
+fn the_staged_file_is_next_to_the_sessions() {
+    let session = super::super::session_enc_path().unwrap();
+    let staged = (PAIRING.staged_path)().unwrap();
+    assert_ne!(staged, session);
+    assert_eq!(staged, session.parent().unwrap().join("pairing-staged.enc"));
+}
+
+/// The app ends at each point of N's side and starts again. Once the record is staged, the
+/// question waits. Before that nothing is left but the id made for pairing: the same code is
+/// refused, and a new one pairs with that id, so the list has one entry.
+#[tokio::test]
+async fn the_app_can_end_at_any_point_and_pair_again() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    for at in 1..=9u8 {
+        let (url, relay) = serve(relay_with_list());
+        trusted_at(&url);
+        forget_identity();
+        forget_pairing_identity();
+        forget_pairings().await;
+        ENDED.store(false, Ordering::SeqCst);
+        END_AT.store(at, Ordering::SeqCst);
+        let address = pc::RelayAddress::from_saved(&url).unwrap();
+        let TrustedPairingDto::Showing { code, .. } = start_trusted_at(address).await.unwrap()
+        else {
+            panic!("no code")
+        };
+        let mut t = load_session().unwrap().unwrap();
+        clear_session().unwrap();
+        read_code(&code).await.unwrap();
+        accept_relay().await.unwrap();
+        if at >= 5 {
+            let NewPairingDto::Showing { number, .. } =
+                wait_new(|s| matches!(s, NewPairingDto::Showing { .. })).await
+            else {
+                unreachable!()
+            };
+            store_session(&t).unwrap();
+            wait_trusted(|s| matches!(s, TrustedPairingDto::Comparing)).await;
+            compare_number(&number).await.unwrap();
+            let (sid, key, _) = awaiting_identity().await.unwrap();
+            add_device(IdentityChecked::for_test(sid, key))
+                .await
+                .unwrap();
+        }
+        for _ in 0..400 {
+            if ENDED.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(ENDED.load(Ordering::SeqCst), "{at}: not reached");
+        END_AT.store(0, Ordering::SeqCst);
+        if at >= 5 {
+            t = load_session().unwrap().unwrap();
+        }
+
+        // The next start, signed out.
+        forget_new().await;
+        clear_session().unwrap();
+        reset_cache_for_test();
+        apply_start_rules();
+        settle().await;
+        assert_eq!(staged_question().unwrap().is_some(), at >= 8, "{at}");
+        assert!(load_session().unwrap().is_none(), "{at}");
+        assert_eq!(identity_id(), None, "{at}");
+        let made: serde_json::Value =
+            serde_json::from_str(&store_get("pairing-identity-v1").unwrap().unwrap()).unwrap();
+        {
+            let r = relay.lock().unwrap();
+            assert_eq!(r.finishes, usize::from(at >= 6), "{at}: sign-ins");
+            assert!(r.signed_out.is_empty(), "{at}");
+            assert_eq!(r.slots.contains_key(&6), at == 9, "{at}: M6");
+        }
+        let refused = read_code(&code).await.unwrap_err();
+        let why = if at >= 8 {
+            "Answer the question"
+        } else {
+            "used already"
+        };
+        assert!(refused.contains(why), "{at}: {refused}");
+
+        if at < 8 {
+            store_session(&t).unwrap();
+            cancel_trusted().await;
+            relay.lock().unwrap().slots.clear();
+            forget_pairings().await;
+            let second = attempt(&url).await;
+            assert!(
+                matches!(second, NewPairingDto::Joined { .. }),
+                "{at}: {second:?}"
+            );
+            clear_session().unwrap();
+        }
+        let id = load_staged().unwrap().unwrap().session.client_id;
+        assert_eq!(made["client_id"], id.to_string(), "{at}: the same id");
+        let list = relay.lock().unwrap().list.clone().unwrap().0;
+        assert_eq!(list.devices.len(), 2, "{at}: one entry for it");
+        answer_yes().await.unwrap();
+        assert_eq!(load_session().unwrap().unwrap().client_id, id);
+        cancel_trusted().await;
+        forget_pairings().await;
+        finish();
+    }
 }
 
 // ----- Where the enrolled set is saved (PD1) -----
