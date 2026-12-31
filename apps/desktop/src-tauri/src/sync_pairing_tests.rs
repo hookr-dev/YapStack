@@ -2126,5 +2126,12 @@ async fn a_read_renews_a_token_that_ran_out() {
     assert!(mailbox.read(1, deadline).await.is_err());
     assert_eq!(relay.lock().unwrap().renewals.len(), 1);
     assert_eq!(relay.lock().unwrap().requests, 3, "read, renewal, read");
+
+    // T has signed out and in at another relay: the first gets nothing, and nothing is renewed.
+    let (elsewhere, other) = serve(relay_with_list());
+    trusted_at(&elsewhere);
+    assert!(mailbox.read(1, deadline).await.is_err());
+    assert_eq!(relay.lock().unwrap().requests, 3);
+    assert_eq!(other.lock().unwrap().requests, 0);
     clear_session().unwrap();
 }

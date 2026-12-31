@@ -197,7 +197,9 @@ impl Mailbox {
         })
     }
 
-    /// The error is that the sign-in can't be read. Then nothing is sent.
+    /// The error is that the sign-in can't be read, or that it is another one by now: T waits for
+    /// the last message for up to five minutes, and may sign out and in elsewhere meanwhile. Then
+    /// nothing is sent, and that sign-in isn't renewed.
     fn request(
         &self,
         method: reqwest::Method,
@@ -210,10 +212,11 @@ impl Mailbox {
         if !self.opener {
             return Ok(req);
         }
-        Ok(match current_bearer().map_err(PairStop)? {
-            Some(b) => req.bearer_auth(b),
-            None => req,
-        })
+        match load_session().map_err(PairStop)? {
+            Some(s) if base_url(&s.server_url) == self.base => Ok(req.bearer_auth(s.bearer)),
+            Some(_) => Err(PairStop::new(SIGN_IN_EXPIRED)),
+            None => Ok(req),
+        }
     }
 
     /// Sends what `make` builds. If T's access token ran out, renews it once and sends the same
