@@ -73,6 +73,8 @@ type Hook = Box<dyn FnMut(&mut Relay, &str, &[u8]) -> Option<Option<Reply>> + Se
 #[derive(Default)]
 struct Relay {
     hook: Option<Hook>,
+    /// Every access token it was sent.
+    bearers: std::collections::HashSet<String>,
     /// How many it got.
     requests: usize,
     list: Option<(SignedRoster, String)>,
@@ -164,6 +166,7 @@ impl Relay {
 
     fn answer_as(&mut self, request: &str, body: &[u8], bearer: Option<&str>) -> Option<Reply> {
         self.requests += 1;
+        self.bearers.extend(bearer.map(str::to_string));
         if let Some(mut hook) = self.hook.take() {
             let reply = hook(self, request, body);
             self.hook = Some(hook);
@@ -980,6 +983,60 @@ async fn an_older_list_than_the_last_checked_gets_no_grant() {
     assert!(!relay.lock().unwrap().slots.contains_key(&5), "no M5");
     assert_eq!(load_session().unwrap().unwrap().roster_counter, 6);
     n.abort();
+    clear_session().unwrap();
+}
+
+/// The person signs out, or in to another relay or account, while the upload is on its way. T
+/// stops, and the new sign-in's token is neither sent nor renewed.
+#[tokio::test]
+async fn a_sign_in_that_changes_during_the_upload_stops_it() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    for to in ["nothing", "another relay", "another account"] {
+        for (what, reply) in [
+            ("stored", json(200, serde_json::json!({}))),
+            ("lost", None),
+            ("refused", json(401, serde_json::json!({}))),
+        ] {
+            let (elsewhere, other) = serve(relay_with_list());
+            let (at, relay, n) = added_with(|relay| {
+                relay.hook = Some(Box::new(move |relay, request, body| {
+                    if !request.starts_with("PUT /devices/roster") {
+                        return None;
+                    }
+                    relay.uploads.push(serde_json::from_slice(body).unwrap());
+                    // Nobody has the new sign-in's token, so a request with it is refused.
+                    relay.ran_out = true;
+                    if to == "nothing" {
+                        clear_session().unwrap();
+                        return Some(reply.clone());
+                    }
+                    let mut s = load_session().unwrap().unwrap();
+                    s.bearer = "new-access".into();
+                    s.refresh_token = Some("new-refresh".into());
+                    // One thing differs, so each is told apart on its own.
+                    if to == "another relay" {
+                        s.server_url = elsewhere.clone();
+                    } else {
+                        s.tenant_id = Uuid::from_u128(5);
+                    }
+                    store_session(&s).unwrap();
+                    Some(reply.clone())
+                }));
+            })
+            .await;
+            let TrustedPairingDto::Stopped { reason } = &at else {
+                panic!("{to}, {what}: {at:?}")
+            };
+            assert_eq!(reason, SIGN_IN_EXPIRED, "{to}, {what}");
+            let relay = relay.lock().unwrap();
+            assert_eq!(relay.uploads.len(), 1, "{to}, {what}");
+            assert!(!relay.slots.contains_key(&5), "{to}, {what}: no M5");
+            assert!(relay.renewals.is_empty(), "{to}, {what}");
+            assert!(!relay.bearers.contains("new-access"), "{to}, {what}");
+            assert_eq!(other.lock().unwrap().requests, 0, "{to}, {what}");
+            n.abort();
+        }
+    }
     clear_session().unwrap();
 }
 

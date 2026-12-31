@@ -51,9 +51,13 @@ pub(super) fn pair_http() -> Result<reqwest::Client, String> {
         .map_err(|e| e.to_string())
 }
 
-/// T's access token as the session holds it now.
-fn current_bearer() -> Result<Option<String>, String> {
-    Ok(load_session()?.map(|s| s.bearer))
+/// The access token as it is saved now, if that is still the sign-in `began` was read from. The
+/// person may have signed out or in elsewhere meanwhile, and that token isn't for this relay.
+fn bearer_of(began: &Session) -> Result<String, PairStop> {
+    match load_session().map_err(PairStop)? {
+        Some(s) if same_account(&s, began) && s.server_url == began.server_url => Ok(s.bearer),
+        _ => Err(PairStop::new(SIGN_IN_EXPIRED)),
+    }
 }
 
 /// The clock pairing's time limits use. Tests move it forward.
@@ -170,6 +174,13 @@ async fn renew() -> Result<(), PairStop> {
         Ok(_) => Ok(()),
         Err(failure) => Err(PairStop(sign_in::not_renewed(failure))),
     }
+}
+
+/// [`renew`], unless the sign-in `began` was read from is gone. Returns its new token.
+async fn renew_for(began: &Session) -> Result<String, PairStop> {
+    bearer_of(began)?;
+    renew().await?;
+    bearer_of(began)
 }
 
 /// One pairing session at the relay.
@@ -1239,9 +1250,7 @@ async fn enrol(
         }
         let answer = put_paired_roster(&session, &body).await;
         // The upload may have renewed the access token.
-        if let Ok(Some(bearer)) = current_bearer() {
-            session.bearer = bearer;
-        }
+        session.bearer = bearer_of(&session)?;
         sent.push(SentList {
             roster,
             signature,
@@ -1324,9 +1333,9 @@ enum Upload {
 async fn put_paired_roster(session: &Session, body: &serde_json::Value) -> Result<(), Upload> {
     let http = pair_http().map_err(|e| Upload::Refused(PairStop(e)))?;
     let send = || async {
-        let bearer = current_bearer().map_err(|e| Upload::Refused(PairStop(e)))?;
+        let bearer = bearer_of(session).map_err(Upload::Refused)?;
         http.put(format!("{}/devices/roster", base_url(&session.server_url)))
-            .bearer_auth(bearer.unwrap_or_default())
+            .bearer_auth(bearer)
             .json(body)
             .send()
             .await
@@ -1335,7 +1344,7 @@ async fn put_paired_roster(session: &Session, body: &serde_json::Value) -> Resul
     let mut resp = send().await?;
     // A token that ran out is renewed once, and the same upload sent again (§15.8).
     if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
-        renew().await.map_err(Upload::Refused)?;
+        renew_for(session).await.map_err(Upload::Refused)?;
         resp = send().await?;
     }
     let status = resp.status();
