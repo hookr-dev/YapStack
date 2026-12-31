@@ -20,9 +20,12 @@ use yapstack_sync::transport::HttpTransport;
 use yapstack_sync::{conversion, outbox, CrsqlDb, CRSQLITE_ENGINE_VERSION, SYNC_SCHEMA_VERSION};
 use yapstack_sync_client::cache::{cred_cache, load_session, store_session};
 use yapstack_sync_client::device_list::sign_roster_for_upload;
+#[cfg(feature = "test-support")]
 use yapstack_sync_client::device_watch::{ListWatch, LIST_WATCH_INTERVAL};
 use yapstack_sync_client::drain::{spawn_drain, DrainHandle, DrainHost, SyncAppliedEvent};
-use yapstack_sync_client::pairing::{skew_clock, Background};
+#[cfg(feature = "test-support")]
+use yapstack_sync_client::pairing::skew_clock;
+use yapstack_sync_client::pairing::Background;
 use yapstack_sync_client::remembered::{was_removed, KEYCHAIN_ACCOUNT_ANCHOR_PREFIX};
 use yapstack_sync_client::removed::{hold_drain_or_end_while_removed, REMOVED};
 use yapstack_sync_client::renewal::RenewalHost;
@@ -351,18 +354,23 @@ impl Drop for ThisDevice {
     }
 }
 
-/// How often the app was told that the device list was read.
-static LIST_READS: AtomicUsize = AtomicUsize::new(0);
+/// The counter of the saved list, each time the app was told that the list was read. A panic in
+/// the step itself would be lost with its task, so the tests look here.
+static LIST_READS: Mutex<Vec<i64>> = Mutex::new(Vec::new());
+
+fn list_reads() -> Vec<i64> {
+    LIST_READS.lock().unwrap().clone()
+}
 
 fn after_list_read(s: Session) -> Background {
     Box::pin(async move {
-        assert_eq!(s.roster_counter, 1, "the sign-in as the list left it");
-        LIST_READS.fetch_add(1, Ordering::SeqCst);
+        LIST_READS.lock().unwrap().push(s.roster_counter);
     })
 }
 
 fn nothing_from_before() {
-    LIST_READS.store(0, Ordering::SeqCst);
+    LIST_READS.lock().unwrap().clear();
+    #[cfg(feature = "test-support")]
     skew_clock(Duration::ZERO);
     reset_published_lane_state(None);
     *cred_cache().write().unwrap() = Default::default();
@@ -713,16 +721,19 @@ fn the_loop_reads_the_device_list_only_when_the_relay_is_there() {
             ..normal()
         });
         let _this = start(alone, &url, "access");
-        let read = || LIST_READS.load(Ordering::SeqCst);
-        cycle_until("the first read", || read() == 1);
+        cycle_until("the first read", || !list_reads().is_empty());
         // Later cycles look at the time again.
         let cycles = relay.lock().unwrap().times("/sync/pull");
         cycle_until("two more cycles", || {
             relay.lock().unwrap().times("/sync/pull") >= cycles + 2
         });
         assert_eq!(relay.lock().unwrap().times("/devices/roster"), 1);
-        skew_clock(LIST_WATCH_INTERVAL);
-        cycle_until("the next read", || read() == 2);
+        assert_eq!(list_reads(), [1], "the sign-in as the list left it");
+        #[cfg(feature = "test-support")]
+        {
+            skew_clock(LIST_WATCH_INTERVAL);
+            cycle_until("the next read", || list_reads() == [1, 1]);
+        }
     }
     let alone = alone();
     let (url, tried) = nobody();
@@ -760,7 +771,7 @@ fn the_app_is_not_told_of_a_list_that_was_refused() {
     cycle_until("two more cycles", || {
         relay.lock().unwrap().times("/sync/pull") >= cycles + 2
     });
-    assert_eq!(LIST_READS.load(Ordering::SeqCst), 0);
+    assert!(list_reads().is_empty());
 }
 
 /// When the sign-in of a removed device can't be renewed either, the loop ends it and remembers
@@ -786,6 +797,7 @@ fn a_removed_device_is_remembered_when_its_sign_in_ends() {
 
 /// A relay that stops answering doesn't hold up the sync loop: the read runs on its own, and
 /// a second one doesn't start while it does.
+#[cfg(feature = "test-support")]
 #[test]
 fn the_list_read_never_holds_up_the_sync_loop() {
     let rt = tokio::runtime::Builder::new_current_thread()
