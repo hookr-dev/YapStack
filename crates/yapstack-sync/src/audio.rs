@@ -140,6 +140,8 @@ pub enum UploadState {
     Failed,
     /// Uploaded once, but the relay was restored from a backup since and may not have it.
     Recheck,
+    /// Neither this device nor the relay has the audio.
+    Missing,
 }
 
 impl UploadState {
@@ -152,6 +154,7 @@ impl UploadState {
             UploadState::Done => "done",
             UploadState::Failed => "failed",
             UploadState::Recheck => "recheck",
+            UploadState::Missing => "missing",
         }
     }
 }
@@ -186,10 +189,11 @@ pub struct AudioLaneStatus {
     pub uploading: u64,
     pub done: u64,
     pub failed: u64,
+    pub missing: u64,
 }
 
 impl AudioLaneStatus {
-    /// Outstanding work (not yet `done` and not `failed`).
+    /// Outstanding work (not `done`, `failed` or `missing`).
     #[must_use]
     pub const fn outstanding(&self) -> u64 {
         self.pending + self.sealing + self.uploading
@@ -212,6 +216,9 @@ pub enum DrainStep {
     Rechecked { part_id: String, present: bool },
     /// The same for one that isn't in the `recheck` state; see [`Uploader::check_one`].
     Checked { part_id: String, present: bool },
+    /// Neither this device nor the relay has the audio. The entry waits for
+    /// [`queue_returned`].
+    Missing { part_id: String },
     /// Trying again won't help. The entry is marked `failed` and surfaced via [`lane_status`];
     /// for a recheck, all of them stop instead ([`StuckUploads::Rechecks`]).
     Failed { part_id: String, error: String },
@@ -548,6 +555,7 @@ pub fn lane_status(conn: &Connection) -> Result<AudioLaneStatus, SyncError> {
             "uploading" => s.uploading = n,
             "done" => s.done = n,
             "failed" => s.failed = n,
+            "missing" => s.missing = n,
             _ => {}
         }
     }
@@ -578,10 +586,47 @@ pub fn reset_in_flight(conn: &Connection) -> Result<usize, SyncError> {
 pub fn recheck_uploaded(conn: &Connection) -> Result<(), SyncError> {
     ensure_queue_table(conn)?;
     conn.execute(
-        "UPDATE _yapstack_audio_upload_queue SET state='recheck' WHERE state='done'",
+        "UPDATE _yapstack_audio_upload_queue \
+         SET state = CASE WHEN sha256 IS NULL THEN 'pending' ELSE 'recheck' END \
+         WHERE state IN ('done','missing')",
         [],
     )?;
     Ok(())
+}
+
+/// Queue the missing recordings that `is_here` finds on this device again.
+///
+/// # Errors
+/// Propagates any sqlite error.
+pub fn queue_returned(
+    conn: &Connection,
+    is_here: impl Fn(&QueueEntry) -> bool,
+) -> Result<usize, SyncError> {
+    ensure_queue_table(conn)?;
+    let missing: Vec<QueueEntry> = conn
+        .prepare(
+            "SELECT part_id, source_path, session_id, priority, attempts \
+             FROM _yapstack_audio_upload_queue WHERE state='missing'",
+        )?
+        .query_map([], queue_entry)?
+        .collect::<Result<_, _>>()?;
+    let returned: Vec<QueueEntry> = missing.into_iter().filter(is_here).collect();
+    for entry in &returned {
+        with_busy_retry("queue_returned", || {
+            set_state(conn, &entry.part_id, UploadState::Pending)
+        })?;
+    }
+    Ok(returned.len())
+}
+
+fn queue_entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<QueueEntry> {
+    Ok(QueueEntry {
+        part_id: r.get(0)?,
+        source_path: r.get(1)?,
+        session_id: r.get(2)?,
+        priority: r.get(3)?,
+        attempts: r.get(4)?,
+    })
 }
 
 /// Forget every upload, for a library that starts over with another relay account. The
@@ -739,13 +784,7 @@ fn first_in(
     while let Some(r) = rows.next()? {
         let part_id: String = r.get(0)?;
         if wanted(&part_id) {
-            return Ok(Some(QueueEntry {
-                part_id,
-                source_path: r.get(1)?,
-                session_id: r.get(2)?,
-                priority: r.get(3)?,
-                attempts: r.get(4)?,
-            }));
+            return Ok(Some(queue_entry(r)?));
         }
     }
     Ok(None)
@@ -816,8 +855,8 @@ fn part_source_exists(conn: &Connection, part_id: &str) -> Result<bool, SyncErro
     Ok(false)
 }
 
-/// Opens a queued recording by path and owner id; see [`Uploader::drain_one`].
-pub type OpenRecording<'a> = dyn Fn(&str, &str) -> std::io::Result<std::fs::File> + 'a;
+/// Opens a queued recording; see [`Uploader::drain_one`].
+pub type OpenRecording<'a> = dyn Fn(&QueueEntry) -> std::io::Result<std::fs::File> + 'a;
 
 /// Failures in a row after which the lane shows as failed, and after which one recording lets
 /// the others go first.
@@ -956,7 +995,7 @@ impl Uploader {
         ensure_queue_table(conn)?;
         let mut gone = String::from(
             "SELECT part_id FROM _yapstack_audio_upload_queue AS q \
-             WHERE state IN ('pending','recheck','failed') \
+             WHERE state IN ('pending','recheck','failed','missing') \
              AND NOT EXISTS (SELECT 1 FROM session_audio_parts WHERE id = q.part_id)",
         );
         if crate::schema::table_exists(conn, "dictation_history")? {
@@ -978,7 +1017,7 @@ impl Uploader {
         // What failed is gone, so the next recording starts afresh.
         let waiting: bool = conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM _yapstack_audio_upload_queue \
-             WHERE state NOT IN ('done','failed'))",
+             WHERE state NOT IN ('done','failed','missing'))",
             [],
             |r| r.get(0),
         )?;
@@ -995,8 +1034,10 @@ impl Uploader {
     /// silently. A failure never propagates: it either pauses the lane ([`DrainStep::Waiting`])
     /// or marks the entry `failed` ([`DrainStep::Failed`]), so no recording holds up the rest.
     ///
-    /// `open_recording(path, owner_id)` opens the source if it's a recording this device uploads
-    /// (see [`backfill_walk`]), and otherwise refuses; the entry is then marked failed.
+    /// `open_recording` opens the source if it's a recording this device uploads (see
+    /// [`backfill_walk`]), and otherwise refuses; the entry is then marked failed. It answers
+    /// `NotFound` only if this device surely has no copy: then the entry is `missing` if the
+    /// relay has none either.
     ///
     /// The caller loops until [`DrainStep::Idle`] or [`DrainStep::Waiting`], one blob at a time.
     /// Runs on a current-thread runtime (the `&Connection` is held across `.await`, same pattern
@@ -1079,7 +1120,7 @@ impl Uploader {
         } else {
             conn.query_row(
                 "SELECT part_id FROM _yapstack_audio_upload_queue \
-                 WHERE state='done' AND part_id > ?1 ORDER BY part_id LIMIT 1",
+                 WHERE state='done' AND sha256 IS NOT NULL AND part_id > ?1 ORDER BY part_id LIMIT 1",
                 [&through],
                 |r| r.get(0),
             )
@@ -1101,7 +1142,7 @@ impl Uploader {
             delete_entry(conn, &part_id)?;
             return Ok(Some(DrainStep::DroppedDeleted { part_id }));
         }
-        match is_stored(conn, transport, &part_id).await {
+        match is_stored(conn, transport, &part_id, Ask::Upload).await {
             Ok(Some(present)) => {
                 self.forget(&part_id);
                 self.relay_is_back();
@@ -1277,8 +1318,31 @@ impl Uploader {
         entry: &QueueEntry,
     ) -> Result<DrainStep, SyncError> {
         let local = |what: &str, e: std::io::Error| SyncError::Transport(format!("{what}: {e}"));
-        let src = open_recording(&entry.source_path, &entry.session_id)
-            .map_err(|e| local("open audio source", e))?;
+        let src = match open_recording(entry) {
+            Ok(src) => src,
+            Err(e) => {
+                let part_id = entry.part_id.clone();
+                let stored = if e.kind() == std::io::ErrorKind::NotFound {
+                    is_stored(conn, transport, &part_id, Ask::Part).await?
+                } else {
+                    None
+                };
+                return match stored {
+                    Some(true) => {
+                        set_state(conn, &part_id, UploadState::Done)?;
+                        Ok(DrainStep::Uploaded {
+                            part_id,
+                            already_exists: true,
+                        })
+                    }
+                    Some(false) => {
+                        set_state(conn, &part_id, UploadState::Missing)?;
+                        Ok(DrainStep::Missing { part_id })
+                    }
+                    None => Err(local("open audio source", e)),
+                };
+            }
+        };
         let meta = src.metadata().map_err(|e| local("read audio source", e))?;
         let source = (meta.len(), meta.modified().ok());
         let kept = self
@@ -1366,27 +1430,51 @@ async fn ask_about<T: SyncTransport + ?Sized>(
     Ok(answer.await?.already_exists)
 }
 
-/// Whether the storage has an uploaded recording. A relay that can't look in its storage says no
+/// How to ask whether the relay has a recording.
+#[derive(Clone, Copy)]
+enum Ask {
+    /// Under the hash this device uploaded it with.
+    Upload,
+    /// Whoever uploaded it, and whichever time. This reserves nothing on the relay.
+    Part,
+}
+
+impl Ask {
+    async fn about<T: SyncTransport + ?Sized>(
+        self,
+        conn: &Connection,
+        transport: &T,
+        part_id: &str,
+    ) -> Result<bool, SyncError> {
+        match self {
+            Ask::Upload => ask_about(conn, transport, part_id).await,
+            Ask::Part => transport.has_audio(part_id).await,
+        }
+    }
+}
+
+/// Whether the storage has a recording. A relay that can't look in its storage says no
 /// as well, so a no only counts if the relay sees one of the latest other uploads. `None` if it
 /// sees none.
 async fn is_stored<T: SyncTransport + ?Sized>(
     conn: &Connection,
     transport: &T,
     part_id: &str,
+    ask: Ask,
 ) -> Result<Option<bool>, SyncError> {
-    if ask_about(conn, transport, part_id).await? {
+    if ask.about(conn, transport, part_id).await? {
         return Ok(Some(true));
     }
     let others: Vec<String> = conn
         .prepare(
-            "SELECT part_id FROM _yapstack_audio_upload_queue WHERE state='done' AND part_id<>?1 \
+            "SELECT part_id FROM _yapstack_audio_upload_queue WHERE state='done' AND sha256 IS NOT NULL AND part_id<>?1 \
              ORDER BY updated_at DESC LIMIT 3",
         )?
         .query_map([part_id], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     for other in others {
-        if part_source_exists(conn, &other)? && ask_about(conn, transport, &other).await? {
-            return Ok(Some(ask_about(conn, transport, part_id).await?));
+        if part_source_exists(conn, &other)? && ask.about(conn, transport, &other).await? {
+            return Ok(Some(ask.about(conn, transport, part_id).await?));
         }
     }
     Ok(None)

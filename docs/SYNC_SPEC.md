@@ -1020,6 +1020,16 @@ dictation_history.id`.
   the relay sees one of the 3 latest other uploads at that moment: otherwise it may not be able to
   look, and sending the library again would use up the quotas. Without that proof, or after a
   refusal, the check rests until the next confirmed upload or start.
+- **Audio that is nowhere is `missing`, not failed.** This needs proof from both sides. On this
+  device: the recording's folder is one it records into, can be read and doesn't list the file, and
+  there is no downloaded copy (a copy is uploaded instead). An unplugged disk or a folder without
+  permission proves nothing, and the recording fails as before. On the relay: `GET
+  /audio/part/{id}` leads to no file, while it does for one of the 3 latest other uploads. Asking
+  this way finds an upload from any time and device, and reserves nothing. Only this device's own
+  queue is looked at, so a recording that another device still has to upload is never `missing`.
+  Settings counts these apart, without **Retry**, and a start doesn't try them. The app looks for
+  their files at each start and every 10 minutes, and queues one that is back. A relay restore
+  (§6.4.1) asks about them again.
 - Replacing a recording: a retry after a restart or a change seals afresh, so it has a new hash
   and nothing announces its PUT. The relay keeps serving the part's existing blob and holds the
   new one as pending (`audio_objects.pending_sha256`). It switches, and releases the old

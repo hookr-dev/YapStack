@@ -114,6 +114,13 @@ pub trait SyncTransport: Send + Sync {
         Err(SyncError::Transport("audio put not supported".into()))
     }
 
+    /// Whether `GET /audio/part/{part_id}` leads to a file in storage.
+    ///
+    /// Default: unsupported.
+    async fn has_audio(&self, _part_id: &str) -> Result<bool, SyncError> {
+        Err(SyncError::Transport("audio get not supported".into()))
+    }
+
     /// Fetch the blob for `part_id` to `dest_path` (S3 on-demand playback), reporting live
     /// download progress into `progress` (`received` bytes and the server-declared `total`
     /// content-length) and honouring cooperative cancellation (`progress.cancel`).
@@ -752,6 +759,25 @@ impl SyncTransport for HttpTransport {
         }
     }
 
+    async fn has_audio(&self, part_id: &str) -> Result<bool, SyncError> {
+        let resp = self
+            .client
+            .get(format!("{}/audio/part/{}", self.base_url, part_id))
+            .bearer_auth(self.bearer())
+            .header("range", "bytes=0-0")
+            .send()
+            .await
+            .map_err(map_send_error)?;
+        if resp.status() == StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
+        if let Some(e) = classify_status(resp.status()) {
+            return Err(e);
+        }
+        from_storage(check_rate_limit(resp, self.read).await?)?;
+        Ok(true)
+    }
+
     async fn get_audio_streaming(
         &self,
         part_id: &str,
@@ -1179,6 +1205,12 @@ impl SyncTransport for MockRelay {
             .map_err(|e| SyncError::Transport(format!("mock put read temp: {e}")))?;
         self.inner.lock().unwrap().audio_present.insert(sha, bytes);
         Ok(())
+    }
+
+    async fn has_audio(&self, part_id: &str) -> Result<bool, SyncError> {
+        let g = self.inner.lock().unwrap();
+        let hash = g.audio_mappings.get(part_id);
+        Ok(hash.is_some_and(|h| g.audio_present.contains_key(h)))
     }
 
     async fn get_audio_streaming(

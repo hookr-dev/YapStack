@@ -30,6 +30,7 @@ struct Relay {
     /// The hashes asked about, in order.
     hashes: Mutex<Vec<String>>,
     puts: AtomicU64,
+    looks: AtomicU64,
     /// Storage takes a file and says so, but doesn't have it.
     loses: AtomicBool,
     /// The relay can't look in its storage, and says a file isn't there.
@@ -87,6 +88,13 @@ impl SyncTransport for Relay {
             answer.upload_url = Some(format!("mock://audio/put/{sha256}"));
         }
         Ok(answer)
+    }
+    async fn has_audio(&self, part_id: &str) -> Result<bool, SyncError> {
+        self.looks.fetch_add(1, Ordering::SeqCst);
+        if let Some(Some(e)) = self.presign.lock().unwrap().pop_front() {
+            return Err(e);
+        }
+        Ok(!self.blind.load(Ordering::SeqCst) && self.inner.has_audio(part_id).await?)
     }
     async fn put_audio(&self, url: &str, path: &Path, len: u64) -> Result<(), SyncError> {
         self.puts.fetch_add(1, Ordering::SeqCst);
@@ -164,7 +172,7 @@ impl Lane {
     }
 
     async fn step_with(&mut self, relay: &dyn SyncTransport) -> DrainStep {
-        let open = |path: &str, _: &str| std::fs::File::open(path);
+        let open = |entry: &audio::QueueEntry| std::fs::File::open(&entry.source_path);
         let temp = self.dir.path().join("tmp");
         self.uploader
             .drain_one(&self.conn, relay, &self.ctx, &temp, &open)
@@ -964,16 +972,149 @@ async fn a_check_pauses_and_stops() {
     lane.is_checked(2, true).await;
 }
 
-/// The recording is gone from this device too.
+impl Lane {
+    /// Recordings 1 to `n` are uploaded. Then number 1 is lost by the storage, and on this device.
+    async fn with_one_lost(n: u128) -> Self {
+        let mut lane = Lane::with(n);
+        for i in 1..=n {
+            lane.uploads(i).await;
+        }
+        lane.lose(1);
+        std::fs::rename(lane.file(1), lane.dir.path().join("elsewhere")).unwrap();
+        lane.conn
+            .execute(
+                "UPDATE _yapstack_audio_upload_queue SET state='pending' WHERE part_id=?1",
+                [part(1)],
+            )
+            .unwrap();
+        lane
+    }
+
+    async fn is_missing(&mut self, n: u128) {
+        let part_id = part(n);
+        assert_eq!(self.step().await, DrainStep::Missing { part_id });
+        assert_eq!(self.state(n), "missing");
+    }
+
+    fn returned(&self) -> usize {
+        audio::queue_returned(&self.conn, |e| Path::new(&e.source_path).exists()).unwrap()
+    }
+}
+
+/// Neither this device nor the relay has it: not a failure, and nothing tries it again until the
+/// file is back.
 #[tokio::test]
-async fn a_missing_file_without_a_recording_ends_as_failed() {
+async fn audio_that_is_nowhere_is_missing_until_its_file_is_back() {
+    let mut lane = Lane::with_one_lost(2).await;
+    lane.is_missing(1).await;
+    let status = audio::lane_status(&lane.conn).unwrap();
+    assert_eq!((status.missing, status.failed), (1, 0));
+    assert_eq!((status.outstanding(), status.done), (0, 1));
+
+    assert_eq!(audio::retry_failed(&lane.conn).unwrap(), 0);
+    assert_eq!(lane.returned(), 0);
+    assert_eq!(lane.step().await, DrainStep::Idle);
+
+    std::fs::rename(lane.dir.path().join("elsewhere"), lane.file(1)).unwrap();
+    assert_eq!(lane.returned(), 1);
+    lane.uploads(1).await;
+
+    // A deleted one is forgotten.
+    let mut lane = Lane::with_one_lost(2).await;
+    lane.is_missing(1).await;
+    lane.conn
+        .execute("DELETE FROM session_audio_parts WHERE id=?1", [part(1)])
+        .unwrap();
+    lane.uploader.drop_deleted(&lane.conn).unwrap();
+    assert_eq!(audio::lane_status(&lane.conn).unwrap().missing, 0);
+}
+
+/// Without proof from the relay it stays a failure, as for any file that can't be opened.
+#[tokio::test]
+async fn audio_is_not_called_missing_without_proof() {
+    let mut blind = Lane::with_one_lost(2).await;
+    blind.relay.blind = true.into();
+    blind.is_given_up(1).await;
+
+    let mut nothing_to_compare = Lane::with_one_lost(1).await;
+    nothing_to_compare.is_given_up(1).await;
+
+    let mut away = Lane::with_one_lost(2).await;
+    away.presign_fails(1);
+    away.waits(1).await;
+    assert_eq!(away.state(1), "pending");
+    away.is_missing(1).await;
+
+    // A folder that can't be read. The relay isn't even asked.
+    let mut unreadable = Lane::with_one_lost(2).await;
+    let refuse = |_: &audio::QueueEntry| Err(std::io::Error::other("can't be read"));
+    let temp = unreadable.dir.path().join("tmp");
+    let step = unreadable
+        .uploader
+        .drain_one(
+            &unreadable.conn,
+            &unreadable.relay,
+            &unreadable.ctx,
+            &temp,
+            &refuse,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(step, DrainStep::Failed { .. }), "{step:?}");
+    assert_eq!(unreadable.relay.looks.load(Ordering::SeqCst), 0);
+}
+
+/// The relay has the recording, though not from the last try to upload it.
+#[tokio::test]
+async fn audio_that_only_the_relay_has_is_backed_up() {
     let mut lane = Lane::with(2);
     lane.uploads(1).await;
     lane.uploads(2).await;
-    lane.lose(1);
+    lane.conn
+        .execute(
+            "UPDATE _yapstack_audio_upload_queue SET state='pending', sha256=NULL \
+             WHERE part_id=?1",
+            [part(1)],
+        )
+        .unwrap();
     std::fs::rename(lane.file(1), lane.dir.path().join("elsewhere")).unwrap();
-    lane.is_checked(1, false).await;
-    lane.is_given_up(1).await;
+    let puts = lane.puts();
+    lane.uploads(1).await;
+    assert_eq!((lane.state(1).as_str(), lane.puts()), ("done", puts));
+    lane.is_checked(2, true).await;
+    assert_eq!(lane.check().await, None);
+}
+
+/// A relay restored from a backup may have it again.
+#[tokio::test]
+async fn missing_audio_is_asked_about_after_a_relay_restore() {
+    let mut lane = Lane::with_one_lost(2).await;
+    lane.is_missing(1).await;
+    audio::recheck_uploaded(&lane.conn).unwrap();
+    assert_eq!(lane.state(1), "recheck");
+}
+
+/// The relay sends the question on to its storage.
+#[tokio::test]
+async fn looking_for_audio_over_http() {
+    let answer = |s: u16| Some((s, "", String::new()));
+    let ask = async |relay: u16, storage: Option<u16>| {
+        let url = match storage {
+            Some(status) => {
+                let at = server(vec![answer(status)]);
+                let to: &'static str = Box::leak(format!("location: {at}/x\r\n").into_boxed_str());
+                server(vec![Some((relay, to, String::new()))])
+            }
+            None => server(vec![answer(relay)]),
+        };
+        HttpTransport::new(url, "t").has_audio(&part(1)).await
+    };
+    assert!(ask(302, Some(206)).await.unwrap());
+    assert!(!ask(302, Some(404)).await.unwrap());
+    assert!(!ask(404, None).await.unwrap());
+    for (relay, storage) in [(503, None), (403, None), (401, None), (302, Some(503))] {
+        ask(relay, storage).await.unwrap_err();
+    }
 }
 
 /// A relay that lost its record of a recording only finds the file when it is asked again.

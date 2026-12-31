@@ -2428,6 +2428,10 @@ audioBackfillOutstanding: number;
  */
 audioUploadFailed: number;
 /**
+ * Recordings made on this device whose audio is neither here nor on the relay.
+ */
+audioMissing: number;
+/**
  * Cumulative recordings the relay confirms it holds for this device.
  */
 audioUploadedTotal: number;
