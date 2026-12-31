@@ -916,15 +916,11 @@ async fn a_list_that_is_not_ours_gets_no_grant() {
     };
     // Another device's list on top of the late one.
     for (second, late_reads, says) in [
-        (
-            Answer::AfterLate,
-            9,
-            "Pairing stopped. Make a new code on your other computer.",
-        ),
+        (Answer::AfterLate, 9, "Pairing stopped. Make a new code."),
         (
             Answer::Code("pair_session_ended"),
             1,
-            "Pairing took too long. Make a new code on your other computer.",
+            "Pairing took too long. Make a new code.",
         ),
     ] {
         let (at, relay, _n) = added_with(|relay| {
@@ -2598,5 +2594,49 @@ async fn a_key_change_right_before_the_grant_stops_it() {
     assert!(!relay.slots.contains_key(&5), "no M5");
     drop(relay);
     n.abort();
+    clear_session().unwrap();
+}
+
+/// T makes the codes, so only N sends the person to the other computer for one.
+#[tokio::test]
+async fn only_the_new_device_asks_for_a_code_from_the_other_computer() {
+    const THERE: &str = "on your other computer";
+    let _slot = tests::SESSION_SLOT.lock().await;
+    // The relay's session is over: neither side can read or write, and T can't check a password.
+    let (url, _relay) = serve(Relay {
+        hook: Some(Box::new(|_, request, _| {
+            request
+                .contains(" /pair/")
+                .then(|| json(404, serde_json::json!({})))
+        })),
+        ..relay_with_list()
+    });
+    trusted_at(&url);
+    for (opener, asks) in [(true, false), (false, true)] {
+        let mailbox = Mailbox::new(&url, &[8; 16], opener).unwrap();
+        for deadline in [now(), now() + Duration::from_secs(60)] {
+            let PairStop(why) = mailbox.read(1, deadline).await.unwrap_err();
+            assert_eq!(why.contains(THERE), asks, "opener {opener}: {why}");
+        }
+        let PairStop(why) = mailbox.write(1, b"m").await.unwrap_err();
+        assert_eq!(why.contains(THERE), asks, "opener {opener}: {why}");
+        if let (true, PasswordAnswer::Stop(why)) = (opener, mailbox.password_wrap("k").await) {
+            assert_eq!(why, MAKE_A_NEW_CODE);
+        }
+    }
+    // Everything else T says is written in its own part of the source, which names N's sentences
+    // only where the mailbox picks one.
+    let (t, _) = include_str!("sync_pairing.rs")
+        .split_once("// ----- N: the device that reads the code -----")
+        .unwrap();
+    for source in [t, include_str!("sync_pairing_check.rs")] {
+        assert!(!source.contains(THERE));
+    }
+    let code = |name: &str| {
+        let lines = t.lines().filter(|l| !l.trim_start().starts_with("//"));
+        lines.filter(|l| l.contains(name)).count()
+    };
+    assert_eq!([code("NEW_CODE_THERE"), code("TIMED_OUT_THERE")], [1, 1]);
+    assert_eq!(code("stopped_on_n"), 0);
     clear_session().unwrap();
 }

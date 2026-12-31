@@ -12,6 +12,7 @@
 
 use super::pairing::{
     add_device, awaiting_identity, trusted_mailbox, PasswordAnswer, TrustedPairingDto,
+    MAKE_A_NEW_CODE,
 };
 use super::*;
 use subtle::ConstantTimeEq;
@@ -25,7 +26,6 @@ const SAVED_SET_ENTRY: &str = "biometric-set-v1";
 pub(super) const WRONG_PASSWORD: &str = "That isn't your account password. Try again.";
 const NOT_CHECKED: &str = "The check didn't pass. Try again, or use your account password.";
 const USE_PASSWORD: &str = "Use your account password to add this device.";
-const NOTHING_TO_ADD: &str = "Pairing stopped. Make a new code on your other computer.";
 
 /// Proof that the identity check passed for this session and this device's key (PD1).
 pub(super) struct IdentityChecked {
@@ -201,7 +201,7 @@ pub(super) async fn identity_check() -> Option<IdentityCheckDto> {
 pub(super) async fn add_with_biometrics() -> Result<TrustedPairingDto, String> {
     let (session_id, device_key, name) = awaiting_identity()
         .await
-        .ok_or_else(|| NOTHING_TO_ADD.to_string())?;
+        .ok_or_else(|| MAKE_A_NEW_CODE.to_string())?;
     match check_biometrics(&format!(
         "add the device \u{2068}{name}\u{2069} to your account"
     ))
@@ -221,10 +221,10 @@ pub(super) async fn add_with_password(password: String) -> Result<TrustedPairing
     let password = Zeroizing::new(password);
     let (session_id, device_key, _) = awaiting_identity()
         .await
-        .ok_or_else(|| NOTHING_TO_ADD.to_string())?;
+        .ok_or_else(|| MAKE_A_NEW_CODE.to_string())?;
     let mailbox = trusted_mailbox(&session_id)
         .await
-        .ok_or_else(|| NOTHING_TO_ADD.to_string())?;
+        .ok_or_else(|| MAKE_A_NEW_CODE.to_string())?;
     let session = load_session()?.ok_or_else(|| "Sign in again first.".to_string())?;
     let keys = password_keys(&session, password).await?;
     let wrap = match mailbox.password_wrap(keys.auth_key_b64()).await {
