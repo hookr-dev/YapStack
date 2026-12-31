@@ -1700,14 +1700,14 @@ that is signed out, exactly as before.
 
 - **Yes answers what was shown.** The relay's address, the email and the number stay those of the
   record. If the list from the answer names this device differently from the question, that is a
-  failed check. For every device on that list that isn't on the staged one, N shows "was added"
+  failed check: no app can rename a listed device, except by pairing it again. For every device on that list that isn't on the staged one, N shows "was added"
   (§15.9), because the user answered without knowing of it.
 - **The second write saves the key, the earlier keys and the list, and marks the record confirmed,**
   all at once. That is the point of no return. N makes it under the lock, and only if the record
   still has the tokens of the first write and the starting point still holds. Otherwise it drops the
   record, if there is one, and ends the sign-in. If its storage can't be read, the question stays.
   Then, under the same lock, it checks the anchor
-  (above), copies the identity and moves the anchor forward. **Publishing the session is the last
+  (above) with the earlier keys it has just saved, without asking the relay again, copies the identity and moves the anchor forward. **Publishing the session is the last
   step,** in the same locked step as deleting the record.
 - **What a stop leaves:**
 
@@ -2486,9 +2486,12 @@ wherever there is an anchor.
 
 **As built up to step 6.** Pairing compares keys twice (§15.4). When it stages, it uses no keyring,
 so a key other than the anchor's stops it. On Yes it has the keyring from `GET /account/keys`, which
-can prove a change since then as above. The record with `hold` comes with step 7, and until then
-§16.12 says what a sign-in does in the last case. A list under the anchor's key that names another
-epoch is refused without a prompt, because no backup explains it. A key that is known from another account at the same address and email, forgotten or
+can prove a change since then as above. *Limit:* a computer that signed out before a key change can't
+be paired, also not with a new code, because its anchor has the earlier key. The password sign-in
+works there. Before step 7, staging MUST take the `wrapped_keyring` of the sign-in answer as proof.
+The record with `hold` comes with step 7, and until then §16.12 says what a sign-in does in the last
+case. A list under the anchor's key that names another epoch is refused without a prompt, because no
+backup explains it. A key that is known from another account at the same address and email, forgotten or
 not, is refused too: every account has keys of its own.
 
 **A sign-in in place** is one over the sign-in of the same account that is still there. The key is
@@ -3017,7 +3020,7 @@ place of the trust-model test of §15.13.
    **Level 2 may be claimed only when these end-to-end scenarios pass** (`key_change.rs` of
    `sync_e2e`; the build fails otherwise while one still waits): `key-change-online`, `-offline`,
    `-lost-answer`, `-recording`, `-list-fetch`, `-waiting-device`, `-turning-on`,
-   `-removed-device`, `-killed` and `-relay-restored`.
+   `-removed-device`, `-killed`, `-relay-restored` and `-pairing`.
 7. Desktop: Remove rotates, and Change the key. Before any app can change a key, `hold` (§16.2,
    §16.8) MUST also cover accepting a restore on a signed-out device: after step 6 alone it goes on
    under the earlier key, which a removed device may know.
