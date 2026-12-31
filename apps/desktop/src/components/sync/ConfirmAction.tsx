@@ -43,7 +43,7 @@ export function ActionError({
   );
 }
 
-function SignInAgainButton() {
+export function SignInAgainButton() {
   const signInAgain = useContext(SignInAgain);
   if (!signInAgain) return null;
   return (

@@ -1116,11 +1116,12 @@ type AudioLaneFields = Pick<
   | "audioUploadFailed"
   | "audioUploadedTotal"
   | "audioBackfillComplete"
+  | "keyStop"
 >;
 
 /**
  * Derive the audio-upload lane's steady-state line for the Sync panel. Precedence:
- * failures (needs attention) → in-flight uploads (with the library-backfill nuance) →
+ * failures (needs attention) → anything left while sync is stopped → in-flight uploads (with the library-backfill nuance) →
  * an INCOMPLETE library walk → an "all backed up" resting state → hidden. Pure so the
  * panel and its tests share one source of truth. Distinct from the changeset
  * `deriveSyncDisplay` — audio is its own lane.
@@ -1147,6 +1148,10 @@ export function deriveAudioBackup(s: AudioLaneFields): AudioBackupDisplay {
   if (failed > 0) {
     const noun = failed === 1 ? "recording" : "recordings";
     return { state: "failed", label: `${failed} ${noun} failed to back up` };
+  }
+  if (s.keyStop && (out > 0 || (done > 0 && !s.audioBackfillComplete))) {
+    // Nothing is sent until the stop ends, and starting again doesn't end it.
+    return { state: "incomplete", label: "Some audio not yet backed up" };
   }
   if (out > 0) {
     const noun = out === 1 ? "recording" : "recordings";

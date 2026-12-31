@@ -289,6 +289,17 @@ describe("deriveAudioBackup", () => {
     expect(d.label).toBe("3 recordings failed to back up");
   });
 
+  it("claims no progress while sync is stopped", () => {
+    const stopped = { ...base, keyStop: { kind: "relayWentBack", message: "Why." } } as const;
+    const left = { state: "incomplete", label: "Some audio not yet backed up" };
+    expect(deriveAudioBackup({ ...stopped, audioUploadOutstanding: 3 })).toEqual(left);
+    expect(
+      deriveAudioBackup({ ...stopped, audioUploadedTotal: 2, audioBackfillComplete: false }),
+    ).toEqual(left);
+    expect(deriveAudioBackup({ ...stopped, audioUploadedTotal: 2 }).label).toBe("2 recordings backed up");
+    expect(deriveAudioBackup({ ...stopped, audioUploadFailed: 1 }).state).toBe("failed");
+  });
+
   it("in-flight uploads show a count, singular/plural", () => {
     expect(deriveAudioBackup({ ...base, audioUploadOutstanding: 1 })).toEqual({
       state: "uploading",

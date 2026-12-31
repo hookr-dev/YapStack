@@ -567,7 +567,7 @@ describe("SyncTab — on", () => {
         status: makeStatus({ roster: [SELF, PEER], keyStop: { kind, message: `Why: ${kind}.` }, ...rest }),
       });
     const AT_RISK =
-      "Your notes stay here, but this deletes keys your Relay no longer has. Changes that need them can't be read again.";
+      "Your notes stay here, but this may delete keys your Relay no longer has. Changes that need them couldn't be read again.";
 
     it.each<[KeyStopKind, string | null]>([
       ["notConfirmed", "Sign in again"],
@@ -577,7 +577,7 @@ describe("SyncTab — on", () => {
       ["earlierKeysUnreadable", null],
       ["listDoesntFit", null],
     ])("%s says why once, with %s", (kind, action) => {
-      stopped(kind, { phase: "auth_expired", lastError: EXPIRED });
+      stopped(kind);
       render(<SyncTab />);
       expect(screen.getByRole("status")).toHaveTextContent(/^Sync stopped on this computer$/);
       expect(screen.getAllByText(`Why: ${kind}.`)).toHaveLength(1);
@@ -598,12 +598,31 @@ describe("SyncTab — on", () => {
       expect(within(dialog).queryByText(/expired/)).not.toBeInTheDocument();
     });
 
-    it("with sync off, an expired sign-in doesn't ask for what didn't help", () => {
-      stopped("otherKey", { syncEnabled: false, phase: "auth_expired", roster: [], lastError: CANT_RENEW });
+    it.each([
+      ["relayWentBack", true],
+      ["relayWentBack", false],
+      ["listDoesntFit", true],
+      ["notConfirmed", false],
+    ] as const)("%s with an expired sign-in keeps one way to sign in, sync on: %s", async (kind, syncEnabled) => {
+      stopped(kind, { syncEnabled, phase: "auth_expired", roster: [], lastError: syncEnabled ? EXPIRED : CANT_RENEW });
       render(<SyncTab />);
       expect(screen.getByRole("status")).toHaveTextContent(/^Sync stopped on this computer$/);
-      expect(screen.queryByRole("button", { name: "Sign in" })).not.toBeInTheDocument();
-      expect(screen.queryByText(/Sign in again/)).not.toBeInTheDocument();
+      expect(screen.getByText(`Why: ${kind}.`)).toBeInTheDocument();
+      expect(screen.getByText("Sign in again to see your devices.")).toBeInTheDocument();
+      expect(screen.queryAllByRole("button", { name: "Check for updates" })).toHaveLength(
+        kind === "relayWentBack" ? 1 : 0,
+      );
+      await userEvent.click(screen.getByRole("button", { name: "Sign in again" }));
+      expect(within(screen.getByRole("dialog")).getByRole("textbox", { name: "Email" })).toHaveValue("user@example.com");
+    });
+
+    it("with sync off it says so too, instead of offering to turn sync on", () => {
+      stopped("relayWentBack", { syncEnabled: false, phase: "connecting" });
+      render(<SyncTab />);
+      expect(screen.getByRole("status")).toHaveTextContent(/^Sync stopped on this computer$/);
+      expect(screen.getByText("Why: relayWentBack.")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Check for updates" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Turn on sync" })).not.toBeInTheDocument();
     });
 
     it.each(["Sign out", "Change Relay"])("%s says what is lost", async (name) => {
@@ -665,6 +684,27 @@ describe("SyncTab — on", () => {
     // Back where it was, to try again.
     expect(screen.getByRole("alertdialog")).toBeInTheDocument();
     expect(within(remove).getByRole("button", { name: "Sign in again" })).toHaveFocus();
+  });
+
+  it.each([true, false])("Add device offers to sign in again, before a code: %s", async (first) => {
+    const unreadable = "This device's account details couldn't be read. Sign in again.";
+    setup({ email: "user@example.com", status: makeStatus({ roster: [SELF, PEER] }) });
+    const { invoke } = await import("@tauri-apps/api/core");
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "sync_pairing_offered") return "offered";
+      if (cmd === "sync_pair_start") {
+        if (first) throw unreadable;
+        return { phase: "stopped", reason: unreadable };
+      }
+      return null;
+    });
+    render(<SyncTab />);
+    await userEvent.click(screen.getByRole("button", { name: "Add device" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Make a code" }));
+    expect(await screen.findByText(unreadable)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Sign in again" }));
+    const setupDialog = await screen.findByRole("dialog", { name: "Set up sync" });
+    expect(within(setupDialog).getByRole("textbox", { name: "Email" })).toHaveValue("user@example.com");
   });
 
   describe("Relay unreachable", () => {

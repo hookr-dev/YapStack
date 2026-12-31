@@ -242,7 +242,7 @@ export function SyncTab() {
   const onRemoveDevice = approved ? removeDevice : undefined;
   // Signing out can delete keys that are nowhere else.
   const keysAtRisk = syncStatus?.keyStop
-    ? "Your notes stay here, but this deletes keys your Relay no longer has. Changes that need them can't be read again."
+    ? "Your notes stay here, but this may delete keys your Relay no longer has. Changes that need them couldn't be read again."
     : null;
   const signOutButton = (
     <SignOut
@@ -284,7 +284,7 @@ export function SyncTab() {
           roster={devices.roster}
           status={syncStatus}
           emptyText={
-            phase === "auth_expired" && !syncStatus.keyStop
+            phase === "auth_expired"
               ? "Sign in again to see your devices."
               : "Your devices show here once they can be checked."
           }

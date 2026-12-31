@@ -97,22 +97,35 @@ export function SyncStatusCard({
     </Button>
   );
 
+  const stopActions = (action: "sign-in" | "update" | null) => {
+    const signIn = action === "sign-in" || status?.phase === "auth_expired";
+    if (!action && !signIn) return null;
+    return (
+      <>
+        {action === "update" && <CheckForUpdates variant="default" />}
+        {signIn && (
+          <Button
+            size="compact"
+            variant={action === "update" ? "secondary" : "default"}
+            onClick={() => onOpenWizard("sign-in")}
+          >
+            Sign in again
+          </Button>
+        )}
+      </>
+    );
+  };
   const keyStop = status?.keyStop;
   const stoppedLine = (stop: NonNullable<typeof keyStop>): Line => ({
     title: "Sync stopped on this computer",
     detail: stop.message,
-    actions: KEY_STOP_ACTION[stop.kind] === "sign-in" ? (
-      <Button size="compact" onClick={() => onOpenWizard("sign-in")}>
-        Sign in again
-      </Button>
-    ) : KEY_STOP_ACTION[stop.kind] === "update" ? (
-      <CheckForUpdates variant="default" />
-    ) : undefined,
+    actions: stopActions(KEY_STOP_ACTION[stop.kind]),
   });
+  // Turning on sync can't help either.
+  const stoppedWhileOff = !!keyStop && (stage === "expired" || stage === "paused");
 
   const stageLine = (): Line | null => {
-    // Signing in again may be what doesn't help.
-    if (stage === "expired" && keyStop) return stoppedLine(keyStop);
+    if (stoppedWhileOff) return stoppedLine(keyStop);
     switch (stage) {
       case "checking":
         return {
@@ -247,7 +260,7 @@ export function SyncStatusCard({
           heading
           icon={
             <SyncGlyphIcon
-              icon={stopped ? STAGE_ICON[stage] : health.icon}
+              icon={stoppedWhileOff ? "cloud-alert" : stopped ? STAGE_ICON[stage] : health.icon}
               tone={stopped ? "attention" : health.tone}
               motion={stage === "checking" || (!stopped && health.motion)}
               className="size-5"

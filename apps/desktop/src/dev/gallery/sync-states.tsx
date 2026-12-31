@@ -196,6 +196,19 @@ const STOP_FIXTURES: StopFixture[] = [
   { id: "earlier-keys", label: "After signing in again: earlier keys don't open", sync: stopped("earlierKeysUnreadable") },
   { id: "list", label: "After signing in again: list doesn't fit", sync: stopped("listDoesntFit") },
   { id: "expired-off", label: "Stopped, sync off and sign-in expired", sync: stopped("otherKey", { syncEnabled: false, phase: "auth_expired", roster: [], lastError: CANT_RENEW }) },
+  { id: "off", label: "Stopped, sync off", sync: stopped("relayWentBack", { syncEnabled: false, phase: "connecting" }) },
+  { id: "expired", label: "Stopped, sign-in expired", sync: stopped("relayWentBack", { phase: "auth_expired", roster: [], lastError: EXPIRED }) },
+  { id: "recordings", label: "Stopped with recordings left", sync: stopped("relayWentBack", { audioUploadOutstanding: 3 }) },
+  {
+    id: "add-device",
+    label: "Add device: the account details can't be read",
+    sync: status(),
+    commands: {
+      sync_pairing_offered: "offered",
+      sync_pair_start: () => Promise.reject("This device's account details couldn't be read. Sign in again."),
+    },
+    drive: async () => { await click("Add device"); await click("Make a code"); await dialogError(); },
+  },
   {
     id: "sign-in-refused",
     label: "Signing in again finds a different key",

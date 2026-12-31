@@ -98,6 +98,6 @@ export function describeSyncError(raw: string): SyncErrorInfo {
   if (technical) return replaced(technical);
 
   const expired = /^Your (sign-in|session) expired\b|^no refresh token on this session/.test(text);
-  const signIn = /( from a backup, sign in again|\. Sign in again to go on)\.$/.test(text);
+  const signIn = /(^|\. )Sign in again( first| to go on)?\.$|( from a backup,| and the Relay, then) sign in again\.$/.test(text);
   return { kind: expired ? "expired" : signIn ? "sign-in" : "other", reason: text || "Something went wrong.", details: null };
 }
