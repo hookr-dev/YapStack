@@ -1091,7 +1091,8 @@ A cache hit or a completed fetch registers the fetch-cache directory with the
 `audio-stream://` allow-list (`register_trusted_audio_dir`), which is how fetched audio
 becomes playable through the same protocol as locally recorded audio.
 Terminal states are distinct and honest: `not_on_server` (re-probed every 30 s, the
-fetch self-starts when the source device uploads), `unreachable`, `auth_expired`
+fetch self-starts when the source device uploads), `missing` (this device's upload queue
+says so, §7.2; no fetch and no re-probe), `unreachable`, `auth_expired`
 (self-healing via the drain's refresh), `no_space`, `verification_failed` (sticky
 until explicit retry), `error`. `audio_release_part` drops a still-queued part on
 navigate-away; an in-flight download completes into the cache. The cache is
