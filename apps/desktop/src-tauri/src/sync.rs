@@ -8042,6 +8042,7 @@ mod recording_folder_tests {
         write(&downloads.join(format!("{PART}.wav")));
         assert!(open(gone, ID, PART).is_ok());
         assert!(open(gone, ID, ID).is_err());
+        write(&downloads.with_file_name("other.wav"));
         assert!(open(gone, ID, "../other").is_err());
     }
 
