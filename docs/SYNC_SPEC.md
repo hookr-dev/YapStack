@@ -510,7 +510,10 @@ an explicit message.
 `sync_change_password(current_password?, new_password)` stretches the new password
 under the account's **existing** `salt_enc` (CRYPTO_SPEC A9, so every known device's
 salt baseline stays valid), re-wraps the vault key under the new master key, and calls
-`PUT /auth/password`. The relay requires an active device and either the current
+`PUT /auth/password`. If the current password was typed, it first asks
+`POST /auth/password/check` for the account's wrap and goes on only if that opens to the key this
+device holds (CRYPTO_SPEC §16.6); a relay without that route can't change keys, so there an
+account at epoch 0 goes on as before. The relay requires an active device and either the current
 `auth_key` or a recovery-code sign-in on that device within the last 15 minutes (a
 single-use waiver, consumed atomically), then atomically replaces the verifier (fresh
 server salt) and the password wrap **and revokes every other device's refresh

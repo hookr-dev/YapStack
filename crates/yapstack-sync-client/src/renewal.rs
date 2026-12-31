@@ -13,6 +13,7 @@ use uuid::Uuid;
 use yapstack_common::auth::{ChangePasswordRequest, DevicesResponse, TokenResponse};
 
 use crate::cache::{load_session, update_session, STORAGE_UNREADABLE};
+use crate::keys::check_password_wrap;
 use crate::relay::*;
 use crate::secrets::SessionStore;
 use crate::types::{same_account, Session};
@@ -282,6 +283,56 @@ async fn renew_same(
     renewed
 }
 
+/// Whether a password change may go on.
+enum HeldKey {
+    /// The account's wrap opens to the key held here.
+    Same,
+    /// The access token isn't accepted.
+    Unauthorized,
+    Stop(PasswordChange),
+}
+
+/// Whether the account's password opens the key in `session`. An earlier try whose reply was lost
+/// can have made the new password the account's already.
+async fn check_held_key(
+    app: &RenewalHost<impl SessionStore, impl Fn(&Session, &str)>,
+    session: &Session,
+    bearer: &str,
+    change: &ChangePasswordRequest,
+    [current, new]: [&[u8; 32]; 2],
+) -> HeldKey {
+    let current_auth_key = change.current_auth_key.as_deref().unwrap_or_default();
+    for (auth_key, master_key) in [(current_auth_key, current), (&change.auth_key, new)] {
+        let ask = || post_password_check(session, bearer, auth_key, app.timeout);
+        let mut said = ask().await;
+        let unclear = match &said {
+            PasswordCheck::NoReply => true,
+            PasswordCheck::Refused(status, _) => status.is_server_error(),
+            _ => false,
+        };
+        if unclear {
+            said = ask().await;
+        }
+        return match said {
+            PasswordCheck::Wrong => continue,
+            PasswordCheck::Wrap(wrap) => match check_password_wrap(session, master_key, &wrap) {
+                Ok(()) => HeldKey::Same,
+                Err(why) => HeldKey::Stop(PasswordChange::KeyNotHeld(why)),
+            },
+            // Such a relay can't change an account's key.
+            PasswordCheck::NoRoute if session.epoch == 0 => HeldKey::Same,
+            PasswordCheck::Unauthorized => HeldKey::Unauthorized,
+            PasswordCheck::Refused(status, body) => {
+                HeldKey::Stop(PasswordChange::Refused(status, body))
+            }
+            PasswordCheck::NoRoute | PasswordCheck::NoReply => {
+                HeldKey::Stop(PasswordChange::NoReply)
+            }
+        };
+    }
+    HeldKey::Stop(PasswordChange::NotAuthorized)
+}
+
 /// `PUT /auth/password`, in at most three requests.
 ///
 /// Without a reply the same change is sent once more. If the relay had stored the first, the old
@@ -294,19 +345,37 @@ async fn renew_same(
 /// it is renewed first, and again if the access token ran out. `NotAuthorized` is only said if
 /// each refused token was in date and the sign-in can still be renewed afterwards. A renewal that
 /// fails is the error.
+///
+/// `master_keys` are those of the current password and the new one. With them, nothing is sent
+/// until the account's own wrap has opened to the key in `change` (CRYPTO_SPEC §16.6): the relay
+/// compares only the number of that key, and two keys can share one. After a recovery sign-in
+/// there is no current password, and the key has just come from the account.
 pub async fn change_password_renewing(
     app: &RenewalHost<impl SessionStore, impl Fn(&Session, &str)>,
     session: &Session,
     change: &ChangePasswordRequest,
+    master_keys: Option<[&[u8; 32]; 2]>,
 ) -> Result<PasswordChange, RefreshFailure> {
     let (mut bearer, mut lifetime) = renew_same(app, session).await?;
+    if let Some(master_keys) = master_keys {
+        let mut held = check_held_key(app, session, &bearer, change, master_keys).await;
+        if matches!(held, HeldKey::Unauthorized) {
+            (bearer, lifetime) = renew_same(app, session).await?;
+            held = check_held_key(app, session, &bearer, change, master_keys).await;
+        }
+        match held {
+            HeldKey::Same => {}
+            HeldKey::Unauthorized => return Ok(PasswordChange::NoReply),
+            HeldKey::Stop(why) => return Ok(why),
+        }
+    }
     let mut said = put_password(session, &bearer, change, app.timeout).await;
     let unclear = match &said {
         PasswordChange::NoReply => true,
         // Any 5xx may come from a proxy in front of the relay, which got no reply itself.
         PasswordChange::Refused(status, _) => status.is_server_error(),
         PasswordChange::NotAuthorized => lifetime.ran_out(),
-        PasswordChange::Done => false,
+        PasswordChange::Done | PasswordChange::KeyNotHeld(_) => false,
     };
     if unclear {
         if lifetime.ran_out() {

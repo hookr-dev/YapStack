@@ -666,15 +666,20 @@ pub async fn change_password(
         .try_into()
         .map_err(|_| "master_key length".to_string())?;
 
-    let current_auth_key = match current_password {
+    let (current_auth_key, current_master_key) = match current_password {
         Some(cur) => {
             let s = yapstack_crypto::kdf::client_stretch(cur.as_bytes(), &salt_enc)
                 .map_err(|e| e.to_string())?;
-            let (cur_auth, _) = yapstack_crypto::kdf::split_keys(&s);
-            Some(B64.encode(cur_auth))
+            let (cur_auth, cur_master) = yapstack_crypto::kdf::split_keys(&s);
+            let cur_master: [u8; 32] = cur_master
+                .as_slice()
+                .try_into()
+                .map_err(|_| "master_key length".to_string())?;
+            (Some(B64.encode(cur_auth)), Some(Zeroizing::new(cur_master)))
         }
-        None => None,
+        None => (None, None),
     };
+    let master_keys = current_master_key.as_deref().map(|cur| [cur, &master_key]);
 
     let recovered = current_auth_key.is_none();
     let change = |s: &Session| -> Result<ChangePasswordRequest, String> {
@@ -694,20 +699,24 @@ pub async fn change_password(
             vault_key_epoch: s.epoch,
         })
     };
-    let mut said = change_password_renewing(app, &session, &change(&session)?)
+    let mut said = change_password_renewing(app, &session, &change(&session)?, master_keys)
         .await
         .map_err(not_renewed)?;
     // The account's key was changed on another device. The refused change did nothing.
-    if matches!(&said, PasswordChange::Refused(status, body) if is_key_epoch_stale(*status, body))
-        && follow_for_command(&app.store, &mut session).await?
-    {
-        said = change_password_renewing(app, &session, &change(&session)?)
+    let key_changed = match &said {
+        PasswordChange::Refused(status, body) => is_key_epoch_stale(*status, body),
+        PasswordChange::KeyNotHeld(why) => *why == PasswordRefused::Wrong,
+        _ => false,
+    };
+    if key_changed && follow_for_command(&app.store, &mut session).await? {
+        said = change_password_renewing(app, &session, &change(&session)?, master_keys)
             .await
             .map_err(not_renewed)?;
     }
     match said {
         PasswordChange::Done => Ok(()),
         PasswordChange::NoReply => Err(UNREACHABLE.to_string()),
+        PasswordChange::KeyNotHeld(_) => Err(OTHER_KEY_IN_PLACE.to_string()),
         PasswordChange::NotAuthorized if !recovered => {
             Err("The current password is wrong.".to_string())
         }
@@ -817,6 +826,13 @@ mod tests {
                     ("200 OK", json!({ "devices": [device] }))
                 }
                 "POST /auth/refresh" => ("200 OK", signed_in),
+                "POST /auth/password/check" if get("auth_key") == account.auth_key => {
+                    let wrap = &account.wrapped_vault_key_password;
+                    ("200 OK", json!({ "wrapped_vault_key_password": wrap }))
+                }
+                "POST /auth/password/check" => {
+                    ("403 Forbidden", json!({ "code": "wrong_password" }))
+                }
                 "PUT /auth/password" => {
                     let asked: ChangePasswordRequest = serde_json::from_value(body).unwrap();
                     let stale = asked.vault_key_epoch != self.epoch;
@@ -1071,6 +1087,13 @@ mod tests {
 
     #[test]
     fn a_password_is_changed_under_the_accounts_new_key() {
+        // Without the current password only the relay's refusal tells of the new key. With it, the
+        // account's wrap doesn't open before anything is sent.
+        changes_a_password_after_a_key_change(None, 2);
+        changes_a_password_after_a_key_change(Some(PASSWORD.into()), 1);
+    }
+
+    fn changes_a_password_after_a_key_change(current: Option<String>, behind: usize) {
         let _turn = empty_cache();
         let (url, relay) = relay();
         let app = RenewalHost {
@@ -1083,8 +1106,8 @@ mod tests {
         let old = before.vault_key().unwrap();
         change_key(&relay, &before, PASSWORD);
 
-        for asked in [2, 1] {
-            let change = change_password(&app, Some(PASSWORD.into()), "a new one".into());
+        for asked in [behind, 1] {
+            let change = change_password(&app, current.clone(), "a new one".into());
             run(change).unwrap();
             let now = app.store.load_session_from_store().unwrap().unwrap();
             assert_eq!((now.epoch, now.vault_key().unwrap()), (1, NEW_KEY));
@@ -1113,12 +1136,43 @@ mod tests {
             relay.epoch = 3;
             relay.keys.as_mut().unwrap().vault_key_epoch = 3;
         }
-        let change = change_password(&app, Some(PASSWORD.into()), "a new one".into());
+        let change = change_password(&app, current.clone(), "a new one".into());
         let told = run(change).unwrap_err();
         assert!(told.starts_with("relay error 409"), "{told}");
         assert_eq!(relay.lock().unwrap().passwords.len(), 1);
         let now = app.store.load_session_from_store().unwrap().unwrap();
         assert_eq!(now.vault_key().unwrap(), NEW_KEY);
+    }
+
+    /// The relay compares only the number of the key, so a device on a separate history could
+    /// replace the account's wrap with one of its own key, and the password would open no account.
+    #[test]
+    fn a_password_is_not_changed_by_a_device_with_another_key() {
+        let _turn = empty_cache();
+        let (url, relay) = relay();
+        let app = RenewalHost {
+            store: Flaky::default(),
+            timeout: Duration::from_secs(5),
+            on_refused: |_: &Session, _: &str| {},
+        };
+        run(sign_up(&app.store, name, account(&url), || {})).unwrap();
+        let before = app.store.load_session_from_store().unwrap().unwrap();
+        for epoch in [0, 1] {
+            if epoch == 1 {
+                change_key(&relay, &before, PASSWORD);
+            }
+            let mut other = before.clone();
+            (other.vault_key_b64, other.epoch) = (B64.encode([66u8; 32]), epoch);
+            store_session(&app.store, &other).unwrap();
+            // Also when an earlier try made the new password the account's.
+            for current in [PASSWORD, "the one before"] {
+                let change = change_password(&app, Some(current.into()), PASSWORD.into());
+                assert_eq!(run(change).unwrap_err(), OTHER_KEY_IN_PLACE);
+            }
+            let now = app.store.load_session_from_store().unwrap().unwrap();
+            assert_eq!(now.vault_key().unwrap(), [66u8; 32]);
+        }
+        assert!(relay.lock().unwrap().passwords.is_empty(), "nothing sent");
     }
 
     /// Both ways to sign in open the new wrap and bring the earlier keys, or change nothing.
