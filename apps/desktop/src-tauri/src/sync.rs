@@ -112,6 +112,9 @@ const AUDIO_DRAIN_INTERVAL: Duration = Duration::from_secs(8);
 /// The pause between two earlier uploads that the relay is asked about.
 const UPLOAD_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 
+/// How often to look whether audio that was missing is back.
+const MISSING_AUDIO_INTERVAL: Duration = Duration::from_secs(10 * 60);
+
 /// How long the audio lane waits for the changeset drain's FIRST completed cycle before
 /// running the backfill walk anyway (boot stagger — see [`wait_for_first_drain_cycle`]).
 /// Bounded and fail-open: a drain that is slow, wedged, or not running at all must never
@@ -1214,9 +1217,33 @@ fn queue_own_recordings(
     })
 }
 
-/// How the uploader opens a queued recording.
-fn open_for_upload(dirs: &[PathBuf]) -> impl Fn(&str, &str) -> std::io::Result<std::fs::File> + '_ {
-    |path, owner| crate::own_audio::open(dirs, Path::new(path), owner)
+/// How the uploader opens a queued recording: the file it was recorded to, or a copy of it in
+/// `downloads`.
+fn open_for_upload<'a>(
+    dirs: &'a [PathBuf],
+    downloads: &'a Path,
+) -> impl Fn(&yapstack_sync::audio::QueueEntry) -> std::io::Result<std::fs::File> + 'a {
+    move |entry| {
+        let path = Path::new(&entry.source_path);
+        crate::own_audio::open(dirs, path, &entry.session_id).or_else(|e| {
+            let ext = path.extension().unwrap_or_default().to_string_lossy();
+            uuid16(&entry.part_id)
+                .ok()
+                .map(|_| downloads.join(format!("{}.{ext}", entry.part_id)))
+                .filter(|copy| yapstack_sync::audio::cache_hit(copy))
+                .map_or(Err(e), std::fs::File::open)
+        })
+    }
+}
+
+/// Queue recordings whose audio was missing and is back on this device.
+fn queue_returned_audio(conn: &rusqlite::Connection, dirs: &[PathBuf], downloads: &Path) {
+    let open = open_for_upload(dirs, downloads);
+    match yapstack_sync::audio::queue_returned(conn, |entry| open(entry).is_ok()) {
+        Ok(0) => {}
+        Ok(n) => tracing::info!("audio uploader: the audio of {n} part(s) is back"),
+        Err(e) => tracing::warn!("audio uploader: couldn't look for missing audio: {e}"),
+    }
 }
 
 /// Do nothing for `wait`, in slices so that signing out isn't held up, or until `wakes` says that
@@ -1256,9 +1283,8 @@ fn show_uploads(
     publish_audio_lane_to(conn, lane, uploader.stuck());
 }
 
-/// Upload the next queued recording, opening it only from `dirs`. With none, and `may_check`, ask
-/// about an earlier upload. Publishes the lane into
-/// `lane` first, so an upload in flight (a long one most of all) already counts as
+/// Upload the next queued recording, opening it only from `dirs` and `downloads`. With none, and
+/// `may_check`, ask about an earlier upload. Publishes the lane into `lane` first, so an upload in flight (a long one most of all) already counts as
 /// outstanding while it runs, not only once it is done.
 #[allow(clippy::too_many_arguments)]
 fn upload_next_recording<T: SyncTransport + ?Sized>(
@@ -1269,12 +1295,13 @@ fn upload_next_recording<T: SyncTransport + ?Sized>(
     ctx: &yapstack_sync::audio::AudioSealContext,
     temp_dir: &Path,
     dirs: &[PathBuf],
+    downloads: &Path,
     lane: &PubCell<AudioLaneSnapshot>,
     may_check: impl FnOnce() -> bool,
 ) -> Result<yapstack_sync::audio::DrainStep, yapstack_sync::SyncError> {
     use yapstack_sync::audio::DrainStep;
     publish_audio_lane_to(conn, lane, uploader.stuck());
-    let open = open_for_upload(dirs);
+    let open = open_for_upload(dirs, downloads);
     match rt.block_on(uploader.drain_one(conn, transport, ctx, temp_dir, &open))? {
         DrainStep::Idle if may_check() => Ok(rt
             .block_on(uploader.check_one(conn, transport))?
@@ -1371,6 +1398,7 @@ fn publish_audio_lane_to(
         outstanding: outstanding.saturating_sub(stuck_count),
         backfill_outstanding,
         failed: counts.failed + stuck_count,
+        missing: counts.missing,
         uploaded_total: counts.done,
         backfill_complete,
         stuck,
@@ -1481,6 +1509,8 @@ fn spawn_audio_uploader(
             let transport = HttpTransport::new(server_url, bearer.clone());
             let mut current_bearer = bearer;
             let mut uploader = Uploader::new(Box::new(volume_free_space));
+            let downloads = fetch_cache_dir(&sync_db);
+            let mut looked_for_missing: Option<std::time::Instant> = None;
             let mut retrying = false;
             publish_audio_lane(conn);
 
@@ -1490,6 +1520,11 @@ fn spawn_audio_uploader(
                 // when it is near expiry or a try failed (it can be a 401) — never refresh
                 // (rotate) it here.
                 let mut wait = AUDIO_DRAIN_INTERVAL;
+                if looked_for_missing.is_none_or(|at| at.elapsed() >= MISSING_AUDIO_INTERVAL) {
+                    looked_for_missing = Some(std::time::Instant::now());
+                    let dirs = recording_dirs(app_audio.as_deref(), conn);
+                    queue_returned_audio(conn, &dirs, &downloads);
+                }
                 loop {
                     if stop.load(Ordering::SeqCst)
                         || REMOVED.get()
@@ -1514,6 +1549,7 @@ fn spawn_audio_uploader(
                         &ctx,
                         &temp_dir,
                         &dirs,
+                        &downloads,
                         &AUDIO_LANE,
                         || DRAIN_HEALTH.get() == DrainHealth::Ok && !session_running(),
                     ) {
@@ -1532,6 +1568,12 @@ fn spawn_audio_uploader(
                             | DrainStep::DroppedDeleted { .. }
                             | DrainStep::Rechecked { .. },
                         ) => {
+                            publish_audio_lane_to(conn, &AUDIO_LANE, uploader.stuck());
+                        }
+                        Ok(DrainStep::Missing { part_id }) => {
+                            tracing::warn!(
+                                "the audio of part {part_id} is neither on this device nor on the relay"
+                            );
                             publish_audio_lane_to(conn, &AUDIO_LANE, uploader.stuck());
                         }
                         Ok(DrainStep::Failed { part_id, error }) => {
@@ -1593,6 +1635,10 @@ fn spawn_audio_uploader(
 /// variable that GUI launches rarely export, which left every device labelled
 /// "macos device" and the roster rows indistinguishable.
 fn device_label() -> String {
+    #[cfg(feature = "sync-e2e")]
+    if let Some(name) = e2e::DEVICE_NAME.get() {
+        return name.clone();
+    }
     let nonblank = |s: String| (!s.trim().is_empty()).then_some(s);
     whoami::fallible::devicename()
         .ok()
@@ -1763,6 +1809,7 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
         audio_upload_outstanding: audio.outstanding,
         audio_backfill_outstanding: audio.backfill_outstanding,
         audio_upload_failed: audio.failed,
+        audio_missing: audio.missing,
         audio_uploaded_total: audio.uploaded_total,
         audio_backfill_complete: audio.backfill_complete,
         removed,
@@ -1912,6 +1959,7 @@ async fn read_status() -> Result<SyncStatusDto, String> {
             audio_upload_outstanding: 0,
             audio_backfill_outstanding: 0,
             audio_upload_failed: 0,
+            audio_missing: 0,
             audio_uploaded_total: 0,
             audio_backfill_complete: false,
             removed: false,
@@ -2586,11 +2634,13 @@ pub enum AudioPreparePartDto {
     /// Admitted but not yet started — the global concurrency cap (2) is busy and this part
     /// waits in the FIFO admission queue. The player renders "waiting".
     Queued,
-    /// The relay has no blob for this part (source device hasn't uploaded it) — the
-    /// honest "audio is on <device>" state. NOT a stable terminal anymore: the slot is
-    /// cleared so the player's 30s re-probe re-attempts, and the fetch starts by itself
-    /// once the source device's upload lands.
+    /// The relay has no blob for this part (source device hasn't uploaded it). NOT a stable
+    /// terminal anymore: the slot is cleared so the player's 30s re-probe re-attempts, and the
+    /// fetch starts by itself once the source device's upload lands.
     NotOnServer,
+    /// The audio is on neither this device nor the relay, as the upload queue recorded it. The
+    /// player stops asking.
+    Missing,
     /// The cache volume positively reported insufficient space (disk precheck) — `needed`
     /// bytes is the full clean-disk budget for the "Not enough disk space (need ~X)" copy.
     /// Slot cleared, so a retry after freeing space starts fresh.
@@ -2759,6 +2809,35 @@ fn volume_free_space(path: &Path) -> Option<u64> {
     }
 }
 
+/// The part's state when it needs no new download, else `None`.
+fn known_without_fetching(
+    conn: &rusqlite::Connection,
+    part_id: &str,
+    cache_path: &Path,
+    high: bool,
+) -> Result<Option<AudioPreparePartDto>, String> {
+    // D2 step 1: a present cache file wins outright.
+    if yapstack_sync::audio::cache_hit(cache_path) {
+        return Ok(Some(AudioPreparePartDto::Ready {
+            path: cache_path.to_string_lossy().into_owned(),
+        }));
+    }
+
+    // Coalesce onto an existing slot (queued or in flight) without re-reading the keychain.
+    // A high-priority poll of a part that is still admission-queued in the NORMAL class
+    // promotes it (e.g. the user opens a session whose dictation-prefetched parts queued
+    // earlier) — a no-op for running/terminal/already-high slots.
+    if let Some(slot) = fetch_registry().get(part_id) {
+        if high {
+            fetch_registry().promote(part_id);
+        }
+        return Ok(Some(slot_to_dto(part_id, &slot, cache_path)));
+    }
+
+    let missing = yapstack_sync::audio::is_missing(conn, part_id).map_err(|e| e.to_string())?;
+    Ok(missing.then_some(AudioPreparePartDto::Missing))
+}
+
 /// S3 fetch-on-demand entry point (polled per missing part). Resolves D2 order, joins the
 /// single in-flight fetch (starting it on the first call), and returns the current state.
 /// `high_priority` (default false) puts the part in the queue's HIGH class — the session
@@ -2782,30 +2861,18 @@ pub fn audio_prepare_part(
     let Some((session_id, ext)) = resolve_part_identity(&conn, &part_id) else {
         return Err(format!("unknown audio part: {part_id}"));
     };
-    drop(conn);
 
     let cache_path = fetch_cache_path(&db_path, &part_id, &ext)?;
     let cache_dir = fetch_cache_dir(&db_path);
 
-    // D2 step 1: a present cache file wins outright. Register the cache dir as trusted so the
-    // audio-stream:// handler serves it, then hand back the path.
-    if yapstack_sync::audio::cache_hit(&cache_path) {
-        crate::register_trusted_audio_dir(&app, &cache_dir);
-        return Ok(AudioPreparePartDto::Ready {
-            path: cache_path.to_string_lossy().into_owned(),
-        });
-    }
-
-    // Coalesce onto an existing slot (queued or in flight) without re-reading the keychain.
-    // A high-priority poll of a part that is still admission-queued in the NORMAL class
-    // promotes it (e.g. the user opens a session whose dictation-prefetched parts queued
-    // earlier) — a no-op for running/terminal/already-high slots.
-    if let Some(slot) = fetch_registry().get(&part_id) {
-        if high {
-            fetch_registry().promote(&part_id);
+    if let Some(known) = known_without_fetching(&conn, &part_id, &cache_path, high)? {
+        if matches!(known, AudioPreparePartDto::Ready { .. }) {
+            // So that the audio-stream:// handler serves it.
+            crate::register_trusted_audio_dir(&app, &cache_dir);
         }
-        return Ok(slot_to_dto(&part_id, &slot, &cache_path));
+        return Ok(known);
     }
+    drop(conn);
 
     // Build the deferred starter: when the registry admits this part (immediately if a
     // permit is free, else FIFO after a running fetch finishes) it spawns the ONE download
@@ -4283,7 +4350,9 @@ mod tests {
             let mut sent = Vec::new();
             let mut uploader = audio::Uploader::default();
             loop {
-                let open = |p: &str, _: &str| std::fs::File::open(p);
+                let dirs = [path.parent().unwrap().canonicalize().unwrap()];
+                let downloads = fetch_cache_dir(path);
+                let open = open_for_upload(&dirs, &downloads);
                 match uploader
                     .drain_one(conn, relay, &ctx, &temp, &open)
                     .await
@@ -4306,7 +4375,7 @@ mod tests {
         perform_cutover(&peer, &peer_svc).unwrap();
         // One recording made here, one made and one only listed by the other device.
         let [mine, theirs, elsewhere] = [1u128, 2, 3].map(|n| Uuid::from_u128(n).to_string());
-        let wav = dir.path().join("mine.wav");
+        let wav = dir.path().join(format!("{mine}.wav"));
         std::fs::write(&wav, b"mine").unwrap();
         let record = |db: &Path, part: &str, title: &str, file: &str| {
             let db = CrsqlDb::open(db).unwrap();
@@ -4663,6 +4732,29 @@ mod tests {
             chrono::Utc::now().to_rfc2822(),
             body.len()
         );
+    }
+
+    #[test]
+    fn missing_audio_is_not_fetched_but_a_downloaded_copy_plays() {
+        let dir = tempfile::tempdir().unwrap();
+        let cached = dir.path().join("part.wav");
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let known = |part: &str| known_without_fetching(&conn, part, &cached, true).unwrap();
+        assert!(known("part").is_none(), "nothing was queued here yet");
+
+        yapstack_sync::audio::ensure_queue_table(&conn).unwrap();
+        yapstack_sync::audio::enqueue(&conn, "part", "/gone.wav", "s", 0).unwrap();
+        assert!(known("part").is_none());
+        let update = "UPDATE _yapstack_audio_upload_queue SET state='missing'";
+        conn.execute(update, []).unwrap();
+        assert!(matches!(known("part"), Some(AudioPreparePartDto::Missing)));
+        assert!(known("other").is_none());
+
+        std::fs::write(&cached, b"audio").unwrap();
+        assert!(matches!(
+            known("part"),
+            Some(AudioPreparePartDto::Ready { .. })
+        ));
     }
 
     mod waiting_for_approval {
@@ -5160,10 +5252,26 @@ mod tests {
             start_with(url, 0)
         }
 
-        /// With `long` transcripts that don't compress, so a push takes few of them at a time.
+        fn start_drain(path: &Path, session: &Session) -> DrainHandle {
+            spawn_drain(
+                |_| {},
+                || RECORDING.load(Ordering::SeqCst),
+                None,
+                path.to_path_buf(),
+                session.server_url.clone(),
+                session.bearer.clone(),
+                [1; 32],
+                0,
+                session.tenant_id,
+                session.client_id,
+            )
+            .unwrap()
+        }
+
         /// Whether a session is recording, as the uploader is told.
         static RECORDING: AtomicBool = AtomicBool::new(false);
 
+        /// With `long` transcripts that don't compress, so a push takes few of them at a time.
         fn start_with(url: String, long: usize) -> Device {
             let (dir, path, svc) = cutover_fixture();
             for i in 0..long {
@@ -5212,19 +5320,7 @@ mod tests {
             perform_cutover(&path, &svc).unwrap();
             let session = session_with(url);
             store_session(&session).unwrap();
-            let drain = spawn_drain(
-                |_| {},
-                || RECORDING.load(Ordering::SeqCst),
-                None,
-                path.clone(),
-                session.server_url.clone(),
-                session.bearer.clone(),
-                [1; 32],
-                0,
-                session.tenant_id,
-                session.client_id,
-            )
-            .unwrap();
+            let drain = start_drain(&path, &session);
             Device {
                 session,
                 drain,
@@ -5482,6 +5578,49 @@ mod tests {
             );
             tokio::time::sleep(2 * UPLOAD_CHECK_INTERVAL).await;
             assert_eq!(asked_about_recordings(&relay.lock().unwrap()), 5);
+            this.drain.stop();
+        }
+
+        /// Audio that was missing and is back is uploaded at the next start.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn audio_that_is_back_is_uploaded_at_the_next_start() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            UPLOAD_WAKES.apply(&mut yapstack_sync::audio::Uploader::default());
+            let mut there = relay();
+            there.recordings = (
+                "200 OK",
+                serde_json::json!({ "already_exists": true, "object_key": "", "content_length": 0 }),
+            );
+            let (url, relay) = serve(there);
+            let mut this = start(url);
+            let uploaded = async || {
+                let started = Instant::now();
+                while AUDIO_LANE.get().uploaded_total == 0 {
+                    assert!(
+                        started.elapsed() < Duration::from_secs(30),
+                        "never uploaded"
+                    );
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            };
+            uploaded().await;
+            this.drain.stop();
+            let db = CrsqlDb::open(&this.path).unwrap();
+            db.conn()
+                .execute(
+                    "UPDATE _yapstack_audio_upload_queue SET state='missing'",
+                    [],
+                )
+                .unwrap();
+            publish_audio_lane(db.conn());
+            let lane = AUDIO_LANE.get();
+            assert_eq!((lane.missing, lane.failed, lane.outstanding), (1, 0, 0));
+            relay.lock().unwrap().asked.clear();
+
+            this.drain = start_drain(&this.path, &this.session);
+            uploaded().await;
+            assert_eq!(AUDIO_LANE.get().missing, 0);
             this.drain.stop();
         }
 
@@ -7923,12 +8062,34 @@ mod recording_folder_tests {
     fn the_uploader_opens_only_recordings_in_the_recording_folders() {
         let lib = Library::new();
         let dirs = lib.dirs();
-        let open = open_for_upload(&dirs);
+        let downloads = lib.own.parent().unwrap().join("downloads");
+        std::fs::create_dir(&downloads).unwrap();
+        let open = |path: &str, owner: &str, part: &str| {
+            open_for_upload(&dirs, &downloads)(&yapstack_sync::audio::QueueEntry {
+                part_id: part.into(),
+                source_path: path.into(),
+                session_id: owner.into(),
+                priority: 0,
+                attempts: 0,
+            })
+        };
+        const PART: &str = "33333333-3333-4333-8333-333333333333";
         let recording = write(&lib.own.join(format!("{ID}.0.wav")));
         let elsewhere = write(&lib.other.join(format!("{ID}.0.wav")));
-        assert!(open(&recording, ID).is_ok());
-        assert!(open(&elsewhere, ID).is_err());
-        assert!(open(&recording, "22222222-2222-4222-8222-222222222222").is_err());
+        assert!(open(&recording, ID, PART).is_ok());
+        assert!(open(&elsewhere, ID, PART).is_err());
+        assert!(open(&recording, "22222222-2222-4222-8222-222222222222", PART).is_err());
+
+        // A downloaded copy stands in for a file that is gone, but only under its own id.
+        let gone = lib.own.join(format!("{ID}.1.wav"));
+        let gone = gone.to_str().unwrap();
+        let error = open(gone, ID, PART).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        write(&downloads.join(format!("{PART}.wav")));
+        assert!(open(gone, ID, PART).is_ok());
+        assert!(open(gone, ID, ID).is_err());
+        write(&downloads.with_file_name("other.wav"));
+        assert!(open(gone, ID, "../other").is_err());
     }
 
     /// The upload loop's own step, with the folders it reads from the library and the app's
@@ -7976,6 +8137,7 @@ mod recording_folder_tests {
                 &ctx,
                 &temp,
                 &dirs,
+                Path::new("/no downloads"),
                 &LANE,
                 || false,
             )
@@ -8073,6 +8235,7 @@ mod recording_folder_tests {
             &ctx,
             &temp,
             &dirs,
+            Path::new("/no downloads"),
             &LANE,
             || false,
         )
@@ -8187,6 +8350,7 @@ mod recording_folder_tests {
             &ctx,
             &temp,
             &dirs,
+            Path::new("/no downloads"),
             &LANE,
             || false,
         )
@@ -8263,7 +8427,10 @@ mod recording_folder_tests {
         let part = lib.part(ID, &path);
         yapstack_sync::audio::enqueue_on_save(&lib.conn, &part, &path, ID).unwrap();
         lib.conn
-            .execute("UPDATE _yapstack_audio_upload_queue SET state='done'", [])
+            .execute(
+                "UPDATE _yapstack_audio_upload_queue SET state='done', sha256='00'",
+                [],
+            )
             .unwrap();
         yapstack_sync::audio::recheck_uploaded(&lib.conn).unwrap();
 

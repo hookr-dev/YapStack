@@ -61,7 +61,7 @@ The renderer listens for `transcription-engine-dropped`, but nothing in Rust emi
 ## Sync lanes
 
 - **Owner.** Rust. `crates/yapstack-sync-client` (the loop), `src-tauri/src/sync.rs` (feature `sync`; audio uploads and what the app adds) and `crates/yapstack-sync`. The renderer only reads status (`lib/sync.ts`, `lib/syncDisplay.ts`, `refreshSyncStatus` in `appStore.ts`). [`SYNC_SPEC.md`](SYNC_SPEC.md) §6.2 lists the four lanes: drain, SSE subscriber, write kick, audio uploader.
-- **States.** Cutover: `SwapStarted → BackupMoved → SwapCompleted`, journaled on disk. Drain health: `DrainHealth`. The status phase is one of `disconnected`, `connecting`, `connected`, `syncing`, `catching_up`, `auth_expired`, `unreachable`. Audio upload: `UploadState` `Pending → Sealing → Uploading → Done`, or `Failed`.
+- **States.** Cutover: `SwapStarted → BackupMoved → SwapCompleted`, journaled on disk. Drain health: `DrainHealth`. The status phase is one of `disconnected`, `connecting`, `connected`, `syncing`, `catching_up`, `auth_expired`, `unreachable`. Audio upload: `UploadState` `Pending → Sealing → Uploading → Done`, or `Failed`, or `Missing` when neither this device nor the relay has the audio.
 - **Boundary.** Event `sync://applied`, emitted only when peer rows merged. The `sync_*` and `audio_*` commands in `sync.rs`.
 - **Rules.**
   - An interrupted cutover is recovered from its journal before the DB opens.

@@ -753,13 +753,13 @@ describe("NoteDetailView audio auto-fetch (S3.5, honest player rendering)", () =
     // Suppressed: back to the idle affordance, and it STAYS there across several poll
     // intervals (auto-fetch must not re-arm after a cancel).
     await pumpUntil("idle fetch affordance", () =>
-      screen.queryByText("Audio is on Windows — click to fetch") !== null,
+      screen.queryByText("Audio is not on this device — click to fetch") !== null,
     );
     const preparesAtCancel = prepareCalls().length;
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5_000);
     });
-    expect(screen.getByText("Audio is on Windows — click to fetch")).toBeInTheDocument();
+    expect(screen.getByText("Audio is not on this device — click to fetch")).toBeInTheDocument();
     expect(prepareCalls()).toHaveLength(preparesAtCancel);
     expect(vi.mocked(invoke)).toHaveBeenCalledWith("audio_cancel_part", {
       partId: "p0",
@@ -821,7 +821,108 @@ describe("NoteDetailView audio auto-fetch (S3.5, honest player rendering)", () =
     expect(screen.getByRole("button", { name: "Retry fetch" })).toBeInTheDocument();
   });
 
-  it("labels an unknown recording device 'another device' (on_device re-probe state)", async () => {
+  it("says audio is missing, offers no way to fetch it and stops asking", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.mocked(commands.audioFilesExist).mockResolvedValue([false]);
+    mockSyncInvoke({ p0: { state: "missing" } });
+    openCompleted([makePart()]);
+    render(
+      <TooltipProvider>
+        <NoteDetailView />
+      </TooltipProvider>,
+    );
+    await pumpUntil("missing", () => screen.queryByText("Audio is missing") !== null);
+    const play = screen.getByRole("button", { name: "Audio unavailable" });
+    expect(play).toBeDisabled();
+    expect(play).toHaveAttribute("title", "It isn't on this device or your Relay.");
+    expect(screen.queryByRole("button", { name: "Retry fetch" })).not.toBeInTheDocument();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+    expect(prepareCalls()).toEqual(["p0"]);
+
+    // The file is back: the window regains focus and the player shows without another ask.
+    vi.mocked(commands.audioFilesExist).mockResolvedValue([true]);
+    fireEvent(window, new Event("focus"));
+    await pumpUntil("player", () => document.querySelector("audio[data-session-audio]") !== null);
+    expect(screen.queryByText("Audio is missing")).not.toBeInTheDocument();
+  });
+
+  it.each<[string, boolean[], Record<string, AudioPartPrepare>, string, string]>([
+    [
+      "one is here, one can be fetched and one is gone",
+      [true, false, false],
+      { p1: { state: "fetching", received: 1, total: 2 }, p2: { state: "missing" } },
+      "Part of the audio is missing",
+      "Some of it isn't on this device or your Relay.",
+    ],
+    [
+      "two are here and one is gone",
+      [true, true, false],
+      { p2: { state: "missing" } },
+      "Part of the audio is missing",
+      "Some of it isn't on this device or your Relay.",
+    ],
+    [
+      "all are gone",
+      [false, false, false],
+      { p0: { state: "missing" }, p1: { state: "missing" }, p2: { state: "missing" } },
+      "Audio is missing",
+      "It isn't on this device or your Relay.",
+    ],
+  ])("says how much is missing when %s", async (_, here, answers, text, tooltip) => {
+    vi.mocked(commands.audioFilesExist).mockResolvedValue(here);
+    mockSyncInvoke(answers);
+    openCompleted(here.map((_, i) => makePart({ id: `p${i}`, part_index: i })));
+    render(
+      <TooltipProvider>
+        <NoteDetailView />
+      </TooltipProvider>,
+    );
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    const play = screen.getByRole("button", { name: "Audio unavailable" });
+    expect(play).toBeDisabled();
+    expect(play).toHaveAttribute("title", tooltip);
+  });
+
+  it.each([
+    ["with sync on", true],
+    ["with sync off", false],
+  ])("never names this device as the place of the audio, %s", async (_, syncEnabled) => {
+    vi.mocked(commands.audioFilesExist).mockResolvedValue([false]);
+    mockSyncInvoke({ p0: { state: "not_on_server" } });
+    openCompleted([makePart()]);
+    useAppStore.setState({
+      viewSession: makeSession({ status: "completed", recording_device_id: "ME" }),
+      syncStatus: syncStatus({
+        syncEnabled,
+        roster: [{ fingerprint: "ME", isSelf: true, pending: false, label: "MacBook", platform: null }],
+      }),
+    });
+    render(
+      <TooltipProvider>
+        <NoteDetailView />
+      </TooltipProvider>,
+    );
+    expect(await screen.findByText("Audio is not on this device")).toBeInTheDocument();
+    expect(screen.queryByText(/MacBook/)).not.toBeInTheDocument();
+  });
+
+  it("names the other device that recorded it, not as the place of the audio", async () => {
+    vi.mocked(commands.audioFilesExist).mockResolvedValue([false]);
+    mockSyncInvoke({ p0: { state: "not_on_server" } });
+    openCompleted([makePart()]);
+    render(
+      <TooltipProvider>
+        <NoteDetailView />
+      </TooltipProvider>,
+    );
+    expect(
+      await screen.findByText("Audio is not on this device. Recorded on Windows."),
+    ).toBeInTheDocument();
+  });
+
+  it("names no device when the one that recorded it is unknown (on_device re-probe state)", async () => {
     vi.mocked(commands.audioFilesExist).mockResolvedValue([false]);
     mockSyncInvoke({ p0: { state: "not_on_server" } });
     openCompleted([makePart()]);
@@ -839,11 +940,11 @@ describe("NoteDetailView audio auto-fetch (S3.5, honest player rendering)", () =
     // The source device hasn't uploaded yet: honest on-device copy (re-probed on the slow
     // cadence — the fetch self-starts when the upload lands).
     expect(
-      await screen.findByText("Audio is on another device"),
+      await screen.findByText("Audio is not on this device"),
     ).toBeInTheDocument();
   });
 
-  it("falls back to the disabled 'Audio is on <label>' bar when sync is OFF", async () => {
+  it("falls back to the disabled bar when sync is OFF", async () => {
     vi.mocked(commands.audioFilesExist).mockResolvedValue([false]);
     openCompleted([makePart()]);
     // Sync disabled → nothing to fetch from; the honest disabled bar remains, no fetch.
@@ -853,7 +954,7 @@ describe("NoteDetailView audio auto-fetch (S3.5, honest player rendering)", () =
         <NoteDetailView />
       </TooltipProvider>,
     );
-    expect(await screen.findByText("Audio is on Windows")).toBeInTheDocument();
+    expect(await screen.findByText("Audio is not on this device. Recorded on Windows.")).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Audio unavailable" }),
     ).toBeDisabled();
@@ -874,7 +975,7 @@ describe("NoteDetailView audio auto-fetch (S3.5, honest player rendering)", () =
         "/local/audio/s-remote.0.wav",
       ]),
     );
-    expect(screen.queryByText(/Audio is on/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Audio is not on this device/)).not.toBeInTheDocument();
     expect(prepareCalls()).toHaveLength(0);
   });
 });
@@ -911,7 +1012,7 @@ describe("NoteDetailView audio row — probe stability", () => {
     // …and not the fetch bar (no fetch is known to be needed yet).
     expect(screen.queryByText(/Fetching/)).not.toBeInTheDocument();
     expect(screen.queryByText(/click to fetch/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Audio is on/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Audio is not on this device/)).not.toBeInTheDocument();
     // The space is reserved instead, so nothing below it moves when it resolves.
     expect(audioRow()).not.toBeNull();
     expect(prepareCalls()).toHaveLength(0);
