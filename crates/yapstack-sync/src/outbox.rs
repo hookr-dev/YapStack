@@ -2012,6 +2012,7 @@ mod tests {
         let url = format!("http://{}", crate::transport::timeout_tests::silent_relay());
         let stop = std::sync::Arc::new(AtomicBool::new(false));
         let (done, finished) = std::sync::mpsc::channel();
+        let (begin, begun) = std::sync::mpsc::channel();
         let flag = std::sync::Arc::clone(&stop);
         std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
@@ -2024,6 +2025,7 @@ mod tests {
             let (sv, ev) = (SYNC_SCHEMA_VERSION as i32, CRSQLITE_ENGINE_VERSION as i32);
             let mut cycles = 0;
             while !flag.load(Ordering::SeqCst) {
+                let _ = begin.send(());
                 let report = runtime
                     .block_on(drain_once(
                         db.conn(),
@@ -2043,7 +2045,10 @@ mod tests {
             }
             let _ = done.send(cycles);
         });
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        // Asked during the first cycle, however slowly this machine gets there.
+        begun
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("the loop never began a cycle");
         stop.store(true, Ordering::SeqCst);
         let cycles = finished
             .recv_timeout(std::time::Duration::from_secs(20))
