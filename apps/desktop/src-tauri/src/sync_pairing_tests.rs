@@ -2037,12 +2037,12 @@ async fn asked_to_finish(relay: &Mutex<Relay>, times: usize) {
     panic!("N never asked {times} times");
 }
 
-/// Too many sign-ins from this network just now: N asks again, as late as the relay says, and the
-/// pairing goes on.
+/// Too many sign-ins from this network just now: N asks again, as late as the relay says but not
+/// sooner than after a second, and the pairing goes on.
 #[tokio::test]
 async fn a_busy_relay_is_asked_again() {
     let _slot = tests::SESSION_SLOT.lock().await;
-    for (retry_after, pauses) in [(None, [2, 4]), (Some(3), [3, 3])] {
+    for (retry_after, pauses) in [(None, [2, 4]), (Some(3), [3, 3]), (Some(0), [1, 1])] {
         let (at, relay, n) = added_with(|relay| {
             relay.busy = 2;
             relay.retry_after = retry_after;
@@ -2080,8 +2080,9 @@ async fn a_relay_that_stays_busy_ends_the_pairing_on_time() {
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(!n.is_finished(), "still has time");
         skew_clock(SESSION_LIMIT);
-        let ended = n.await.unwrap();
+        let ended = tokio::time::timeout(Duration::from_secs(10), n).await;
         skew_clock(Duration::ZERO);
+        let ended = ended.expect("N went on after its time was over").unwrap();
         assert_eq!(
             ended.err().unwrap().0,
             yapstack_sync_client::pairing::TIMED_OUT

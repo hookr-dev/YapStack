@@ -473,6 +473,8 @@ pub struct PairFinished {
 /// as long, up to [`LONGEST_BUSY_PAUSE`].
 const BUSY_PAUSE: Duration = Duration::from_secs(2);
 const LONGEST_BUSY_PAUSE: Duration = Duration::from_secs(15);
+/// The shortest pause, also when the relay says 0.
+const SHORTEST_BUSY_PAUSE: Duration = Duration::from_secs(1);
 
 /// Waits until the relay may be asked again, and stops when the person leaves or the pairing's time
 /// is over.
@@ -529,7 +531,8 @@ async fn pair_finish(
             .get(reqwest::header::RETRY_AFTER)
             .and_then(|v| v.to_str().ok()?.trim().parse().ok())
             .map(Duration::from_secs);
-        wait_while_busy(asked_for.unwrap_or(pause), deadline, cancelled).await?;
+        let wait = asked_for.unwrap_or(pause).max(SHORTEST_BUSY_PAUSE);
+        wait_while_busy(wait, deadline, cancelled).await?;
         pause = (pause * 2).min(LONGEST_BUSY_PAUSE);
     };
     if !resp.status().is_success() {
