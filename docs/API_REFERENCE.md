@@ -922,7 +922,7 @@ pub struct SignupResultDto { recovery_code: String, device_fingerprint: String }
 pub struct LoginBeginResultDto { salt_mismatch: bool }
 pub struct RelayProbeOk { engine_version: String, protocol_version: u32, latency_ms: u64, normalized_url: String, version_advisory: Option<VersionAdvisory> }
 pub enum RelayProbeError { Unreachable { raw }, TlsError { raw }, NotARelay { raw } }   // tagged `kind`, kebab-case
-pub enum AudioPreparePartDto { Ready { path }, Fetching { received, total }, Queued, NotOnServer, NoSpace { needed }, Unreachable, AuthExpired, VerificationFailed, Error { message } }   // tagged `state`, snake_case
+pub enum AudioPreparePartDto { Ready { path }, Fetching { received, total }, Queued, NotOnServer, Missing, NoSpace { needed }, Unreachable, AuthExpired, VerificationFailed, Error { message } }   // tagged `state`, snake_case
 pub struct AudioCacheStatsDto { bytes: u64, files: u64 }
 ```
 

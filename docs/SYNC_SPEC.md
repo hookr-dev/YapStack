@@ -982,7 +982,9 @@ dictation_history.id`.
   `already_exists` and reserves nothing for the same hash. If it says no, `GET /audio/part/{id}`
   gives the address where other devices would download the recording, and the app asks the storage
   there for one byte, without the sign-in token. That finds the file if the address names its hash
-  and its size is right. The second question is for relays that can't reach their own storage:
+  and its size is right. No file there is a no, also at the address of an earlier upload, which
+  alpha.15 and later give until they see the new one. If the earlier file is there, it can't be told
+  whether the new one arrived. The second question is for relays that can't reach their own storage:
   up to alpha.14 the relay looked at `MINIO_PUBLIC_ENDPOINT`, which by default is `localhost`, so
   its own container. States `pending → sealing →
   uploading → done | failed`; in-flight rows re-arm and failed rows retry at start and
@@ -1004,7 +1006,7 @@ dictation_history.id`.
   stay long for the next one.
 - **An upload that nobody can confirm** (no answer, or the storage refuses) also waits, but it isn't
   sent again, doesn't count as a try and never ends as failed: only the two questions are asked
-  again, also after **Retry**.
+  again. After **Retry** it is sent once more if they don't find it.
 - **After a restart** nothing is kept, so before it encrypts a recording that was sealed before, the
   app asks the second question for the hash in the queue. If the file is there, with the size that
   the recording has when sealed, it is `done`. If not, or if that can't be told, it is sealed and
@@ -1033,6 +1035,16 @@ dictation_history.id`.
   other uploads is there at that moment: a storage that lost everything may be the wrong one, and
   sending the library again would use up the quotas. Without that proof, or after a refusal, the
   check rests until the next confirmed upload or start.
+- **Audio that is nowhere is `missing`, not failed.** This needs proof from both sides. On this
+  device: the recording's folder is one it records into, can be read and doesn't list the file, and
+  there is no downloaded copy (a copy is uploaded instead). An unplugged disk or a folder without
+  permission proves nothing, and the recording fails as before. In
+  storage: the second question above finds no file, while it finds one of the 3 latest other
+  uploads. Here an upload from any time and device counts. A refusal proves nothing either. Only this device's own
+  queue is looked at, so a recording that another device still has to upload is never `missing`.
+  Settings counts these apart, without **Retry**, and a start doesn't try them. The app looks for
+  their files at each start and every 10 minutes, and queues one that is back. A relay restore
+  (§6.4.1) asks about them again.
 - Replacing a recording: a retry after a restart or a change seals afresh, so it has a new hash
   and nothing announces its PUT. The relay keeps serving the part's existing blob and holds the
   new one as pending (`audio_objects.pending_sha256`). It switches, and releases the old
@@ -1079,7 +1091,8 @@ A cache hit or a completed fetch registers the fetch-cache directory with the
 `audio-stream://` allow-list (`register_trusted_audio_dir`), which is how fetched audio
 becomes playable through the same protocol as locally recorded audio.
 Terminal states are distinct and honest: `not_on_server` (re-probed every 30 s, the
-fetch self-starts when the source device uploads), `unreachable`, `auth_expired`
+fetch self-starts when the source device uploads), `missing` (this device's upload queue
+says so, §7.2; no fetch and no re-probe), `unreachable`, `auth_expired`
 (self-healing via the drain's refresh), `no_space`, `verification_failed` (sticky
 until explicit retry), `error`. `audio_release_part` drops a still-queued part on
 navigate-away; an in-flight download completes into the cache. The cache is
