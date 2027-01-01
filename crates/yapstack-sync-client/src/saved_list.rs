@@ -1518,6 +1518,34 @@ mod tests {
         }
     }
 
+    /// A pairing that waits for Yes has taken no list, so a device on the saved one counts as
+    /// removed too, if it was removed before.
+    #[test]
+    fn a_waiting_pairing_compares_with_every_removed_device() {
+        let store = Flaky::default();
+        let (s, list) = signed(3, &[1, 2]);
+        let nothing_saved = saved_lists_for_pairing(&store, &s).unwrap();
+        assert_eq!(nothing_saved.counter, 3);
+        assert!(matches!(nothing_saved.removed, RemovedDevices::Nobody));
+
+        store_anchor(&store, &s, Some(&list)).unwrap();
+        let name = anchor_names(&s.server_url, &s.email).remove(0);
+        let mut a: AccountAnchor =
+            serde_json::from_str(&store.get(&name).unwrap().unwrap()).unwrap();
+        let gone = members_of(&signed(1, &[2]).1).remove(0);
+        a.removed = vec![gone.clone()];
+        store
+            .set(&name, &serde_json::to_string(&a).unwrap())
+            .unwrap();
+        let RemovedDevices::These(removed) = saved_lists_for_pairing(&store, &s).unwrap().removed
+        else {
+            panic!("a device was removed");
+        };
+        assert_eq!(removed, [gone.fingerprint.parse().unwrap()]);
+        let signed_in = saved_lists(&store, &s).unwrap();
+        assert!(matches!(signed_in.removed, RemovedDevices::Nobody));
+    }
+
     /// The device is on the furthest list this install took, so it doesn't count as removed there.
     /// That holds for a proven key only: with another one the person sees it marked.
     #[test]

@@ -324,7 +324,8 @@ fn staged_under_the_new_key(relay: &Arc<Mutex<Relay>>) -> SignedRoster {
     list
 }
 
-/// Each of these ends the pairing, and nothing that was here before it changes.
+/// Each of these ends the pairing, and nothing that was here before it changes. A new computer has
+/// no saved account, which would stop some of them too.
 #[tokio::test]
 async fn an_answer_that_fails_a_check_drops_the_record() {
     let _slot = tests::SESSION_SLOT.lock().await;
@@ -394,18 +395,28 @@ async fn an_answer_that_fails_a_check_drops_the_record() {
         }),
     ];
     for (name, make) in cases {
-        let (url, relay) = serve(relay_with_list());
-        staged_at(&url).await;
-        make(&relay, &url);
-        let anchor = anchor_now(&url);
-        assert_eq!(answer_yes().await, Err(YesStopped::PairAgain), "{name}");
-        settle().await;
-        assert!(load_staged().unwrap().is_none(), "{name}");
-        assert!(load_session().unwrap().is_none(), "{name}");
-        assert_eq!(identity_id(), None, "{name}");
-        assert_eq!(anchor_now(&url), anchor, "{name}");
-        assert_eq!(relay.lock().unwrap().signed_out, ["t-refresh-2"], "{name}");
-        finish();
+        for knows_account in [true, false] {
+            // What was removed is known from the saved account.
+            if !knows_account && name.starts_with("a removed device") {
+                continue;
+            }
+            let (url, relay) = serve(relay_with_list());
+            staged_at(&url).await;
+            if !knows_account {
+                saved_list::clear_account_anchor(&url, EMAIL).unwrap();
+            }
+            let name = format!("{name}, account known: {knows_account}");
+            make(&relay, &url);
+            let anchor = anchor_now(&url);
+            assert_eq!(answer_yes().await, Err(YesStopped::PairAgain), "{name}");
+            settle().await;
+            assert!(load_staged().unwrap().is_none(), "{name}");
+            assert!(load_session().unwrap().is_none(), "{name}");
+            assert_eq!(identity_id(), None, "{name}");
+            assert_eq!(anchor_now(&url), anchor, "{name}");
+            assert_eq!(relay.lock().unwrap().signed_out, ["t-refresh-2"], "{name}");
+            finish();
+        }
     }
 }
 
