@@ -2894,6 +2894,15 @@ stages or sends anything (`start_recovery` and `resend_missing` in `outbox.rs`).
 verify, it stops as in §16.5. Otherwise a device on a lost key with the same epoch would send its
 library again under that key.
 
+(Built for the start of the lanes: the sync loop asks `GET /account/keys` before its first cycle,
+and the audio lane waits for it. Until that succeeds the loop neither pushes nor pulls. A pull could
+move past changes that the device can't open yet, and the audio lane would seal under an old key. No
+answer is asked for again as after a failed pull, or as late as a 429 with `Retry-After` says. Sync
+stops only when the relay sent a list and the signature doesn't fit the key, the relay went back to
+an earlier key, or a change is refused. An account without a saved list on its first key, a relay
+without the route, and a list that is older or unreadable while the key fits are no reason to stop.
+While sync is stopped, the loop asks again every minute and as soon as a command ends the stop.)
+
 A **lower** epoch than the device's own, in a pull or in `key_epoch_stale`, is not a change to
 follow. The relay was restored from before the change (below). A sign-in in place is another matter:
 if another device repaired the relay and changed the key since, the new keyring proves this device's
@@ -2922,7 +2931,8 @@ counter, and its new numbers would be ones the relay already holds. One that doe
   removed. One entry per transaction, through the write turnstile. Schema, engine and capability
   levels stay;
 - or, if no key opens it, removed. The device decides this only after a **successful** `GET
-  /account/keys` whose keyring opened. Until then nothing is pushed, and pulls go on. In the same
+  /account/keys` whose keyring opened. Until then nothing is pushed, and nothing pulled: a pull
+  could move past changes that the device can't open yet. In the same
   transaction `relay_history::send_whole_library` is set, so the device reads the history once from
   the start and sends what the relay is missing. It MUST read the library in pieces.
   The rows are still in the database. The reseed path alone would not do: it walks only this
