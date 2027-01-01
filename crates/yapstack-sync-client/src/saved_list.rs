@@ -1565,6 +1565,96 @@ mod tests {
         assert!(matches!(signed_in.removed, RemovedDevices::Nobody));
     }
 
+    /// What a pairing checks, and then saves after Yes. Nobody is signed in.
+    fn pairs(store: &Flaky, (s, list): &NewSignIn) -> Result<(), PairedAccountRefused> {
+        check_paired_account_locked(store, s, list)?;
+        store_anchor(store, s, Some(list)).unwrap();
+        Ok(())
+    }
+
+    /// One saved key that the keyring doesn't prove is enough to stop, in either order.
+    #[test]
+    fn a_pairing_needs_the_proof_for_every_saved_key() {
+        let _turn = empty_cache();
+        let other = Some(B64.encode([1; 32]));
+        for unproven_first in [false, true] {
+            let store = Flaky::default();
+            pairs(&store, &signed(5, &[1, 2])).unwrap();
+            saved_under_another_spelling(&store, 4, |_| ());
+            let new = signed_with([6; 32], 1, &[(0, 9)], 6, &[1, 2]);
+            let (s, list) = &new;
+            assert_eq!(check_paired_account_locked(&store, s, list), Ok(()));
+
+            let name = &anchor_names(&s.server_url, &s.email)[usize::from(!unproven_first)];
+            let mut a: AccountAnchor =
+                serde_json::from_str(&store.get(name).unwrap().unwrap()).unwrap();
+            a.list_key = other.clone();
+            store
+                .set(name, &serde_json::to_string(&a).unwrap())
+                .unwrap();
+            assert_eq!(pairs(&store, &new), Err(PairedAccountRefused::Mismatch));
+        }
+    }
+
+    /// A proven key says nothing about the list that comes with it.
+    #[test]
+    fn a_pairing_with_a_proven_key_and_an_older_list_stops() {
+        let _turn = empty_cache();
+        let store = Flaky::default();
+        pairs(&store, &signed(5, &[1, 2])).unwrap();
+        let new = |counter| signed_with([6; 32], 1, &[(0, 9)], counter, &[1, 2]);
+        for (counter, why) in [(4, ListRefused::Older), (5, ListRefused::Different)] {
+            let told = pairs(&store, &new(counter));
+            assert_eq!(told, Err(PairedAccountRefused::List(why)));
+        }
+        pairs(&store, &new(6)).unwrap();
+    }
+
+    /// CRYPTO_SPEC §16.2: a removed computer (3) added this one (1) with an account of its making.
+    /// Then the person pairs with their own computer (2), or signs in with the password.
+    #[test]
+    fn after_a_removed_computer_added_this_one_the_real_account_is_checked() {
+        let _turn = empty_cache();
+        use ListRefused::{BringsBackRemoved, Older, OtherKey};
+        let own_key = || signed_with([7; 32], 1, &[(0, 9)], 6, &[1, 2, 3]);
+        let with_it = || signed(6, &[1, 2, 3]);
+        let without_it = || signed(6, &[1, 3]);
+        // The made-up account, the counter of the real list, why it stops, and whether the person
+        // must confirm separately.
+        type Case = (fn() -> NewSignIn, u64, Option<(ListRefused, bool)>);
+        let cases: [Case; 6] = [
+            (own_key, 5, Some((OtherKey, true))),
+            (own_key, 9, Some((OtherKey, true))),
+            (with_it, 5, Some((Older, false))),
+            (with_it, 9, None),
+            (without_it, 5, Some((Older, true))),
+            (without_it, 9, Some((BringsBackRemoved, true))),
+        ];
+        for (n, (made_up, counter, stop)) in cases.into_iter().enumerate() {
+            let store = Flaky::default();
+            pairs(&store, &signed(4, &[1, 2])).unwrap();
+            pairs(&store, &made_up()).unwrap();
+            let real = signed_with(K5, 1, &[(0, 9)], counter, &[1, 2]);
+            let Some((why, separately)) = stop else {
+                let (s, list) = &real;
+                assert_eq!(check_paired_account_locked(&store, s, list), Ok(()));
+                takes(&store, &real).unwrap();
+                sign_out(&store);
+                continue;
+            };
+            let refused = match why {
+                OtherKey => PairedAccountRefused::Mismatch,
+                why => PairedAccountRefused::List(why),
+            };
+            assert_eq!(pairs(&store, &real), Err(refused), "case {n}");
+            stops(&store, &real, why.sentence(), true);
+            assert_eq!(accept_refused_list(false).is_err(), separately, "case {n}");
+            accept_refused_list(true).unwrap();
+            takes(&store, &real).unwrap();
+            sign_out(&store);
+        }
+    }
+
     /// The device is on the furthest list this install took, so it doesn't count as removed there.
     /// That holds for a proven key only: with another one the person sees it marked.
     #[test]

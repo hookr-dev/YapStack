@@ -2485,10 +2485,12 @@ the app derives the list key from the vault key it was given:
 - **Different:** `wrapped_keyring` (§16.3), which comes with the sign-in answer, MUST open under the
   new key and contain an entry whose key gives the anchor's `list_key`. Only a device that held the
   earlier key can have made it. An entry with the anchor's epoch and another key proves nothing. The
-  proof is enough whatever the numbers are, also when the new epoch is the anchor's or a lower one:
-  the new key came through a wrap that only the password or the recovery code opens. Following a
-  change without a sign-in still stops at a lower epoch (§16.9). A proven key with an older list
-  gets the prompt of §7.4 about that list.
+  proof is enough whatever the numbers are, also when the new epoch is the anchor's or a lower one.
+  At a password or recovery sign-in the new key came through a wrap that only the password or the
+  recovery code opens. At pairing it came from the other computer, and a lower number is no warning
+  there: whoever can make such a keyring can pick a higher number just as well. Following a
+  change without a sign-in still stops at a lower epoch (§16.9). With an older list, a proven key
+  gets the prompt of §7.4 about that list at a sign-in, and pairing stops.
 - **Different, without that proof:** pairing stops. A password or recovery sign-in shows the restore
   prompt of §7.4, always with the separate confirmation, whatever the epochs and counters are. If
   the user accepts, the install opens a key-change record with `hold` (§16.8) and pushes nothing
@@ -2511,9 +2513,17 @@ wherever there is an anchor.
   stops both is the question in step 14, and the list rules of §7.4, which the proof doesn't replace.
 - *What is different afterwards:* when the user signs in to the real account with the password, its
   keyring has the anchor's key, but not one that the removed device made. So after a handed-over
-  anchor's key the sign-in goes on, or asks about an older list (§7.4). After a key the removed device
-  made, the real account is the one without proof, and the user gets the restore prompt. Before step 7
-  a device that is still signed in stops instead (§16.12).
+  anchor's key the sign-in goes on, or asks about an older list or a removed device (§7.4). After a
+  key the removed device made, the real account is the one without proof, and the user gets the
+  restore prompt. Before step 7 a device that is still signed in stops instead (§16.12).
+- *When the user signs out and pairs with the real computer instead,* pairing has no prompt, so where
+  the password sign-in asks, it stops:
+
+  | The removed device gave N | Pairing with the real computer | The password sign-in |
+  |---|---|---|
+  | A key of its own | Always stops, also with a newer list | The restore prompt |
+  | The anchor's key, and a list with the real computer | Goes on, or stops if the real list is older, or another one at the same counter | Goes on, or asks about that list |
+  | The anchor's key, and a list without the real computer, which N knew | Stops, also with a newer list: for N, the user's own computer was removed | Asks about the removed device, with the separate confirmation |
 
 | The keyring of the sign-in answer | N |
 |---|---|
@@ -2522,6 +2532,7 @@ wherever there is an anchor.
 | Is an older one | It is sealed under an earlier key, so it doesn't open |
 | Doesn't open, or is missing above epoch 0 | Stops, with or without an anchor |
 | Is missing at epoch 0 | There are no earlier keys. Another key in the anchor stops it |
+| Is there at epoch 0 | It must open, and is a proof like any other if it has the anchor's key |
 
 Every stop comes before N stages anything. N ends its sign-in, and its anchors stay as they were.
 
@@ -3076,7 +3087,9 @@ place of the trust-model test of §15.13.
    restore and another key change: after the update it accepts, changes the key and syncs again,
    and loses nothing.
    When pairing stops because another key isn't proven, it still says "Make a new code", which doesn't
-   help. With the prompt it MUST point to the password sign-in instead.
+   help. With the prompt it MUST point to the password sign-in instead. The sentences that end in
+   "Nothing was changed" MUST change with it: at pairing that is true only on this computer, because
+   the other one has already added it to the list.
    The prompt MUST also appear on a signed-in device when the list brings back a device this one saw
    removed. It names that device and needs the separate confirmation of §7.4; nothing accepts it
    automatically. A removed computer that is approved again keeps its key, so a device that slept
