@@ -87,6 +87,8 @@ struct KeyAnswer {
     body: String,
     /// It is given again, until the test takes it away.
     stays: bool,
+    /// The account's key changes to this number right after the answer.
+    then_changes_to: Option<u32>,
 }
 
 fn key_answer(status: &'static str, body: impl ToString) -> KeyAnswer {
@@ -95,6 +97,7 @@ fn key_answer(status: &'static str, body: impl ToString) -> KeyAnswer {
         header: "",
         body: body.to_string(),
         stays: false,
+        then_changes_to: None,
     }
 }
 
@@ -241,6 +244,9 @@ fn answer(sock: TcpStream, relay: &Shared) -> std::io::Result<()> {
                 Some(_) => relay.keys.pop_front().unwrap(),
                 None => key_answer("404 Not Found", r#"{"code":"not_found","message":""}"#),
             };
+            if let Some(epoch) = answer.then_changes_to {
+                relay.key_epoch = epoch;
+            }
             drop(relay);
             return write!(
                 sock.get_mut(),
@@ -1112,19 +1118,35 @@ fn after_a_change(url: &str) -> (&'static Renewal, Session) {
 /// The relay's list and keys after the account's key changed from [`KEY`] to [`NEW_KEY`]. With
 /// `envelope`, for this device that hasn't followed yet.
 fn changed(envelope: bool) -> KeyAnswer {
+    changed_to(1, envelope)
+}
+
+fn key_number(epoch: u32) -> [u8; 32] {
+    match epoch {
+        0 => KEY,
+        1 => NEW_KEY,
+        _ => [10 + epoch as u8; 32],
+    }
+}
+
+/// The same after the change to key number `epoch` from the one before it.
+fn changed_to(epoch: u32, envelope: bool) -> KeyAnswer {
     let mut keyring = Keyring::new();
-    keyring.add(0, &KEY);
+    for earlier in 0..epoch {
+        keyring.add(earlier, &key_number(earlier));
+    }
     let account = TENANT.as_bytes();
-    let mut answer = list_signed_with(&NEW_KEY, 1);
-    answer["wrapped_keyring"] = json!(B64.encode(keyring.seal(&NEW_KEY, account, 1).unwrap()));
+    let (before, key) = (epoch - 1, key_number(epoch));
+    let mut answer = list_signed_with(&key, epoch);
+    answer["wrapped_keyring"] = json!(B64.encode(keyring.seal(&key, account, epoch).unwrap()));
     if envelope {
         let me = Recipient {
             client_id: THIS_DEVICE.as_bytes(),
             public_key: &this_devices_key(),
         };
-        let sealed = seal_envelope(account, 0, &KEY, &NEW_KEY, &me).unwrap();
+        let sealed = seal_envelope(account, before, &key_number(before), &key, &me).unwrap();
         answer["envelopes"] = json!([{
-            "from_epoch": 0, "to_epoch": 1, "envelope": B64.encode(sealed),
+            "from_epoch": before, "to_epoch": epoch, "envelope": B64.encode(sealed),
         }]);
     }
     key_answer("200 OK", answer)
@@ -1161,8 +1183,12 @@ fn key_checks(relay: &Shared) -> Vec<Instant> {
 }
 
 fn is_on_the_new_key(this: &ThisDevice) -> bool {
+    is_on_key(this, 1)
+}
+
+fn is_on_key(this: &ThisDevice, epoch: u32) -> bool {
     let saved = load_session(this.store).unwrap().unwrap();
-    saved.epoch == 1 && saved.vault_key_b64 == B64.encode(NEW_KEY)
+    saved.epoch == epoch && saved.vault_key_b64 == B64.encode(key_number(epoch))
 }
 
 /// Nobody notices: no error, and no wait for the loop's next turn.
@@ -1205,6 +1231,109 @@ fn a_change_met_after_a_renewal_is_followed_too() {
     cycle_until("lanes", key_lets_lanes_run);
     assert_eq!(relay.lock().unwrap().times("/auth/refresh"), 1);
     assert_eq!(DRAIN_HEALTH.get(), DrainHealth::Ok);
+}
+
+/// The key can change between the check and the cycle right after it. That is no contradiction,
+/// however often the relay gave no answer before.
+#[test]
+fn a_change_right_after_the_check_is_followed() {
+    for failed_asks in 0..4 {
+        let alone = alone();
+        let mut keys = vec![key_answer("503 Service Unavailable", ""); failed_asks];
+        keys.extend([
+            KeyAnswer {
+                then_changes_to: Some(1),
+                ..right_key()
+            },
+            changed(true),
+            KeyAnswer {
+                stays: true,
+                ..changed(false)
+            },
+        ]);
+        let (url, _relay) = serve(Relay {
+            keys: keys.into(),
+            ..normal()
+        });
+        let this = start(alone, &url, "access");
+        cycle_until("followed", || {
+            assert_eq!(key_stop(), None, "after {failed_asks} failed asks");
+            is_on_the_new_key(&this) && up_to_date()
+        });
+        assert_eq!(DRAIN_HEALTH.get(), DrainHealth::Ok);
+    }
+}
+
+/// As when several devices are removed one after the other: the next change comes before the cycle
+/// after each check.
+#[test]
+fn changes_close_together_are_all_followed() {
+    let (this, _, relay) = running(normal());
+    {
+        let mut relay = relay.lock().unwrap();
+        relay.key_epoch = 1;
+        let then = |epoch, next| KeyAnswer {
+            then_changes_to: next,
+            ..changed_to(epoch, true)
+        };
+        relay.keys = [then(1, Some(2)), then(2, Some(3)), then(3, None)].into();
+    }
+    cycle_until("followed", || {
+        assert_eq!(key_stop(), None);
+        is_on_key(&this, 3) && key_lets_lanes_run() && up_to_date()
+    });
+    assert_eq!(DRAIN_HEALTH.get(), DrainHealth::Ok);
+    assert_eq!(key_checks(&relay).len(), 1 + 3);
+}
+
+/// Two contradictions with a cycle between them in which the relay agreed are not "keeps naming".
+#[test]
+fn a_cycle_that_agrees_ends_the_run_of_contradictions() {
+    let then = |epoch| KeyAnswer {
+        then_changes_to: Some(epoch),
+        ..right_key()
+    };
+    let alone = alone();
+    let (url, relay) = serve(Relay {
+        keys: [then(1), then(0)].into(),
+        ..normal()
+    });
+    let _this = start(alone, &url, "access");
+    for checks in [2, 4] {
+        cycle_until("they agree", || {
+            assert_eq!(key_stop(), None);
+            key_checks(&relay).len() == checks && key_lets_lanes_run() && up_to_date()
+        });
+        let mut relay = relay.lock().unwrap();
+        relay.key_epoch = 1;
+        relay.keys = [right_key(), then(0)].into();
+    }
+}
+
+/// The relay answered, so only the stop is shown, whichever request led to it.
+#[test]
+fn a_stop_ends_the_error_of_failed_asks() {
+    let agreeing = KeyAnswer {
+        stays: true,
+        ..right_key()
+    };
+    for (answer, named, stop) in [
+        (another_key(), 0, KeyStopKind::ListDoesntFit),
+        (agreeing, 1, KeyStopKind::NotConfirmed),
+    ] {
+        let alone = alone();
+        let no_answer = key_answer("503 Service Unavailable", "");
+        let (url, _relay) = serve(Relay {
+            keys: [no_answer.clone(), no_answer, answer].into(),
+            key_epoch: named,
+            ..normal()
+        });
+        let _this = start(alone, &url, "access");
+        wait_until("the error", || DRAIN_HEALTH.get() != DrainHealth::Ok);
+        cycle_until("only the stop", || {
+            key_stop() == Some(stop) && DRAIN_HEALTH.get() == DrainHealth::Ok
+        });
+    }
 }
 
 /// A relay can name another number in every page than the one it gives the key for. After two
