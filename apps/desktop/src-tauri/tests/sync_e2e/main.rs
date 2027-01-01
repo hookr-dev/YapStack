@@ -48,10 +48,9 @@ fn main() -> ExitCode {
 }
 
 /// Whether to run a scenario: all of them if nothing is `wanted`, else those whose name contains
-/// one of the words. One the app can't pass yet needs a word that starts with `key-change`.
-fn chosen(name: &str, waits: bool, wanted: &[String]) -> bool {
-    let asked = |w: &String| name.contains(w.as_str()) && (!waits || w.starts_with("key-change"));
-    (wanted.is_empty() && !waits) || wanted.iter().any(asked)
+/// one of the words.
+fn chosen(name: &str, wanted: &[String]) -> bool {
+    wanted.is_empty() || wanted.iter().any(|w| name.contains(w.as_str()))
 }
 
 fn run(address: &str, wanted: &[String]) -> Result<bool, String> {
@@ -61,10 +60,8 @@ fn run(address: &str, wanted: &[String]) -> Result<bool, String> {
     println!("isolation: a device that opens a path outside its folder is killed");
 
     let mut reports = Vec::new();
-    let all = scenarios::ALL.iter().map(|s| (s, false));
-    let waiting = key_change::WAITING.iter().map(|s| (s, true));
-    for ((name, scenario), waits) in all.chain(waiting) {
-        if !chosen(name, waits, wanted) {
+    for (name, scenario) in scenarios::ALL {
+        if !chosen(name, wanted) {
             continue;
         }
         println!("\n== {name}");

@@ -61,6 +61,7 @@ use tauri::{Emitter, Manager, State};
 use uuid::Uuid;
 
 use yapstack_common::auth::{DevicesResponse, RosterUploadRequest};
+use yapstack_crypto::audio_stream::{AudioIdentity, AudioKeys};
 use yapstack_crypto::roster::{self, RosterDeviceEntry, SignedRoster};
 use yapstack_sync::conversion::live_is_crr_prepared;
 use yapstack_sync::transport::SyncTransport;
@@ -72,7 +73,7 @@ use yapstack_sync_client::device_list::*;
 pub use yapstack_sync_client::drain::SyncRuntimeState;
 use yapstack_sync_client::drain::*;
 use yapstack_sync_client::identity::*;
-use yapstack_sync_client::key_check::key_lets_lanes_run;
+use yapstack_sync_client::key_check::{key_lets_lanes_run, key_was_refused};
 use yapstack_sync_client::key_stop::*;
 use yapstack_sync_client::keys::*;
 use yapstack_sync_client::library::{ad_hoc_conn, fetch_cache_dir};
@@ -977,7 +978,7 @@ pub fn start_drain_if_enabled(
     db_service: &crate::db_service::DbServiceState,
 ) {
     let (app, db) = (app.clone(), live_db.to_path_buf());
-    start_saved_sync(live_db, runtime, db_service, move |session, vault_key| {
+    start_saved_sync(live_db, runtime, db_service, move |session| {
         spawn_drain(
             applied_announcer(app.clone()),
             session_running(app.clone()),
@@ -985,8 +986,6 @@ pub fn start_drain_if_enabled(
             db,
             session.server_url,
             session.bearer,
-            vault_key,
-            session.epoch,
             session.tenant_id,
             session.client_id,
         )
@@ -1003,7 +1002,7 @@ fn start_saved_sync(
     live_db: &Path,
     runtime: &SyncRuntimeState,
     db_service: &crate::db_service::DbServiceState,
-    spawn: impl FnOnce(Session, [u8; 32]) -> Result<DrainHandle, String> + Send + 'static,
+    spawn: impl FnOnce(Session) -> Result<DrainHandle, String> + Send + 'static,
 ) {
     let stops_seen = runtime.lock().unwrap_or_else(|e| e.into_inner()).stops;
     let (live_db, runtime, db_service) =
@@ -1060,18 +1059,15 @@ fn start_with_session(
     stops_seen: u64,
     db_service: &crate::db_service::DbServiceState,
     session: Session,
-    spawn: impl FnOnce(Session, [u8; 32]) -> Result<DrainHandle, String>,
+    spawn: impl FnOnce(Session) -> Result<DrainHandle, String>,
 ) {
     if !session.sync_enabled {
         return;
     }
-    let vault_key = match session.vault_key() {
-        Ok(k) => k,
-        Err(e) => {
-            tracing::error!("sync: {e}");
-            return;
-        }
-    };
+    if let Err(e) = session.vault_key() {
+        tracing::error!("sync: {e}");
+        return;
+    }
     // Already-enabled migration (A3): if this device is enabled but the live DB is not
     // yet CRR (old copy architecture, or enabled before this build), run the cutover
     // ONCE now — same backup + rollback discipline as the Enable button.
@@ -1109,7 +1105,7 @@ fn start_with_session(
         tracing::error!("sync: account-binding reconcile failed at boot; drain not started: {e}");
         return;
     }
-    match spawn(session, vault_key) {
+    match spawn(session) {
         Ok(handle) => rt.drain = Some(handle),
         Err(e) => tracing::error!("sync: drain spawn failed at boot: {e}"),
     }
@@ -1145,8 +1141,6 @@ fn spawn_drain(
     sync_db: PathBuf,
     server_url: String,
     bearer: String,
-    vault_key: [u8; 32],
-    epoch: u32,
     tenant_id: Uuid,
     client_id: Uuid,
 ) -> Result<DrainHandle, String> {
@@ -1156,16 +1150,7 @@ fn spawn_drain(
         announce,
         move || {
             let (sync_db, server_url, bearer) = audio;
-            spawn_audio_uploader(
-                session_running,
-                app_audio,
-                sync_db,
-                server_url,
-                bearer,
-                vault_key,
-                epoch,
-                tenant_id,
-            )
+            spawn_audio_uploader(session_running, app_audio, sync_db, server_url, bearer)
         },
         sync_db,
         server_url,
@@ -1407,6 +1392,16 @@ fn publish_audio_lane_to(
     });
 }
 
+/// What the saved sign-in encrypts recordings with.
+fn saved_seal_context() -> Option<yapstack_sync::audio::AudioSealContext> {
+    let session = load_session().ok()??;
+    Some(yapstack_sync::audio::AudioSealContext {
+        vault_key: session.vault_key().ok()?,
+        tenant_id: *session.tenant_id.as_bytes(),
+        epoch: session.epoch,
+    })
+}
+
 /// Spawn the audio-upload lane on its own OS thread with a current-thread runtime (the
 /// `rusqlite::Connection` and the `!Send` `drain_one` future never leave it — same pattern
 /// as the changeset drain). At start it sweeps orphaned seal temps (A3), re-arms crashed +
@@ -1415,18 +1410,14 @@ fn publish_audio_lane_to(
 /// counts to the status cell. It NEVER refreshes the token itself — it reloads the bearer
 /// the changeset drain persisted when it is near expiry (two independent refreshers would
 /// race reuse-detection, T009).
-#[allow(clippy::too_many_arguments)]
 fn spawn_audio_uploader(
     session_running: impl Fn() -> bool + Send + 'static,
     app_audio: Option<PathBuf>,
     sync_db: PathBuf,
     server_url: String,
     bearer: String,
-    vault_key: [u8; 32],
-    epoch: u32,
-    tenant_id: Uuid,
 ) -> Result<(Arc<AtomicBool>, std::thread::JoinHandle<()>), String> {
-    use yapstack_sync::audio::{self, AudioSealContext, DrainStep, Uploader};
+    use yapstack_sync::audio::{self, DrainStep, Uploader};
     let shutdown = Arc::new(AtomicBool::new(false));
     let stop = shutdown.clone();
     let join = std::thread::Builder::new()
@@ -1503,11 +1494,6 @@ fn spawn_audio_uploader(
                     Err(e) => tracing::warn!("audio backfill walk failed: {e}"),
                 }
             }
-            let ctx = AudioSealContext {
-                vault_key,
-                tenant_id: *tenant_id.as_bytes(),
-                epoch,
-            };
             let transport = HttpTransport::new(server_url, bearer.clone());
             let mut current_bearer = bearer;
             let mut uploader = Uploader::new(Box::new(volume_free_space));
@@ -1543,6 +1529,10 @@ fn spawn_audio_uploader(
                             }
                         }
                     }
+                    // The key can change between two recordings (CRYPTO_SPEC §16.9).
+                    let Some(ctx) = saved_seal_context() else {
+                        break;
+                    };
                     let dirs = recording_dirs(app_audio.as_deref(), conn);
                     match upload_next_recording(
                         &mut uploader,
@@ -1594,6 +1584,13 @@ fn spawn_audio_uploader(
                             );
                             retrying = true;
                             wait = pause;
+                            break;
+                        }
+                        Ok(DrainStep::OtherKey { part_id }) => {
+                            tracing::info!(
+                                "audio upload of part {part_id} waits for the account's new key"
+                            );
+                            key_was_refused();
                             break;
                         }
                         Err(e) => {
@@ -2080,8 +2077,6 @@ pub async fn sync_enable(
                 db_path,
                 current.server_url.clone(),
                 current.bearer.clone(),
-                current.vault_key()?,
-                current.epoch,
                 current.tenant_id,
                 current.client_id,
             )?;
@@ -2876,8 +2871,8 @@ pub fn audio_prepare_part(
     // permit is free, else FIFO after a running fetch finishes) it spawns the ONE download
     // worker thread (a 599 MB download must not block the command runtime). Every started
     // worker calls `task_finished` exactly once so the global cap (2) frees correctly.
-    let vault_key = session.vault_key()?;
-    let id = yapstack_crypto::audio_stream::AudioIdentity {
+    let (vault_key, older) = (session.vault_key()?, session.keyring()?);
+    let id = AudioIdentity {
         tenant_id: *session.tenant_id.as_bytes(),
         session_id: uuid16(&session_id)?,
         part_id: uuid16(&part_id)?,
@@ -2918,7 +2913,10 @@ pub fn audio_prepare_part(
                 let probe = |p: &Path| volume_free_space(p);
                 let result = rt.block_on(yapstack_sync::audio::fetch_blob_to_cache(
                     &transport,
-                    &vault_key,
+                    AudioKeys {
+                        current: &vault_key,
+                        older: Some(&older),
+                    },
                     &id,
                     &part_for_worker,
                     &temp_dir,
@@ -4719,7 +4717,9 @@ mod tests {
         }
         let mut body = vec![0; length];
         sock.read_exact(&mut body).unwrap();
-        (head, String::from_utf8(body).unwrap())
+        // An uploaded file isn't text.
+        let body = String::from_utf8(body).unwrap_or_else(|e| B64.encode(e.into_bytes()));
+        (head, body)
     }
 
     fn write_reply(sock: &mut std::net::TcpStream, status: &str, body: &str) {
@@ -5029,6 +5029,8 @@ mod tests {
             away: bool,
             /// Its answer about a recording.
             recordings: (&'static str, serde_json::Value),
+            /// The latest file in its storage, which it then has for every recording.
+            stored: Option<Vec<u8>>,
         }
 
         /// The first `refused` renewed tokens are refused once a push or pull has used them
@@ -5148,6 +5150,9 @@ mod tests {
                         "contiguous": true,
                         "per_client": [],
                     }),
+                    "/audio/presign" if self.stored.is_some() => json!({
+                        "already_exists": true, "object_key": "", "content_length": 0,
+                    }),
                     "/audio/presign" => return self.recordings.clone(),
                     // It has no list of the account, so the first key is still the account's.
                     "/account/keys" => {
@@ -5178,6 +5183,12 @@ mod tests {
                     });
                     let mut relay = shared.lock().unwrap();
                     relay.asked.push(path.clone());
+                    if path == "/storage" {
+                        relay.stored = Some(B64.decode(&body).unwrap());
+                        drop(relay);
+                        write_reply(sock.get_mut(), "200 OK", "");
+                        continue;
+                    }
                     let token = relay.token;
                     if let (Some(renewals), "/auth/refresh") = (&mut relay.renewals, &*path) {
                         let (status, body) = renewals.renew();
@@ -5272,8 +5283,6 @@ mod tests {
                 path.to_path_buf(),
                 session.server_url.clone(),
                 session.bearer.clone(),
-                [1; 32],
-                0,
                 session.tenant_id,
                 session.client_id,
             )
@@ -5379,6 +5388,7 @@ mod tests {
                 renewals: None,
                 away: false,
                 recordings: ("404 Not Found", serde_json::json!({})),
+                stored: None,
             }
         }
 
@@ -5680,6 +5690,71 @@ mod tests {
             clear_session().unwrap();
         }
 
+        /// The relay refuses a recording for its key's number. It isn't marked as failed, and the
+        /// sync loop asks which key the account has.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_recording_refused_for_its_key_waits_and_has_the_keys_compared() {
+            let _slot = SESSION_SLOT.lock().await;
+            let (mut this, relay, _) = pausing().await;
+            {
+                let mut relay = relay.lock().unwrap();
+                relay.recordings = (
+                    "409 Conflict",
+                    serde_json::json!({
+                        "code": "key_epoch_stale", "message": "", "vault_key_epoch": 1,
+                    }),
+                );
+                relay.asked.clear();
+            }
+            UPLOAD_WAKES.retry();
+            let started = Instant::now();
+            let keys = |relay: &Relay| relay.asked.iter().any(|p| p == "/account/keys");
+            while !keys(&relay.lock().unwrap()) {
+                assert!(started.elapsed() < Duration::from_secs(5), "never compared");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert_eq!(asked_about_recordings(&relay.lock().unwrap()), 1);
+            let lane = AUDIO_LANE.get();
+            assert_eq!((lane.failed, lane.outstanding), (0, 1));
+            this.drain.stop();
+        }
+
+        /// The key changes while the uploader runs and has a recording encrypted under the old one.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn the_uploader_encrypts_with_the_key_of_the_saved_sign_in() {
+            const NEW_KEY: [u8; 32] = [2; 32];
+            let _slot = SESSION_SLOT.lock().await;
+            let (mut this, relay, _) = pausing().await;
+            let mut session = load_session().unwrap().unwrap();
+            session.vault_key_b64 = B64.encode(NEW_KEY);
+            relay.lock().unwrap().recordings = (
+                "200 OK",
+                serde_json::json!({
+                    "already_exists": false,
+                    "upload_url": format!("{}/storage", session.server_url),
+                    "object_key": "",
+                    "content_length": 0,
+                }),
+            );
+            store_session(&session).unwrap();
+            cycle_until(&relay, "compared again", |_| key_lets_lanes_run()).await;
+            UPLOAD_WAKES.retry();
+            cycle_until(&relay, "uploaded", |r| r.stored.is_some()).await;
+
+            let id = AudioIdentity {
+                tenant_id: *session.tenant_id.as_bytes(),
+                session_id: uuid16("22222222222222222222222222222222").unwrap(),
+                part_id: uuid16("11111111111111111111111111111111").unwrap(),
+                epoch: 0,
+            };
+            let sent = relay.lock().unwrap().stored.clone().unwrap();
+            let mut sound = Vec::new();
+            yapstack_crypto::audio_stream::open_blob(&NEW_KEY, &id, &sent[..], &mut sound).unwrap();
+            assert_eq!(sound, [0; 64]);
+            this.drain.stop();
+        }
+
         fn renewals(relay: &Shared) -> usize {
             let relay = relay.lock().unwrap();
             relay.asked.iter().filter(|p| *p == "/auth/refresh").count()
@@ -5790,7 +5865,7 @@ mod tests {
             let started = Arc::new(std::sync::atomic::AtomicU64::new(0));
             for _ in 0..times {
                 let (db, started) = (path.clone(), started.clone());
-                start_saved_sync(&path, &runtime, &svc, move |s, vault_key| {
+                start_saved_sync(&path, &runtime, &svc, move |s| {
                     started.fetch_add(1, Ordering::SeqCst);
                     spawn_drain(
                         |_| {},
@@ -5799,8 +5874,6 @@ mod tests {
                         db,
                         s.server_url,
                         s.bearer,
-                        vault_key,
-                        s.epoch,
                         s.tenant_id,
                         s.client_id,
                     )
@@ -5851,7 +5924,7 @@ mod tests {
             storage_readable(false);
             let runtime = SyncRuntimeState::default();
             let db = path.clone();
-            start_saved_sync(&path, &runtime, &svc, move |s, vault_key| {
+            start_saved_sync(&path, &runtime, &svc, move |s| {
                 spawn_drain(
                     |_| {},
                     || false,
@@ -5859,8 +5932,6 @@ mod tests {
                     db,
                     s.server_url,
                     s.bearer,
-                    vault_key,
-                    s.epoch,
                     s.tenant_id,
                     s.client_id,
                 )
@@ -6171,7 +6242,7 @@ mod tests {
             store_session(&session_with(url)).unwrap();
             let runtime = SyncRuntimeState::default();
             let db = path.clone();
-            start_saved_sync(&path, &runtime, &svc, move |s, vault_key| {
+            start_saved_sync(&path, &runtime, &svc, move |s| {
                 spawn_drain(
                     |_| {},
                     || false,
@@ -6179,8 +6250,6 @@ mod tests {
                     db,
                     s.server_url,
                     s.bearer,
-                    vault_key,
-                    s.epoch,
                     s.tenant_id,
                     s.client_id,
                 )

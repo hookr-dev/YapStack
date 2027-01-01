@@ -2893,6 +2893,8 @@ relay keeps naming another number than the one it gives the key for, sync stops:
 for a relay that went back if the named number is lower, and otherwise with the one for a change that
 couldn't be confirmed.) The
 audio lane pauses on `key_epoch_stale`, marks no upload as failed, and goes on after the adoption.
+(Built: it takes key and number together from the saved sign-in, before each recording. A file
+encrypted earlier under another key is encrypted again. One that the storage already has is not.)
 The device verifies the current list under its key when the sync lanes start, before its first push,
 **and when the relay no longer has the history it knows** (`relay_history.rs`), before the recovery
 stages or sends anything (`start_recovery` and `resend_missing` in `outbox.rs`). If the list doesn't
@@ -3087,10 +3089,10 @@ place of the trust-model test of §15.13.
    signed-in device at epoch 0 that holds no earlier key, and only there: it has no newer key to
    lose.
    **Level 2 may be claimed only when these end-to-end scenarios pass** (`key_change.rs` of
-   `sync_e2e`; the build fails otherwise while one still waits): `key-change-online`, `-offline`,
+   `sync_e2e`): `key-change-online`, `-offline`,
    `-lost-answer`, `-recording`, `-list-fetch`, `-waiting-device`, `-turning-on`,
-   `-removed-device`, `-killed`, `-relay-restored`, `-pairing` and `-paired-after`. (All but
-   `-recording` pass.)
+   `-removed-device`, `-killed`, `-relay-restored`, `-pairing` and `-paired-after`.
+   (Built: all pass.)
    An app that follows the key must also send its number with every upload (§16.6). Otherwise the
    relay takes it for 0 and refuses every push with `key_epoch_stale`, sealed again or not. The
    number comes from the key the content is sealed under, never from elsewhere: the relay can't

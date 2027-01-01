@@ -384,7 +384,7 @@ Add `-- recording` to run only the scenarios with that word in their name; they 
 - **The pairing scenarios** (`pairing.rs`) wait when the relay's limits for one address are used up. Only with `sync-e2e` does the app make a pairing code for a relay on this computer.
 - **A wait that runs out on a busy machine proves nothing.** Run that scenario again by itself.
 
-**Changing the account's key.** The `key-change-*` scenarios (`key_change.rs`) run with the others, except `key-change-recording`. It waits for the recording lane to follow a key change (CRYPTO_SPEC §16.12, step 6), so it runs only when a word that starts with `key-change` is given. What the shared client and the sync engine do is also tested without the app.
+**Changing the account's key.** The `key-change-*` scenarios (`key_change.rs`) run with the others. What the shared client and the sync engine do is also tested without the app.
 
 These tests sign in and change keys more often than a relay allows by default, and the compose relay can't raise its limits. Start one from source, with the Postgres of [the server integration tests](#running-the-server-integration-tests-locally):
 
