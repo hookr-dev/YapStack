@@ -2496,6 +2496,10 @@ addedDevices: AddedDevice[];
  */
 keyStop: KeyStopDto | null;
 /**
+ * Signing out may delete keys of the account that are nowhere else.
+ */
+signingOutMayDeleteKeys: boolean;
+/**
  * ADR 0006 §5: a sync capability notice for lane status, or `None`.
  */
 capabilityNotice: SyncCapabilityNoticeDto | null;

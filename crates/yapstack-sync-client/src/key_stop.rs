@@ -85,7 +85,7 @@ impl KeyStopKind {
 
     /// After a sign-in over the sign-in `live` failed and said `said`.
     fn after_sign_in(before: Option<Self>, live: Option<&Session>, said: &str) -> Option<Self> {
-        let newer_keys = live.is_some_and(|s| s.epoch > 0 || s.keyring_b64.is_some());
+        let newer_keys = live.is_some_and(Session::holds_newer_keys);
         // While the relay is on an earlier key, that is still why.
         if before == Some(Self::RelayWentBack) || !(before.is_some() || newer_keys) {
             return before;
@@ -107,7 +107,29 @@ pub fn key_stop() -> Option<KeyStopKind> {
     KEY_STOP.get()
 }
 
-/// This device has the account's key, or is signed out. Wakes the sync loop, which holds still
+/// The relay has given this device's key as the account's since the app started.
+static KEY_CONFIRMED: PubCell<bool> = PubCell::new();
+
+/// This device has the account's key.
+pub(crate) fn note_key_confirmed() {
+    KEY_CONFIRMED.set(true);
+    clear_key_stop();
+}
+
+/// This device is signed out.
+pub fn forget_key_state() {
+    KEY_CONFIRMED.reset();
+    clear_key_stop();
+}
+
+/// Whether signing out may delete keys that are nowhere else (CRYPTO_SPEC §16.9): sync is stopped,
+/// or the account's key was changed before and the relay hasn't confirmed this device's since the
+/// app started. It may have gone back to an earlier one.
+pub fn signing_out_may_delete_keys(session: &Session) -> bool {
+    key_stop().is_some() || session.holds_newer_keys() && !KEY_CONFIRMED.get()
+}
+
+/// Wakes the sync loop, which holds still
 /// while it is stopped.
 pub fn clear_key_stop() {
     if KEY_STOP.set_if_changed(None) {

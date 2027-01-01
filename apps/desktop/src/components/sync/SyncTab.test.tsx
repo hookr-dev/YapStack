@@ -564,7 +564,7 @@ describe("SyncTab — on", () => {
     const stopped = (kind: KeyStopKind, rest: Partial<SyncStatus> = {}) =>
       setup({
         email: "user@example.com",
-        status: makeStatus({ roster: [SELF, PEER], keyStop: { kind, message: `Why: ${kind}.` }, ...rest }),
+        status: makeStatus({ roster: [SELF, PEER], keyStop: { kind, message: `Why: ${kind}.` }, signingOutMayDeleteKeys: true, ...rest }),
       });
     const AT_RISK =
       "Your notes stay here, but this may delete keys your Relay no longer has. Changes that need them couldn't be read again.";
@@ -608,7 +608,7 @@ describe("SyncTab — on", () => {
       render(<SyncTab />);
       expect(screen.getByRole("status")).toHaveTextContent(/^Sync stopped on this computer$/);
       expect(screen.getByText(`Why: ${kind}.`)).toBeInTheDocument();
-      expect(screen.getByText("Sign in again to see your devices.")).toBeInTheDocument();
+      expect(screen.getByText("Your devices show here once they can be checked.")).toBeInTheDocument();
       expect(screen.queryAllByRole("button", { name: "Check for updates" })).toHaveLength(
         kind === "relayWentBack" ? 1 : 0,
       );
@@ -627,6 +627,13 @@ describe("SyncTab — on", () => {
 
     it.each(["Sign out", "Change Relay"])("%s says what is lost", async (name) => {
       stopped("relayWentBack");
+      render(<SyncTab />);
+      await userEvent.click(screen.getByRole("button", { name }));
+      expect(screen.getByRole("alertdialog")).toHaveAccessibleDescription(AT_RISK);
+    });
+
+    it.each(["Sign out", "Change Relay"])("%s says so as well before the Relay could be asked", async (name) => {
+      stopped("relayWentBack", { keyStop: null, phase: "unreachable" });
       render(<SyncTab />);
       await userEvent.click(screen.getByRole("button", { name }));
       expect(screen.getByRole("alertdialog")).toHaveAccessibleDescription(AT_RISK);

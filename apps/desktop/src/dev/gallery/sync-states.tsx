@@ -178,7 +178,7 @@ const RESTORED =
   "The device list on your Relay is older than the one this device last checked. Nothing was changed. If you restored the Relay from a backup, sign in again.";
 
 const stopped = (kind: KeyStopKind, rest: Partial<SyncStatus> = {}) =>
-  status({ keyStop: { kind, message: STOPS[kind] }, ...rest });
+  status({ keyStop: { kind, message: STOPS[kind] }, signingOutMayDeleteKeys: true, ...rest });
 const dialogError = () => until(() => document.querySelector("[role$=dialog] [role=alert]"));
 
 interface StopFixture extends SyncFixture {

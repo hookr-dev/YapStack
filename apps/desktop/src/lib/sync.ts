@@ -257,6 +257,9 @@ export interface SyncStatus {
   /** Why sync stopped, when this device can't go on with the account's key. Optional so older
    *  status snapshots read as none. */
   keyStop?: KeyStopDto | null;
+  /** Signing out may delete keys of the account that are nowhere else. Optional so older status
+   *  snapshots read as false. */
+  signingOutMayDeleteKeys?: boolean;
   /** ADR 0006 §5: a sync capability notice for lane status. Optional so older status
    *  snapshots read as none. */
   capabilityNotice?: SyncCapabilityNotice | null;

@@ -900,7 +900,7 @@ fn clear_session() -> Result<(), String> {
     // A signed-out state has no drain; clear any lingering auth-expired/failing health and
     // push-progress so a subsequent sign-in does not inherit a stale status or backlog.
     reset_published_lane_state(None);
-    clear_key_stop();
+    forget_key_state();
     let mut g = cred_cache().write().unwrap_or_else(|e| e.into_inner());
     g.session = None;
     g.loaded = true;
@@ -1817,6 +1817,7 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
         added_devices: added_devices(session).unwrap_or_default(),
         // Being removed explains it.
         key_stop: key_stop().filter(|_| !removed).map(KeyStopDto::from),
+        signing_out_may_delete_keys: !removed && signing_out_may_delete_keys(session),
         capability_notice: capability_notice_dto(CAPABILITY_NOTICE.get(), &fingerprints),
         version_advisory: VERSION_ADVISORY.get(),
         sync_table_setup_failures: yapstack_schema::SyncTableSetupFailures::process().tables(),
@@ -1968,6 +1969,7 @@ async fn read_status() -> Result<SyncStatusDto, String> {
             declined: false,
             added_devices: vec![],
             key_stop: None,
+            signing_out_may_delete_keys: false,
             capability_notice: None,
             version_advisory: None,
             sync_table_setup_failures: vec![],

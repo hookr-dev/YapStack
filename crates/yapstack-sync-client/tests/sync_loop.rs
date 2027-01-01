@@ -28,7 +28,9 @@ use yapstack_sync_client::device_watch::{ListWatch, LIST_WATCH_INTERVAL};
 use yapstack_sync_client::drain::{spawn_drain, DrainHandle, DrainHost, SyncAppliedEvent};
 use yapstack_sync_client::key_check::key_lets_lanes_run;
 use yapstack_sync_client::key_follow::FollowError;
-use yapstack_sync_client::key_stop::{clear_key_stop, key_stop, KeyStopKind};
+use yapstack_sync_client::key_stop::{
+    clear_key_stop, forget_key_state, key_stop, signing_out_may_delete_keys, KeyStopKind,
+};
 #[cfg(feature = "test-support")]
 use yapstack_sync_client::pairing::skew_clock;
 use yapstack_sync_client::pairing::Background;
@@ -449,7 +451,7 @@ fn nothing_from_before() {
     #[cfg(feature = "test-support")]
     skew_clock(Duration::ZERO);
     reset_published_lane_state(None);
-    clear_key_stop();
+    forget_key_state();
     *cred_cache().write().unwrap() = Default::default();
 }
 
@@ -1394,6 +1396,42 @@ fn a_running_loop_goes_to_another_key_with_a_lower_or_the_same_number() {
         let seq = sent["client_seq"].as_i64().unwrap();
         assert!(third.decrypt(THIS_DEVICE, seq, &blob).is_ok(), "{epoch}");
     }
+}
+
+/// Signing out deletes this device's keys, and a relay that went back doesn't have the newer ones.
+/// So the app has to warn before it could ask the relay, and whenever it was told so.
+#[test]
+fn signing_out_warns_until_the_relay_has_confirmed_a_changed_key() {
+    let alone = alone();
+    let (url, relay) = serve(Relay {
+        keys: [key_answer("503 Service Unavailable", ""), changed(false)].into(),
+        key_epoch: 1,
+        ..normal()
+    });
+    let (renewal, session) = after_a_change(&url);
+    let first_key = Session {
+        epoch: 0,
+        keyring_b64: None,
+        ..session.clone()
+    };
+    assert!(signing_out_may_delete_keys(&session));
+    assert!(!signing_out_may_delete_keys(&first_key));
+    let _this = start_as(alone, (renewal, session.clone()), Duration::from_secs(60));
+    wait_until("no answer", || key_checks(&relay).len() == 1);
+    assert!(signing_out_may_delete_keys(&session));
+    cycle_until("up to date", up_to_date);
+    assert!(!signing_out_may_delete_keys(&session));
+
+    relay.lock().unwrap().keys = [right_key()].into();
+    relay.lock().unwrap().key_epoch = 0;
+    cycle_until("stopped", || key_stop().is_some());
+    assert!(signing_out_may_delete_keys(&session));
+
+    forget_key_state();
+    assert!(
+        signing_out_may_delete_keys(&session),
+        "after another sign-in"
+    );
 }
 
 /// What the loop seals and opens with comes from the check, so what was sent before the change can
