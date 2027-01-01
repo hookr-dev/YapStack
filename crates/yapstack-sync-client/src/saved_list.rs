@@ -249,7 +249,7 @@ fn forgotten_matches(a: &AccountAnchor, s: &Session) -> bool {
         || salt(&a.salt_enc_b64).is_some_and(|v| Some(v) == salt(&s.salt_enc_b64))
 }
 
-fn members_of(roster: &SignedRoster) -> Vec<AnchorMember> {
+pub(crate) fn members_of(roster: &SignedRoster) -> Vec<AnchorMember> {
     roster
         .devices
         .iter()
@@ -346,8 +346,9 @@ pub fn store_anchor(
     store_anchor_with(store, s, roster, &[])
 }
 
-/// `also_removed` were on lists saved for other accounts or under other spellings.
-fn store_anchor_with(
+/// `also_removed` were on other lists this install took: saved for other accounts or under other
+/// spellings, or staged by a pairing. Those on `roster` don't count as removed.
+pub(crate) fn store_anchor_with(
     store: &impl SecretStore,
     s: &Session,
     roster: Option<&SignedRoster>,
@@ -476,13 +477,33 @@ pub fn saved_lists(store: &impl SecretStore, s: &Session) -> Result<SavedLists, 
     if anchors.is_empty() {
         return Err("nothing is saved about the account's device lists".to_string());
     }
-    let removed = still_removed(&anchors, s)?
+    let removed = still_removed(&anchors, s)?;
+    to_compare(&anchors, s, &removed)
+}
+
+/// The same for a pairing that waits for Yes (CRYPTO_SPEC §15.4). Its first list came from the
+/// other device, so there may be no anchor, and it has taken no list, so every removed device
+/// counts.
+pub(crate) fn saved_lists_for_pairing(
+    store: &impl SecretStore,
+    s: &Session,
+) -> Result<SavedLists, String> {
+    let anchors = load_anchors(store, &s.server_url, &s.email)?;
+    to_compare(&anchors, s, &removed_devices(&anchors))
+}
+
+fn to_compare(
+    anchors: &[AccountAnchor],
+    s: &Session,
+    removed: &[AnchorMember],
+) -> Result<SavedLists, String> {
+    let removed = removed
         .iter()
         .map(|d| d.fingerprint.parse())
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| "a saved removed device can't be read".to_string())?;
     Ok(SavedLists {
-        counter: saved_of_account(&anchors, s).counter,
+        counter: saved_of_account(anchors, s).counter,
         removed: if removed.is_empty() {
             RemovedDevices::Nobody
         } else {
@@ -1137,8 +1158,8 @@ pub enum PairedAccountRefused {
 /// - An anchor that isn't forgotten counts. If it names another tenant, pairing stops.
 /// - A forgotten anchor counts only for its own tenant (the list from a grant always names
 ///   the real tenant, so the first-list case doesn't arise).
-/// - For an anchor that counts: the salt and the vault key are the same (§16.2), and the list
-///   isn't older or different at the same counter.
+/// - For an anchor that counts: the salt is the same, the vault key is the same or its key is one of
+///   the session's earlier keys (§16.2), and the list isn't older or different at the same counter.
 /// - A device that any anchor saw removed, forgotten or not, may not come back. This
 ///   device's own key is a recovery, not a threat.
 pub fn check_paired_account_locked(
@@ -1155,11 +1176,14 @@ pub fn check_paired_account_locked(
         return Err(PairedAccountRefused::OtherAccount);
     }
     let salt = |b64: &Option<String>| b64.as_deref().and_then(|v| B64.decode(v).ok());
+    let earlier = session
+        .keyring()
+        .map_err(|_| PairedAccountRefused::Mismatch)?;
     let mut saved = SavedList::none();
     for a in anchors.iter().filter(|a| a.tenant_id == session.tenant_id) {
         let salt_differs =
             a.salt_enc_b64.is_some() && salt(&a.salt_enc_b64) != salt(&session.salt_enc_b64);
-        if salt_differs || check_key(a, session, &Keyring::new()).is_err() {
+        if salt_differs || check_key(a, session, &earlier).is_err() {
             return Err(PairedAccountRefused::Mismatch);
         }
         saved.include(a.roster_counter, a.roster_fingerprint.as_deref());
@@ -1493,6 +1517,34 @@ mod tests {
             );
             assert!(accept_refused_list(false).is_err(), "asks separately");
         }
+    }
+
+    /// A pairing that waits for Yes has taken no list, so a device on the saved one counts as
+    /// removed too, if it was removed before.
+    #[test]
+    fn a_waiting_pairing_compares_with_every_removed_device() {
+        let store = Flaky::default();
+        let (s, list) = signed(3, &[1, 2]);
+        let nothing_saved = saved_lists_for_pairing(&store, &s).unwrap();
+        assert_eq!(nothing_saved.counter, 3);
+        assert!(matches!(nothing_saved.removed, RemovedDevices::Nobody));
+
+        store_anchor(&store, &s, Some(&list)).unwrap();
+        let name = anchor_names(&s.server_url, &s.email).remove(0);
+        let mut a: AccountAnchor =
+            serde_json::from_str(&store.get(&name).unwrap().unwrap()).unwrap();
+        let gone = members_of(&signed(1, &[2]).1).remove(0);
+        a.removed = vec![gone.clone()];
+        store
+            .set(&name, &serde_json::to_string(&a).unwrap())
+            .unwrap();
+        let RemovedDevices::These(removed) = saved_lists_for_pairing(&store, &s).unwrap().removed
+        else {
+            panic!("a device was removed");
+        };
+        assert_eq!(removed, [gone.fingerprint.parse().unwrap()]);
+        let signed_in = saved_lists(&store, &s).unwrap();
+        assert!(matches!(signed_in.removed, RemovedDevices::Nobody));
     }
 
     /// The device is on the furthest list this install took, so it doesn't count as removed there.

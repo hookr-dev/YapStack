@@ -84,7 +84,7 @@ impl Receiver<'_> {
             return Err(RotationError::Chain);
         }
 
-        self.check_list(served, epoch, &vault_key)?;
+        self.check_list(served.list, served.list_signature, epoch, &vault_key)?;
 
         let mut keyring = Keyring::open(&vault_key, served.wrapped_keyring, self.tenant_id, epoch)?;
         if !earlier
@@ -101,14 +101,26 @@ impl Receiver<'_> {
         })
     }
 
+    /// Check 3 of §16.5 for a newer list under the key this device holds already.
+    ///
+    /// # Errors
+    /// The check that failed.
+    pub fn check_list_under_same_key(
+        &self,
+        list: &SignedRoster,
+        signature: &[u8; 64],
+    ) -> Result<(), RotationError> {
+        self.check_list(list, signature, self.epoch, self.vault_key)
+    }
+
     fn check_list(
         &self,
-        served: &AccountKeys<'_>,
+        list: &SignedRoster,
+        signature: &[u8; 64],
         epoch: u32,
         vault_key: &[u8; 32],
     ) -> Result<(), RotationError> {
-        let list = served.list;
-        check_list_signature(vault_key, list, served.list_signature)?;
+        check_list_signature(vault_key, list, signature)?;
         if list.vault_key_epoch != epoch {
             return Err(RotationError::ListEpoch);
         }

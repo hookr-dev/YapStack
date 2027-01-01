@@ -1623,7 +1623,7 @@ digits are the one try.
 
 | Answer | Result |
 |---|---|
-| **Yes, start sync** | N first renews its sign-in at the relay, whether or not the access token has run out, and goes on only if that works. Then the staged session becomes the real one (below), and sync starts |
+| **Yes, start sync** | N first renews its sign-in at the relay, whether or not the access token has run out, and then asks whether the account's key changed since the pairing (below). It goes on only if both work. Then the staged session becomes the real one (below), and sync starts |
 | **Not now**, or the window is closed | Nothing changes. Sync stays off and the question, with the same number, comes back when the app is opened. T keeps the number with the device in its list, so the answer can still be checked later. This is also the answer for someone who does not want to upload the notes yet. After 30 days the sign-in has run out, and N drops what it staged and asks for a new code. If the account's password changed meanwhile, or N was removed, N's sign-in is refused when it answers yes, and N shows the ordinary "Sign in again" state |
 | **No, it doesn't** | N drops everything this pairing created and tells the user to make a new code (below) |
 
@@ -1660,8 +1660,8 @@ that is signed out, exactly as before.
   every other write of the session and anchors, **before** N copies the identity or moves the
   anchor, so that it compares with the anchor as it was and not with its own write. The tenant
   and salt must equal those of a saved anchor for this address and email, if there is one,
-  the vault key must be its key (§16.2), and the list must not be older than it or
-  different from it at the same counter. An
+  the vault key must be its key, or on Yes one whose keyring proves the change (§16.2), and the
+  list must not be older than it or different from it at the same counter. An
   older app can have moved the anchor forward in between, for example by signing in and out
   after "Not now". If a check fails, N drops the record and ends its sign-in. A saved anchor
   for another tenant also stops it: "This device knows another account at this address." It
@@ -1679,13 +1679,51 @@ that is signed out, exactly as before.
   relay has already replaced the refresh token, so the next Yes presents a spent one. The
   relay answers it again (A12, §3.2) and N goes on. A relay without A12 refuses it, and N
   drops the record and shows "Sign in again" as above.
-- Renewal replaces the refresh token, so N saves the new tokens into the staged record and
-  marks it confirmed in the same write. That is the point of no return. Saving the tokens
-  first matters: if N stopped after renewing with only the old refresh token saved, the
-  relay would answer that token only until its successor is renewed (A12), or refuse it and
-  end the sign-in. Under
-  the lock it checks the anchor (above), copies the identity and moves the anchor forward.
+- **The first write saves the new tokens, and nothing else.** The record stays unconfirmed. Renewal
+  replaces the refresh token, so this comes before N asks the relay anything more: if N stopped
+  after renewing with only the old refresh token saved, the relay would answer that token only until
+  its successor is renewed (A12), or refuse it and end the sign-in. If this write fails, N drops the
+  record and ends the sign-in. The 30 days start again here.
+- **Then N asks whether the account's key changed** after the pairing. It fetches
+  `GET /account/keys` and makes the checks of §16.5 with the staged key, the staged list and the
+  devices its anchors saw removed. It always asks, because the answer also brings the keys from
+  before the pairing. If the key is the same, the list MUST still pass check 3 of §16.5, except that
+  it may be the staged list itself.
+
+  | The relay's answer | What N does |
+  |---|---|
+  | Passes every check | Goes on with the key, the earlier keys and the list from the answer |
+  | None, or one that says nothing, such as a server error | Stops. The question stays, as when the relay can't be reached for the renewal |
+  | The new sign-in is refused, or the relay says that N isn't an active device | Drops the record, ends the sign-in and shows "Sign in again", as when the renewal is refused. Removing a device ends its sign-ins too |
+  | Fails a check, or the relay is on an earlier key than the staged one | Drops the record, ends the sign-in and asks for a new code |
+  | The relay definitely has no such route | At epoch 0, goes on with the staged key and list: such a relay can't change keys. Above 0, as a failed check |
+
+- **Yes answers what was shown.** The relay's address, the email and the number stay those of the
+  record. If the list from the answer names this device differently from the question, that is a
+  failed check: no app can rename a listed device, except by pairing it again. For every device on
+  that list that isn't on the staged one, N shows "was added" (§15.9), because the user answered
+  without knowing of it. A device on the staged list that isn't on that one counts as removed (§7.4),
+  also if N had no anchor.
+- **If the record is another one by now,** whatever the relay answered, N leaves that one alone.
+- **The second write saves the key, the earlier keys and the list, and marks the record confirmed,**
+  all at once. That is the point of no return. N makes it under the lock, and only if the record
+  still has the tokens of the first write and the starting point still holds. Otherwise it ends the
+  sign-in, and drops the record unless that is another one by now. If its storage can't be read, the
+  question stays. Then, under the same lock, it checks the anchor (above) with the earlier keys it
+  has just saved, without asking the relay again, copies the identity and moves the anchor forward.
   **Publishing the session is the last step,** in the same locked step as deleting the record.
+- **What a stop leaves:**
+
+  | N stops | What is there afterwards |
+  |---|---|
+  | Before the first write | The record with the old refresh token. The question comes back, and the next Yes presents that token again (A12, above) |
+  | Between the writes, or the second one fails | The record with the new tokens. The question comes back with the same number. Yes renews and asks again. "Not now", "No" and the 30 days work as before, and "No" ends the sign-in with the new tokens |
+  | After the second write | A confirmed record, handled at start as below |
+
+- **Dropping the record deletes only what this pairing staged.** Saved anchors, earlier keys and the
+  library stay.
+- **A key change before N signs in** (step 12) is not followed. The served list then isn't the one in
+  the grant (§15.7), so nothing is staged and the user makes a new code.
 - **At start, a confirmed record** is handled by what is signed in:
   - The live session is the staged one, the same sign-in: the app stopped after publishing
     and before deleting the record. N only deletes the record. It does not end the sign-in.
@@ -2449,11 +2487,15 @@ signed-out one has no key to compare, and neither has an install with **no ancho
 they accept becomes the anchor's (§7.4 C2). The counter and removed-device rules of §7.4 still apply
 wherever there is an anchor.
 
-**As built up to step 6.** Pairing gets no keyring yet, so another key stops it. The record with
-`hold` comes with step 7, and until then §16.12 says what a sign-in does in the last case. A list
-under the anchor's key that names another epoch is refused without a prompt, because no backup
-explains it. A key that is known from another account at the same address and email, forgotten or
-not, is refused too: every account has keys of its own.
+**As built up to step 6.** Pairing compares keys twice (§15.4). When it stages, it uses no keyring,
+so a key other than the anchor's stops it. On Yes it has the keyring from `GET /account/keys`, which
+can prove a change since then as above. *Limit:* a computer that signed out before a key change
+can't be paired, also not with a new code, because its anchor has the earlier key. The password
+sign-in works there. Before step 7, staging MUST take the `wrapped_keyring` of the sign-in answer as
+proof. The record with `hold` comes with step 7, and until then §16.12 says what a sign-in does in
+the last case. A list under the anchor's key that names another epoch is refused without a prompt,
+because no backup explains it. A key that is known from another account at the same address and
+email, forgotten or not, is refused too: every account has keys of its own.
 
 **A sign-in in place** is one over the sign-in of the same account that is still there. The key is
 also compared with that sign-in's own, because the user can have forgotten the anchor. The earlier
@@ -2465,8 +2507,8 @@ tenant it names: the relay chooses the tenant, and with a recovery code the salt
 anchor is compared where §7.4 says it still counts. If the anchor of a signed-in install has no
 `list_key` yet, the key of its session is compared instead.
 
-A signed-in device changes its key only through §16.5, and refuses a list that verifies under its
-key but names another epoch.
+A signed-in device, and one whose pairing waits for Yes, changes its key only through §16.5. It
+refuses a list that verifies under its key but names another epoch.
 
 **What is left.** An install with no key to compare, or whose anchor still has `K_e`, can be given
 the old wrap **with** an old-epoch list, which the removed device can extend, or another key the
@@ -2602,12 +2644,18 @@ dishonest relay can give it a rotation of their own, even if it has heard of the
 they know and a list with devices they chose. It then stays on that separate history until the user
 signs it in or pairs it again. Today they can do the same with a list alone (§15.9).
 
+A device whose pairing waits for Yes (§15.4) is such a receiver, for as long as it waits. The question
+doesn't help there: the number belongs to the pairing, so the user's other device shows it whatever
+the relay answers. At epoch 0 the relay can also claim to have no such route, and the device then
+starts under `K_from`.
+
 **When it doesn't work.** A network error, or an epoch that moved during the fetch, is retried from
 the start. A check that **fails** stops sync, says so, and offers the password sign-in, over the
 session that is there, which gives the current key through the wrap. A device that was moved to a
 separate history always gets the restore prompt there (from step 7 of §16.12), because the real
 keyring doesn't contain the key it was given. Its counter may be above the real one, which that
-prompt covers too. The device never goes on under the old key.
+prompt covers too. The device never goes on under the old key. One whose pairing waits for Yes has no
+session to sign in over, so it drops the pairing and asks for a new code (§15.4).
 
 ### 16.6 Relay
 
@@ -2975,7 +3023,10 @@ place of the trust-model test of §15.13.
    **Level 2 may be claimed only when these end-to-end scenarios pass** (`key_change.rs` of
    `sync_e2e`; the build fails otherwise while one still waits): `key-change-online`, `-offline`,
    `-lost-answer`, `-recording`, `-list-fetch`, `-waiting-device`, `-turning-on`,
-   `-removed-device`, `-killed` and `-relay-restored`.
+   `-removed-device`, `-killed`, `-relay-restored` and `-pairing`.
+   Following the key isn't enough for `-pairing`: in a trial the approving device had the new key and
+   its next push was still refused with `key_epoch_stale`. The cause isn't confirmed. Check first
+   whether its unsent changes were sealed again (§16.9).
 7. Desktop: Remove rotates, and Change the key. Before any app can change a key, `hold` (§16.2,
    §16.8) MUST also cover accepting a restore on a signed-out device: after step 6 alone it goes on
    under the earlier key, which a removed device may know.

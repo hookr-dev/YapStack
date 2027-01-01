@@ -10,9 +10,11 @@
 use std::time::Duration;
 
 use serde_json::json;
+use yapstack_common::sync::SYNC_CAPABILITY_HEADER;
 use yapstack_sync_client::test_support::proxy::{At, Proxy};
 use yapstack_sync_client::test_support::test_device::TestDevice;
 
+use crate::pairing::{add, show_number, signed_in, until, yes, N_STATUS};
 use crate::scenarios::{has, uploaded, Scenario, LATER, SOON};
 use crate::world::{ensure, text, wav, workspace, Account, Dev, Report, World, QUIET};
 
@@ -38,6 +40,12 @@ pub const WAITING: &[(&str, Scenario)] = &[
     ("key-change-killed", killed),
     // Following, and the sentence for a relay that went back to an earlier key.
     ("key-change-relay-restored", relay_restored),
+    // Following. The new device's part passes already, up to "Yes takes the new key". Then the
+    // approver has to take that key too, which the sync loop doesn't do yet. The change that makes
+    // it follow must switch this one on, as it is, except that both devices share a proxy: once the
+    // approver asks for the key too, it can use up the lost `GET /account/keys` that is meant for the
+    // new device. Aim that at the new device, and keep every check.
+    ("key-change-pairing", pairing),
 ];
 
 /// Level 2 says that the app follows a key change (CRYPTO_SPEC §16.11), so no build may claim it
@@ -81,6 +89,12 @@ impl Client {
         w.on(approver)
             .call("sync_approve_device", json!({ "fingerprint": fingerprint }))?;
         Ok(Self { device, runtime })
+    }
+
+    fn shares_its_key(&self, w: &mut World, dev: Dev) -> Result<bool, String> {
+        let session = &self.device.session;
+        Ok(w.on(dev).status()?["vaultKeyEpoch"] == json!(session.epoch)
+            && w.on(dev).credential("session-v1", "vault_key_b64")? == session.vault_key_b64)
     }
 
     /// The relay allows 10 a minute.
@@ -135,13 +149,9 @@ fn setup(w: &mut World) -> Result<Setup, String> {
 impl Setup {
     /// Wait until these devices are on the client's key, then until nothing is left to do.
     fn on_the_new_key(&self, w: &mut World, devs: &[Dev]) -> Result<(), String> {
-        let session = &self.client.device.session;
         for &dev in devs {
             w.wait("the device has the new key", LATER, |w| {
-                let now = w.on(dev).status()?["vaultKeyEpoch"] == json!(session.epoch);
-                Ok(now
-                    && w.on(dev).credential("session-v1", "vault_key_b64")?
-                        == session.vault_key_b64)
+                self.client.shares_its_key(w, dev)
             })?;
             w.remember_keys(dev)?;
         }
@@ -392,4 +402,133 @@ fn relay_restored(w: &mut World, r: &mut Report) -> Result<(), String> {
         r.check(has(w, dev, &note, "after the change"), "and its notes");
     }
     Ok(())
+}
+
+/// An account whose device `t` can show codes, and the test client.
+struct PairSetup {
+    relay: String,
+    /// In front of `t` and every device that reads its code.
+    proxy: Proxy,
+    account: Account,
+    t: Dev,
+    client: Client,
+}
+
+fn pair_setup(w: &mut World) -> Result<PairSetup, String> {
+    let relay = w.own()?.url.clone();
+    let proxy = Proxy::start(&relay)?;
+    proxy.set_header(SYNC_CAPABILITY_HEADER, "2");
+    let mut account = w.account(&proxy.url);
+    let t = w.first_device("shows the code", &mut account)?;
+    let client = Client::join(w, &relay, t, &account)?;
+    Ok(PairSetup {
+        relay,
+        proxy,
+        account,
+        t,
+        client,
+    })
+}
+
+/// Yes is refused, the question is gone, and the relay has only the sign-ins of the other two.
+fn yes_ends_it(w: &mut World, s: &PairSetup, n: Dev) -> Result<(), String> {
+    let answer = w.on(n).call("sync_paired_yes", json!({}));
+    ensure(answer.is_err(), || format!("it answered {answer:?}"))?;
+    let question = w.on(n).call("sync_paired_question", json!({}))?;
+    ensure(question.is_null(), || format!("it asks {question}"))?;
+    let status = w.on(n).status()?;
+    ensure(status["phase"] == json!("disconnected"), || {
+        format!("it says {status}")
+    })?;
+    let query = signed_in(&s.account);
+    w.wait("its sign-in ends", SOON, |w| {
+        Ok(w.own()?.number(&query)? == 2)
+    })
+}
+
+/// The key changes around a pairing: a device that waits for Yes follows or is told to start again
+/// (CRYPTO_SPEC §15.4).
+fn pairing(w: &mut World, r: &mut Report) -> Result<(), String> {
+    let mut s = pair_setup(w)?;
+    let n = w.device("removed while it waits")?;
+    let (_, number) = show_number(w, s.t, n)?;
+    let fingerprint = add(w, s.t, n, &number, &s.account)?;
+    w.call_throttled(
+        s.t,
+        "sync_remove_device",
+        json!({ "fingerprint": fingerprint, "password": s.account.password }),
+    )?;
+    r.check(yes_ends_it(w, &s, n), "Yes on a removed device is refused");
+
+    let n = w.device("before its sign-in")?;
+    let (_, number) = show_number(w, s.t, n)?;
+    let sign_in = s.proxy.hold("POST /auth/pair/finish", At::Request);
+    w.on(s.t)
+        .call("sync_pair_compare", json!({ "number": number }))?;
+    w.on(s.t).call(
+        "sync_pair_add_with_password",
+        json!({ "password": s.account.password }),
+    )?;
+    sign_in.wait(SOON)?;
+    s.client.change_key()?;
+    drop(sign_in);
+    until(w, n, N_STATUS, "stopped")?;
+    let question = w.on(n).call("sync_paired_question", json!({}))?;
+    r.check(
+        ensure(question.is_null(), || format!("it asks {question}")),
+        "a change before the new device signs in leaves nothing to answer",
+    );
+
+    let mut s = pair_setup(w)?;
+    let n = w.device("changed envelope")?;
+    let (_, number) = show_number(w, s.t, n)?;
+    add(w, s.t, n, &number, &s.account)?;
+    s.client.change_key()?;
+    w.own()?.sql(&format!(
+        "UPDATE vault_key_envelopes SET envelope = set_byte(envelope, 40, get_byte(envelope, 40) # 1) \
+         WHERE workspace_id = {}",
+        workspace(&s.account)
+    ))?;
+    r.check(
+        yes_ends_it(w, &s, n),
+        "Yes with a changed envelope is refused",
+    );
+
+    let mut s = pair_setup(w)?;
+    let before = w.write_note(s.t, "before the change")?;
+    w.settle(&s.relay, &s.account, &[s.t], SOON)?;
+    let n = w.device("waits")?;
+    let (_, number) = show_number(w, s.t, n)?;
+    add(w, s.t, n, &number, &s.account)?;
+    for at in [At::Request, At::Answer] {
+        s.proxy.lose("GET /account/keys", at);
+        let answer = w.on(n).call("sync_paired_yes", json!({}));
+        ensure(answer.is_err(), || format!("it answered {answer:?}"))?;
+        w.on(n).kill();
+        w.on(n).launch()?;
+        let question = w.on(n).call("sync_paired_question", json!({}))?;
+        r.check(
+            ensure(question["number"] == json!(number), || question.to_string()),
+            "without an answer about the key, the question is there again after a restart",
+        );
+    }
+    s.client.change_key()?;
+    yes(w, n)?;
+    let same = s.client.shares_its_key(w, n)?;
+    r.check(
+        ensure(same, || "it has another key".to_string()),
+        "Yes takes the new key",
+    );
+    w.wait("the approver has the new key", LATER, |w| {
+        s.client.shares_its_key(w, s.t)
+    })?;
+    let after = w.write_note(s.t, "after the change")?;
+    w.settle(&s.relay, &s.account, &[s.t, n], LATER)?;
+    for (note, title) in [(before, "before the change"), (after, "after the change")] {
+        r.check(
+            has(w, n, &note, title),
+            &format!("{title}: on the new device"),
+        );
+    }
+    w.nothing_readable(&s.relay)
 }
