@@ -1705,6 +1705,26 @@ mod tests {
         }
     }
 
+    /// Also when only the sign-in knows that key: an earlier version saved the anchor without one.
+    #[test]
+    fn a_key_known_from_the_sign_in_of_another_account_is_never_taken() {
+        let _turn = empty_cache();
+        let store = Flaky::default();
+        takes(&store, &signed(5, &[1])).unwrap();
+        let s = sample_session();
+        let name = &anchor_names(&s.server_url, &s.email)[0];
+        let mut a: AccountAnchor =
+            serde_json::from_str(&store.get(name).unwrap().unwrap()).unwrap();
+        a.list_key = None;
+        store
+            .set(name, &serde_json::to_string(&a).unwrap())
+            .unwrap();
+        for mut new in [signed(6, &[1]), signed_with([6; 32], 1, &[(0, 9)], 6, &[1])] {
+            new.0.tenant_id = Uuid::from_u128(1);
+            stops(&store, &new, LIST_OF_ANOTHER_ACCOUNT, false);
+        }
+    }
+
     #[test]
     fn a_list_checked_under_the_key_before_is_not_saved_under_the_new_one() {
         let _turn = empty_cache();
