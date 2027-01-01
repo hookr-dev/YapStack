@@ -22,10 +22,18 @@ use crate::wake::{drain_wake, DRAIN_INTERVAL};
 /// Whether the running sync loop has compared this device's key with the account's.
 pub(crate) static KEY_CHECKED: PubCell<bool> = PubCell::new();
 
+/// Something says that the account has another key than the loop uses.
+static CHECK_AGAIN: AtomicBool = AtomicBool::new(false);
+
 /// Whether the lanes may send. The loop asks first, and any part of the app can find out that
 /// this device can't go on with the account's key.
 pub fn key_lets_lanes_run() -> bool {
-    KEY_CHECKED.get() && key_stop().is_none()
+    KEY_CHECKED.get() && !CHECK_AGAIN.load(Ordering::SeqCst) && key_stop().is_none()
+}
+
+/// Make the sync loop compare the keys before it goes on.
+pub(crate) fn check_key_again() {
+    CHECK_AGAIN.store(true, Ordering::SeqCst);
 }
 
 /// The most a relay can make the loop wait with `Retry-After`.
@@ -61,6 +69,7 @@ pub(crate) async fn check_key(
     ran_out_in_a_row: &mut RanOutInARow,
 ) -> KeyCheck {
     let mut renewed: Option<Lifetime> = None;
+    CHECK_AGAIN.store(false, Ordering::SeqCst);
     loop {
         let signed_in = match load_session(&app.store) {
             Ok(Some(s)) => s,

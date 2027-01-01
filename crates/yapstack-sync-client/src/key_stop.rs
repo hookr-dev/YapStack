@@ -122,6 +122,15 @@ pub(crate) fn note_not_followed(e: &FollowError) -> Option<KeyStopKind> {
     stop
 }
 
+/// The relay names key number `relay` in every cycle and gives the key of number `device`.
+pub(crate) fn note_contradiction(relay: u32, device: u32) {
+    KEY_STOP.set(Some(if relay < device {
+        KeyStopKind::RelayWentBack
+    } else {
+        KeyStopKind::NotConfirmed
+    }));
+}
+
 pub(crate) fn note_sign_in_failed(live: Option<&Session>, said: &str) {
     KEY_STOP.set(KeyStopKind::after_sign_in(key_stop(), live, said));
 }

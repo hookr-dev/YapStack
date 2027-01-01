@@ -5672,9 +5672,16 @@ mod tests {
                 ..relay()
             });
             let mut this = start(url);
-            assert_eq!(asked_in_three_seconds(&relay).await, NOTHING);
-            let asked = relay.lock().unwrap().asked.clone();
-            assert!(asked.iter().any(|p| p == "/account/keys"));
+            // From the very start: after a failure the uploader would pause by itself.
+            for _ in 0..150 {
+                drain_wake().notify_one();
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            {
+                let relay = relay.lock().unwrap();
+                assert!(relay.asked.iter().any(|p| p == "/account/keys"));
+                assert_eq!(asked_about_recordings(&relay), 0);
+            }
 
             relay.lock().unwrap().away = false;
             cycle_until(&relay, "uploading", |r| asked_about_recordings(r) > 0).await;

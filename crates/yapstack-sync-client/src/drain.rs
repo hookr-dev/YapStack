@@ -21,7 +21,7 @@ use yapstack_sync::{
 use crate::cache::load_session;
 use crate::device_watch::ListWatch;
 use crate::key_check::*;
-use crate::key_stop::key_stop;
+use crate::key_stop::note_contradiction;
 use crate::library::too_big_to_sync;
 use crate::pairing::{self, Background};
 use crate::relay::*;
@@ -704,12 +704,13 @@ pub fn spawn_drain(
 
                 // CRYPTO_SPEC §16.9: nothing is sent, and nothing pulled, before this device's key
                 // is known to be the account's, or while sync is stopped for it.
-                if key_stop().is_some() {
+                if !key_lets_lanes_run() {
                     KEY_CHECKED.reset();
                     cipher = None;
                 }
                 // Of a token that was renewed for this cycle.
                 let mut lifetime = None;
+                let just_checked = cipher.is_none();
                 let cipher = match &cipher {
                     Some(cipher) => cipher,
                     None => match rt.block_on(check_key(app.renewal, &transport, &mut ran_out_in_a_row)) {
@@ -897,6 +898,15 @@ pub fn spawn_drain(
                     break;
                 }
 
+                // CRYPTO_SPEC §16.9: the key was changed meanwhile, so this cycle ended early. Take
+                // the new one before the next cycle. That is no failure, unless the key was compared
+                // just before: then the relay contradicts itself.
+                let other_key = report.met_another_key();
+                if other_key.is_some() {
+                    check_key_again();
+                }
+                let key_changed = other_key.is_some() && !just_checked;
+
                 // Reinstate the stripped FK cascade + UNIQUE invariants deterministically after a
                 // merge (R4/R5). The proven-guards make maintenance safe against SYNTHETIC-DEFAULT
                 // partial rows (cascade only touches PROVEN-DELETED parents; dedup only rows whose
@@ -992,7 +1002,13 @@ pub fn spawn_drain(
                 // F2: surface the tolerated push/pull transport errors via the existing
                 // DrainHealth channel — before this the owner had ZERO feedback while a push or
                 // pull silently failed every cycle.
+                let mut contradicts_itself = false;
                 match reportable_error(&report) {
+                    _ if key_changed => {}
+                    _ if other_key.is_some() => {
+                        contradicts_itself =
+                            fail_surface_step(&mut consecutive_errors, true) == FailSurface::Surface;
+                    }
                     _ if removed || ran_out => consecutive_errors = 0,
                     // A transient relay error (push OR pull): count it, and after a
                     // short run flip the panel to a distinct state carrying the VERBATIM error.
@@ -1123,6 +1139,15 @@ pub fn spawn_drain(
                 // capture + self-heal) has had the write lock to itself. Releases the audio
                 // lane's backfill walk. Idempotent — only the first call latches.
                 note_first_drain_cycle_done();
+
+                if key_changed {
+                    continue;
+                }
+                if let (Some(relay), true) = (other_key, contradicts_itself) {
+                    note_contradiction(relay, cipher.epoch());
+                    rt.block_on(hold_while_stopped(app.removed_recheck, &stop));
+                    continue;
+                }
 
                 // Idle wait: wake EARLY on an SSE wakeup or a debounced local-write kick, else
                 // fall through after DRAIN_INTERVAL (the fallback floor — the poll never stops).
