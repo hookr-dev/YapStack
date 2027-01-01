@@ -1436,7 +1436,8 @@ fn the_loop_notices_that_a_command_followed() {
     assert!(rt.block_on(follow_with_saved_lists(this.store)).is_ok());
     assert!(is_on_the_new_key(&this));
     relay.lock().unwrap().key_epoch = 1;
-    let (before, sent) = (relay.lock().unwrap().asked.len(), asked_to_send(&relay));
+    let before = relay.lock().unwrap().asked.len();
+    let sent = asked_to_send(&relay);
     cycle_until("more cycles", || asked_to_send(&relay) > sent + 2);
     assert_eq!(key_checks(&relay).len(), 3, "start, command, loop");
     // Otherwise the relay's answer would have told the loop.
