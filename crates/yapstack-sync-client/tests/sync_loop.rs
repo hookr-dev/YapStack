@@ -1301,8 +1301,13 @@ fn the_loop_notices_that_a_command_followed() {
 #[cfg(feature = "test-support")]
 #[test]
 fn a_list_read_that_meets_another_key_makes_the_loop_ask() {
+    // Older than the list of the change.
+    let (device_list, signature, _) = sign_roster_for_upload(&roster(0, 0), &KEY).unwrap();
     let (this, _, relay) = running(Relay {
-        list: Some(signed_list()),
+        list: Some(json!({
+            "device_list": device_list, "signature": signature, "counter": 0,
+            "vault_key_epoch": 0, "envelopes": [],
+        })),
         ..normal()
     });
     cycle_until("the first read", || !list_reads().is_empty());
