@@ -515,6 +515,8 @@ async fn a_sign_in_refused_for_the_key_drops_the_record() {
         assert_eq!(answer_yes().await, Err(YesStopped::SignInAgain));
         assert!(load_staged().unwrap().is_none());
         assert!(load_session().unwrap().is_none());
+        settle().await;
+        assert_eq!(relay.lock().unwrap().signed_out, ["t-refresh-2"]);
         finish();
     }
 }
