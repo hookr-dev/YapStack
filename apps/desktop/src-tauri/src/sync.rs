@@ -2530,6 +2530,18 @@ fn retry_uploads(db_path: &Path) -> Result<u32, String> {
     Ok(n as u32)
 }
 
+/// Try the changes that couldn't be read again, with the account's key and its earlier ones.
+fn retry_unreadable(
+    session: &Session,
+    db_path: &Path,
+) -> Result<outbox::QuarantineRetryReport, String> {
+    let cipher = session.cipher()?;
+    // CrsqlDb::open registers the pinned CRR engine + sync pragmas (busy_timeout/WAL), so this
+    // second connection merges recovered changesets safely alongside the running drain.
+    let db = CrsqlDb::open(db_path).map_err(|e| e.to_string())?;
+    outbox::retry_crypto_quarantine(db.conn(), &cipher).map_err(|e| e.to_string())
+}
+
 /// Item 1 manual retry seam for the Sync panel's crypto-quarantine warning row. Re-attempts
 /// decryption of EVERY quarantined changeset under the CURRENT vault key + epoch — the
 /// key-epoch recovery path: a device that pulled peer writes before its key was reconciled can
@@ -2544,12 +2556,7 @@ pub fn sync_retry_crypto_quarantine(app: tauri::AppHandle) -> Result<u32, String
     let Some(session) = enabled_session()? else {
         return Ok(0);
     };
-    let cipher = session.cipher()?;
-    let db_path = live_db_path(&app)?;
-    // CrsqlDb::open registers the pinned CRR engine + sync pragmas (busy_timeout/WAL), so this
-    // second connection merges recovered changesets safely alongside the running drain.
-    let db = CrsqlDb::open(&db_path).map_err(|e| e.to_string())?;
-    let report = outbox::retry_crypto_quarantine(db.conn(), &cipher).map_err(|e| e.to_string());
+    let report = retry_unreadable(&session, &live_db_path(&app)?);
     // After an error too: the others may have been recovered.
     if report.as_ref().map_or(true, |r| r.recovered > 0) {
         // Recovered changesets changed visible rows: nudge the UI to refresh and wake the drain
@@ -5757,6 +5764,53 @@ mod tests {
             yapstack_crypto::audio_stream::open_blob(&NEW_KEY, &id, &sent[..], &mut sound).unwrap();
             assert_eq!(sound, [0; 64]);
             this.drain.stop();
+        }
+
+        /// "Retry" also tries the keys from before a change.
+        #[tokio::test]
+        async fn retry_reads_changes_from_before_a_key_change() {
+            use yapstack_sync::transport::MockRelay;
+            async fn sync(path: &Path, relay: &MockRelay, key: [u8; 32], device: u128) -> usize {
+                let db = CrsqlDb::open(path).unwrap();
+                let cipher = ChangesetCipher::new(
+                    key,
+                    0,
+                    Uuid::nil(),
+                    SYNC_SCHEMA_VERSION,
+                    CRSQLITE_ENGINE_VERSION,
+                );
+                outbox::drain_once(
+                    db.conn(),
+                    &cipher,
+                    relay,
+                    Uuid::from_u128(device),
+                    SYNC_SCHEMA_VERSION as i32,
+                    CRSQLITE_ENGINE_VERSION as i32,
+                )
+                .await
+                .unwrap();
+                outbox::crypto_quarantine_pending(db.conn()).unwrap() as usize
+            }
+            const EARLIER_KEY: [u8; 32] = [1; 32];
+            const KEY: [u8; 32] = [2; 32];
+            let relay = MockRelay::new();
+            let (_peer_dir, peer, peer_svc) = cutover_fixture();
+            perform_cutover(&peer, &peer_svc).unwrap();
+            let (_dir, path, svc) = cutover_fixture();
+            perform_cutover(&path, &svc).unwrap();
+            assert_eq!(sync(&peer, &relay, EARLIER_KEY, 2).await, 0);
+            let unreadable = sync(&path, &relay, KEY, 1).await;
+            assert!(unreadable > 0);
+
+            let mut session = session_with(String::new());
+            (session.vault_key_b64, session.epoch) = (B64.encode(KEY), 1);
+            let without = retry_unreadable(&session, &path).unwrap();
+            assert_eq!((without.recovered, without.still_failing), (0, unreadable));
+            let mut keyring = yapstack_crypto::rotation::Keyring::new();
+            keyring.add(0, &EARLIER_KEY);
+            session.set_keyring(&keyring);
+            let with = retry_unreadable(&session, &path).unwrap();
+            assert_eq!((with.recovered, with.still_failing), (unreadable, 0));
         }
 
         fn renewals(relay: &Shared) -> usize {
