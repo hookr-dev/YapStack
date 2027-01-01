@@ -159,6 +159,12 @@ impl ChangesetCipher {
         Some(names)
     }
 
+    /// The number of the key it seals with.
+    #[must_use]
+    pub fn epoch(&self) -> u32 {
+        self.epoch
+    }
+
     pub fn has_every_key(&self) -> bool {
         self.has_every_key
     }

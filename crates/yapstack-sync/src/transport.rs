@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use reqwest::{Response, StatusCode};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -20,7 +20,7 @@ use yapstack_common::sync::{
     CapabilityBlocker, ClientTail, CompletenessResponse, PresignResponse, PullResponse,
     PulledChange, PushAck, PushRequest, PushResponse, RaiseSyncCapabilityRequest,
     SyncCapabilityBlocked, SyncCapabilityLevels, SyncCapabilityRefusal, BATCH_CAPABILITY_HEADER,
-    SYNC_CAPABILITY_HEADER,
+    KEY_EPOCH_HEADER, SYNC_CAPABILITY_HEADER,
 };
 
 use crate::snapshot::SnapshotMeta;
@@ -64,6 +64,13 @@ impl StoredAudio {
 #[allow(clippy::double_must_use)]
 #[async_trait]
 pub trait SyncTransport: Send + Sync {
+    /// The number of the vault key that what is uploaded from now on is sealed under (CRYPTO_SPEC
+    /// §16.6). The relay refuses an upload under another one than the account's
+    /// ([`SyncError::OtherKey`]). Whoever seals sets it, from the key it seals with.
+    ///
+    /// Default: not said (test transports that model no key change).
+    fn set_key_epoch(&self, _epoch: u32) {}
+
     async fn push(&self, req: PushRequest) -> Result<PushResponse, SyncError>;
     async fn pull(&self, since: i64, limit: i64) -> Result<PullResponse, SyncError>;
     async fn completeness(&self) -> Result<CompletenessResponse, SyncError>;
@@ -308,6 +315,8 @@ async fn check_capability(resp: Response, level_sent: i32) -> Result<Response, S
                 blockers: b.blockers,
             })
         }
+        (StatusCode::CONFLICT, KEY_EPOCH_STALE) => Err(other_key(&value)
+            .ok_or_else(|| unrecognised(&format!("an incomplete `{code}` body")))?),
         (StatusCode::CONFLICT, "conflict") => Err(SyncError::RelayConflict(
             value
                 .get("message")
@@ -317,6 +326,29 @@ async fn check_capability(resp: Response, level_sent: i32) -> Result<Response, S
         )),
         _ => Err(unrecognised(&format!("an unrecognised code `{code}`"))),
     }
+}
+
+const KEY_EPOCH_STALE: &str = "key_epoch_stale";
+
+/// The refusal of an upload under another key than the account's, if `body` is one.
+fn other_key(body: &serde_json::Value) -> Option<SyncError> {
+    let relay = body["vault_key_epoch"].as_u64()?.try_into().ok()?;
+    (body["code"] == KEY_EPOCH_STALE).then_some(SyncError::OtherKey { relay })
+}
+
+/// [`SyncError::OtherKey`] for a route whose other 409s stay ordinary errors.
+async fn check_key(resp: Response, read: Duration) -> Result<Response, SyncError> {
+    if resp.status() != StatusCode::CONFLICT {
+        return Ok(resp);
+    }
+    let refused = resp.error_for_status_ref().err();
+    let body = tokio::time::timeout(read, resp.json::<serde_json::Value>()).await;
+    let other = body.ok().and_then(Result::ok).as_ref().and_then(other_key);
+    Err(match (other, refused) {
+        (Some(other), _) => other,
+        (None, Some(e)) => SyncError::Http(e.without_url()),
+        (None, None) => SyncError::Transport("409 Conflict".into()),
+    })
 }
 
 /// Map a relay response to a distinct-401 result before decoding: a 401 is the
@@ -517,6 +549,7 @@ async fn send_upload(
 pub struct HttpTransport {
     base_url: String,
     bearer: RwLock<String>,
+    key_epoch: AtomicU32,
     /// Every request but uploads: limited by [`Timeouts::read`].
     client: reqwest::Client,
     /// Uploads, whose wait for an answer can't be limited before the body is sent: limited
@@ -546,6 +579,7 @@ impl HttpTransport {
         Self {
             base_url: base_url.into(),
             bearer: RwLock::new(bearer.into()),
+            key_epoch: AtomicU32::new(0),
             client,
             upload_client,
             upload_idle: timeouts.upload_idle,
@@ -569,6 +603,10 @@ impl HttpTransport {
         self.client.clone()
     }
 
+    fn key_epoch(&self) -> u32 {
+        self.key_epoch.load(AtomicOrdering::Relaxed)
+    }
+
     /// Replace the access token after a successful refresh (Bug A). Interior
     /// mutability so the shared `&HttpTransport` the drain holds can be updated
     /// between cycles. Never logs the token.
@@ -579,6 +617,10 @@ impl HttpTransport {
 
 #[async_trait]
 impl SyncTransport for HttpTransport {
+    fn set_key_epoch(&self, epoch: u32) {
+        self.key_epoch.store(epoch, AtomicOrdering::Relaxed);
+    }
+
     async fn push(&self, req: PushRequest) -> Result<PushResponse, SyncError> {
         self.push_batch(req, 0).await
     }
@@ -598,6 +640,7 @@ impl SyncTransport for HttpTransport {
             .post(format!("{}/sync/push", self.base_url))
             .bearer_auth(self.bearer())
             .header(BATCH_CAPABILITY_HEADER, batch_capability.to_string())
+            .header(KEY_EPOCH_HEADER, self.key_epoch())
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .header(reqwest::header::CONTENT_LENGTH, body.len())
             .body(watched_body(in_pieces(body.into()), &progress));
@@ -670,6 +713,7 @@ impl SyncTransport for HttpTransport {
             .post(format!("{}/snapshot/presign", self.base_url))
             .bearer_auth(self.bearer())
             .header(SYNC_CAPABILITY_HEADER, SYNC_CAPABILITY_LEVEL.to_string())
+            .header(KEY_EPOCH_HEADER, self.key_epoch())
             .json(&SnapshotPresignRequest {
                 sha256: sha,
                 size: ciphertext.len() as u64,
@@ -751,6 +795,7 @@ impl SyncTransport for HttpTransport {
             .client
             .post(format!("{}/audio/presign", self.base_url))
             .bearer_auth(self.bearer())
+            .header(KEY_EPOCH_HEADER, self.key_epoch())
             .query(&[
                 ("sha256", sha256),
                 ("size", &size.to_string()),
@@ -760,9 +805,8 @@ impl SyncTransport for HttpTransport {
             .send()
             .await
             .map_err(map_send_error)?;
-        Ok(check_auth(check_rate_limit(r, self.read).await?)?
-            .json()
-            .await?)
+        let r = check_key(check_rate_limit(r, self.read).await?, self.read).await?;
+        Ok(check_auth(r)?.json().await?)
     }
 
     async fn put_audio(
@@ -1020,6 +1064,26 @@ struct MockInner {
     // A relay that predates the gate: the raise route is missing and declared levels are
     // ignored, so a gated batch would simply be stored.
     gate_missing: bool,
+    /// The number of the account's vault key. `None`: that of whoever asks, so that a test
+    /// without a key change needn't set it.
+    key_epoch: Option<u32>,
+    /// The number the caller seals under.
+    said: u32,
+}
+
+impl MockInner {
+    fn account_key(&self) -> u32 {
+        self.key_epoch.unwrap_or(self.said)
+    }
+
+    fn require_key(&self) -> Result<(), SyncError> {
+        let relay = self.account_key();
+        if self.said == relay {
+            Ok(())
+        } else {
+            Err(SyncError::OtherKey { relay })
+        }
+    }
 }
 
 impl MockRelay {
@@ -1035,6 +1099,11 @@ impl MockRelay {
     /// Overwrite the floor, e.g. to model a relay restored from a backup.
     pub fn set_capability_floor(&self, floor: i32) {
         self.inner.lock().unwrap().floor = floor;
+    }
+
+    /// The account's vault key has this number from now on: uploads under another are refused.
+    pub fn set_account_key(&self, epoch: u32) {
+        self.inner.lock().unwrap().key_epoch = Some(epoch);
     }
 
     /// Model a relay that predates the capability gate: the raise answers as a missing
@@ -1074,12 +1143,17 @@ impl MockRelay {
 
 #[async_trait]
 impl SyncTransport for MockRelay {
+    fn set_key_epoch(&self, epoch: u32) {
+        self.inner.lock().unwrap().said = epoch;
+    }
+
     async fn push(&self, req: PushRequest) -> Result<PushResponse, SyncError> {
         let raw: usize = req.changes.iter().map(|c| c.ciphertext.len() / 4 * 3).sum();
         if raw > yapstack_common::sync::MAX_PUSH_BYTES + 2 {
             return Err(SyncError::Transport("400: batch too large".into()));
         }
         let mut g = self.inner.lock().unwrap();
+        g.require_key()?;
         // As the relay does: other content under a stored number refuses the whole batch.
         for c in &req.changes {
             if let Some(&seq) = g.seen.get(&(c.client_id, c.client_seq)) {
@@ -1149,7 +1223,7 @@ impl SyncTransport for MockRelay {
             has_more,
             required_sync_capability: g.floor,
             requested_sync_capability: g.requested,
-            vault_key_epoch: 0,
+            vault_key_epoch: g.account_key(),
         })
     }
 
@@ -1239,6 +1313,7 @@ impl SyncTransport for MockRelay {
         _session_id: &str,
     ) -> Result<PresignResponse, SyncError> {
         let mut g = self.inner.lock().unwrap();
+        g.require_key()?;
         // Mapping-count refcount (D8): a NEW mapping to a hash increments; a same-part
         // repeat does not.
         let known = g.audio_refcount.contains_key(sha256);
@@ -1472,6 +1547,56 @@ mod tests {
             "a code-less 409 is not a conflict, got {e:?}"
         );
         server.join().unwrap();
+    }
+
+    /// CRYPTO_SPEC §16.6: every upload says which key it is sealed under, and a relay whose
+    /// account has another one says so. That is never the `conflict` that drops unsent changes.
+    #[tokio::test(flavor = "current_thread")]
+    async fn every_upload_names_its_key_and_another_key_is_its_own_error() {
+        let stale = r#"{"code":"key_epoch_stale","message":"m","vault_key_epoch":4}"#;
+        let incomplete = r#"{"code":"key_epoch_stale","message":"m"}"#;
+        let other = r#"{"code":"something","message":"m","vault_key_epoch":4}"#;
+        let (addr, server) = canned_server(
+            [stale, stale, stale, incomplete, incomplete, other]
+                .map(|body| json_response("409 Conflict", body))
+                .into(),
+        );
+        let t = HttpTransport::new(format!("http://{addr}"), "access-token");
+        let meta = SnapshotMeta {
+            generation: 1,
+            baseline_seq: 0,
+        };
+        let refused = [
+            t.push(PushRequest::default()).await.unwrap_err(),
+            {
+                t.set_key_epoch(3);
+                t.presign_audio("aa", 1, "part", "session")
+                    .await
+                    .unwrap_err()
+            },
+            t.put_snapshot(meta, b"x").await.unwrap_err(),
+        ];
+        for e in &refused {
+            assert!(matches!(e, SyncError::OtherKey { relay: 4 }), "{e:?}");
+            assert!(!is_conflict(e));
+        }
+        let e = t.push(PushRequest::default()).await.unwrap_err();
+        assert!(matches!(e, SyncError::Transport(_)), "{e:?}");
+        for _ in 0..2 {
+            let e = t.presign_audio("aa", 1, "part", "session").await;
+            assert!(matches!(e, Err(SyncError::Http(_))), "{e:?}");
+        }
+        let said: Vec<_> = server
+            .join()
+            .unwrap()
+            .iter()
+            .map(|head| {
+                head.lines()
+                    .find_map(|l| l.strip_prefix("x-yapstack-key-epoch: "))
+                    .map(str::to_string)
+            })
+            .collect();
+        assert_eq!(said, ["0", "3", "3", "3", "3", "3"].map(|n| Some(n.into())));
     }
 
     /// O2: a relay without `PUT /sync/capability` predates the gate. Only 404 and 405 say

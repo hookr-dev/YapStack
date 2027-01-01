@@ -127,6 +127,10 @@ pub enum SyncError {
     /// push needing level `level` holds in `client_seq` order until the relay is updated.
     #[error("the Relay needs an update before changes that need sync capability {level} can sync")]
     CapabilityGateMissing { level: i32 },
+    /// The account's vault key has another number on the relay than the one this device seals
+    /// under (CRYPTO_SPEC §16.9). Nothing was uploaded, and nothing of a pulled page was used.
+    #[error("your account's encryption key was changed on another device")]
+    OtherKey { relay: u32 },
     /// Unsent changes are under a key this device doesn't hold. Nothing is pushed until it has
     /// fetched the account's earlier keys (CRYPTO_SPEC §16.9).
     #[error("Some changes on this device can't be sent until it has your account's earlier keys.")]

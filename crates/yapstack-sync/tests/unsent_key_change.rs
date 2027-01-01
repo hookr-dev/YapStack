@@ -65,6 +65,9 @@ fn lost() -> SyncError {
 
 #[async_trait]
 impl SyncTransport for Relay {
+    fn set_key_epoch(&self, epoch: u32) {
+        self.inner.set_key_epoch(epoch);
+    }
     async fn push(&self, req: PushRequest) -> Result<PushResponse, SyncError> {
         if self.no_push.load(Ordering::SeqCst) || self.down.load(Ordering::SeqCst) {
             return Err(lost());
@@ -278,6 +281,57 @@ async fn a_push_whose_answer_was_lost_before_the_change_does_no_harm() {
     );
     all_under(&relay, 1, 1).await;
     assert_eq!(on_a_new_device(&relay, 1).await, ["arrived", "later"]);
+}
+
+/// A cycle that meets another account key than its own, a newer one or an earlier one, sends
+/// nothing and uses nothing of what it pulled. It doesn't start a recovery either, although here the
+/// relay also lost a change this device has.
+#[tokio::test]
+async fn a_cycle_under_another_key_than_the_accounts_changes_nothing() {
+    for (mine, accounts) in [(0, 1), (1, 0)] {
+        for restored in [false, true] {
+            let relay = Relay::default();
+            let (mut a, b) = (Device::new(1), Device::new(2));
+            for id in ["a1", "a2"] {
+                a.write(id);
+                a.sync_cleanly(&relay, &only(mine)).await;
+            }
+            if restored {
+                relay.inner.restore_to(1);
+            }
+            relay.inner.set_account_key(u32::from(accounts));
+            b.write("from b");
+            b.sync_cleanly(&relay, &holds(accounts)).await;
+            let on_the_relay = relay.inner.stored_pairs();
+
+            a.queue("unsent", &only(mine));
+            let (unsent, cursor) = (a.unsent(), state::pull_watermark(a.db.conn()).unwrap());
+            a.restart();
+            let report = a.sync(&relay, &only(mine)).await;
+            let number = u32::from(accounts);
+            for e in [&report.push_error, &report.pull_error] {
+                assert!(
+                    matches!(e, Some(SyncError::OtherKey { relay }) if *relay == number),
+                    "{e:?}"
+                );
+            }
+            assert_eq!(relay.inner.stored_pairs(), on_the_relay);
+            assert_eq!(a.unsent(), unsent);
+            assert_eq!(state::pull_watermark(a.db.conn()).unwrap(), cursor);
+            assert_eq!(a.notes(), ["a1", "a2", "unsent"]);
+            assert_eq!(outbox::crypto_quarantine_pending(a.db.conn()).unwrap(), 0);
+            let recovery = state::get_meta(a.db.conn(), "relay_recovery_floor").unwrap();
+            assert_eq!(recovery, None);
+
+            if mine < accounts {
+                // With the new key it goes on from there.
+                a.sync_cleanly(&relay, &holds(accounts)).await;
+                assert_eq!(a.notes(), ["a1", "a2", "from b", "unsent"]);
+                assert_eq!(on_a_new_device(&relay, accounts).await, a.notes());
+                all_under(&relay, on_the_relay.len() as i64, accounts).await;
+            }
+        }
+    }
 }
 
 /// An older copy of the library has a lower counter than the relay has seen from this device.

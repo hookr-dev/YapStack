@@ -6,12 +6,13 @@ use rusqlite::Connection;
 use std::collections::{HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use yapstack_common::sync::{
     CompletenessResponse, PresignResponse, PullResponse, PushRequest, PushResponse,
 };
+use yapstack_crypto::audio_stream::{open_blob, AudioIdentity};
 use yapstack_sync::audio::{self, AudioSealContext, DrainStep, StuckUploads, Uploader};
 use yapstack_sync::transport::{HttpTransport, MockRelay, StoredAudio, SyncTransport, Timeouts};
 use yapstack_sync::SyncError;
@@ -29,6 +30,10 @@ struct Relay {
     broken: Mutex<Option<(String, u64)>>,
     /// The hashes asked about, in order.
     hashes: Mutex<Vec<String>>,
+    /// The number of the key that the uploads are said to be under.
+    said: AtomicU32,
+    /// That number at the latest request, and the file that was then sent.
+    sent: Mutex<Vec<(u32, Vec<u8>)>>,
     puts: AtomicU64,
     looks: AtomicU64,
     /// Storage takes a file and says so, but doesn't have it.
@@ -54,6 +59,10 @@ fn cut(sent: u64) -> SyncError {
 
 #[async_trait]
 impl SyncTransport for Relay {
+    fn set_key_epoch(&self, epoch: u32) {
+        self.said.store(epoch, Ordering::SeqCst);
+        self.inner.set_key_epoch(epoch);
+    }
     async fn push(&self, req: PushRequest) -> Result<PushResponse, SyncError> {
         self.inner.push(req).await
     }
@@ -95,6 +104,9 @@ impl SyncTransport for Relay {
     }
     async fn put_audio(&self, url: &str, path: &Path, len: u64) -> Result<(), SyncError> {
         self.puts.fetch_add(1, Ordering::SeqCst);
+        let said = self.said.load(Ordering::SeqCst);
+        let file = std::fs::read(path).unwrap();
+        self.sent.lock().unwrap().push((said, file));
         if let Some(Some(e)) = self.put.lock().unwrap().pop_front() {
             return Err(e);
         }
@@ -273,6 +285,45 @@ impl Lane {
     fn presign_fails(&self, times: usize) {
         let mut next = self.relay.presign.lock().unwrap();
         next.extend((0..times).map(|_| Some(network())));
+    }
+}
+
+/// A recording encrypted before the account's key changed waits for its next try. It may not go out
+/// under the new number, because the relay would then keep what an earlier key opens.
+#[tokio::test]
+async fn no_recording_is_sent_under_another_number_than_its_own_keys() {
+    const KEYS: [[u8; 32]; 2] = [[7; 32], [8; 32]];
+    let mut lane = Lane::with(3);
+    lane.uploads(1).await;
+    lane.presign_fails(1);
+    lane.waits(2).await;
+    assert_eq!(lane.sealed_files(), 1, "encrypted under the first key");
+
+    // The account has the new key, and this lane not yet.
+    lane.relay.inner.set_account_key(1);
+    lane.is_given_up(2).await;
+    assert_eq!(lane.puts(), 1);
+
+    lane.presign_fails(1);
+    lane.relay.inner.set_account_key(0);
+    lane.waits(3).await;
+    lane.relay.inner.set_account_key(1);
+    (lane.ctx.vault_key, lane.ctx.epoch) = (KEYS[1], 1);
+    lane.uploads(3).await;
+
+    let sent = lane.relay.sent.lock().unwrap();
+    let said: Vec<_> = sent.iter().map(|(said, _)| *said).collect();
+    assert_eq!(said, [0, 1]);
+    for ((epoch, file), n) in sent.iter().zip([1u128, 3]) {
+        let id = AudioIdentity {
+            tenant_id: lane.ctx.tenant_id,
+            session_id: *uuid::Uuid::parse_str(SESSION).unwrap().as_bytes(),
+            part_id: *uuid::Uuid::from_u128(n).as_bytes(),
+            epoch: *epoch,
+        };
+        let mut sound = Vec::new();
+        open_blob(&KEYS[*epoch as usize], &id, &file[..], &mut sound).unwrap();
+        assert_eq!(sound, format!("recording {n}").as_bytes());
     }
 }
 

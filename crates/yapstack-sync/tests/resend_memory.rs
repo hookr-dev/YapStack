@@ -48,6 +48,9 @@ struct Empty(MockRelay);
 
 #[async_trait]
 impl SyncTransport for Empty {
+    fn set_key_epoch(&self, epoch: u32) {
+        self.0.set_key_epoch(epoch);
+    }
     async fn push(&self, _: PushRequest) -> Result<PushResponse, SyncError> {
         Err(SyncError::Transport("test: takes nothing".into()))
     }
