@@ -2,6 +2,8 @@
 //! Following a change of the account's vault key (CRYPTO_SPEC §16.5, §16.9), and the earlier
 //! keys a sign-in keeps.
 
+use std::time::Duration;
+
 use base64::Engine as _;
 use reqwest::StatusCode;
 use uuid::Uuid;
@@ -16,7 +18,9 @@ use yapstack_sync::{CRSQLITE_ENGINE_VERSION, SYNC_SCHEMA_VERSION};
 use zeroize::Zeroizing;
 
 use crate::cache::{cred_cache, load_session};
-use crate::device_list::{check_roster_names_account, verify_roster_signed};
+use crate::device_list::{
+    check_roster_names_account, verify_roster_signed, LIST_NOT_SIGNED_BY_KEY,
+};
 use crate::identity::DeviceIdentity;
 use crate::probe::can_change_keys;
 use crate::relay::{base_url, refusal_code, relay_client};
@@ -46,7 +50,8 @@ pub enum RemovedDevices {
 /// call says `Current` and the app's saved list is still the one from before the change. Has no
 /// `Debug`: it holds the sign-in.
 pub enum Followed {
-    /// This relay can't change keys, so there was nothing to ask it.
+    /// There was nothing to ask for: this relay can't change keys, or it has no device list of the
+    /// account, which every key change needs. The sign-in is on the account's first key.
     Unsupported(Session),
     /// The sign-in is on the account's key. It is saved again only if it lacked an earlier key.
     Current(Session, SignedRoster),
@@ -62,14 +67,7 @@ impl Followed {
     /// If a key in the sign-in can't be read.
     pub fn cipher(&self) -> Result<ChangesetCipher, String> {
         let (Self::Unsupported(s) | Self::Current(s, _) | Self::Changed(s, _)) = self;
-        let cipher = ChangesetCipher::new(
-            s.vault_key()?,
-            s.epoch,
-            s.tenant_id,
-            SYNC_SCHEMA_VERSION,
-            CRSQLITE_ENGINE_VERSION,
-        )
-        .with_older_keys(s.keyring()?);
+        let cipher = s.cipher()?;
         Ok(match self {
             Self::Unsupported(_) => cipher,
             Self::Current(..) | Self::Changed(..) => cipher.with_every_key(),
@@ -82,7 +80,7 @@ impl Followed {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FollowError {
     /// No answer that says anything. Ask again later.
-    TryLater(String),
+    TryLater(NoAnswer),
     /// The access token isn't accepted. Renew it, then ask again.
     Unauthorized,
     /// This device isn't approved on the account (any more).
@@ -103,6 +101,49 @@ pub enum FollowError {
     NoChange(RotationError),
 }
 
+/// Why an answer said nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoAnswer {
+    pub why: String,
+    /// Nobody was there, or nothing came back in time.
+    pub unreachable: bool,
+    /// How long the relay, or a proxy before it, asked to be left alone.
+    pub wait: Option<Duration>,
+}
+
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
+impl From<String> for NoAnswer {
+    fn from(why: String) -> Self {
+        Self {
+            why,
+            unreachable: false,
+            wait: None,
+        }
+    }
+}
+
+impl From<&str> for NoAnswer {
+    fn from(why: &str) -> Self {
+        why.to_string().into()
+    }
+}
+
+impl From<reqwest::Error> for NoAnswer {
+    fn from(e: reqwest::Error) -> Self {
+        let e = e.without_url();
+        Self {
+            why: e.to_string(),
+            unreachable: e.is_connect() || e.is_timeout(),
+            wait: None,
+        }
+    }
+}
+
 impl FollowError {
     fn without_a_change(self) -> Self {
         match self {
@@ -119,6 +160,21 @@ impl From<RotationError> for FollowError {
 }
 
 impl Session {
+    /// Seals with this sign-in's key, and opens with its earlier ones too.
+    ///
+    /// # Errors
+    /// If a key can't be read.
+    pub(crate) fn cipher(&self) -> Result<ChangesetCipher, String> {
+        Ok(ChangesetCipher::new(
+            self.vault_key()?,
+            self.epoch,
+            self.tenant_id,
+            SYNC_SCHEMA_VERSION,
+            CRSQLITE_ENGINE_VERSION,
+        )
+        .with_older_keys(self.keyring()?))
+    }
+
     /// The account's earlier vault keys.
     ///
     /// # Errors
@@ -159,7 +215,9 @@ const ATTEMPTS: usize = 3;
 /// calls at once are fine. After `Current` or `Changed` the sign-in holds every key of the
 /// account's keyring.
 ///
-/// `saved_lists` reads what the app saved for the account of the sign-in it is given.
+/// `saved_lists` reads what the app saved for the account of the sign-in it is given. It is asked
+/// only when there is a change to follow: an install that lost its record of the account goes on
+/// under the same key.
 ///
 /// # Errors
 /// [`FollowError`]. On any of them the caller must not go on under the old key in this cycle.
@@ -169,12 +227,17 @@ pub async fn follow_key_change<S: SessionStore>(
 ) -> Result<Followed, FollowError> {
     let mut before = signed_in(store)?;
     for _ in 0..ATTEMPTS {
-        let Some(served) = fetch(&before).await? else {
-            no_route(&before)?;
-            return Ok(Followed::Unsupported(before));
+        let served = match fetch(&before).await? {
+            Answer::Keys(served) => served,
+            Answer::NoRoute => {
+                no_route(&before)?;
+                return Ok(Followed::Unsupported(before));
+            }
+            Answer::NoList(_) if before.epoch == 0 => return Ok(Followed::Unsupported(before)),
+            Answer::NoList(why) => return Err(FollowError::TryLater(why)),
         };
-        let lists = saved_lists(&before).map_err(FollowError::Storage)?;
-        let checked = match check(&before, &lists, &served) {
+        let lists = || saved_lists(&before).map_err(FollowError::Storage);
+        let checked = match check(&before, lists, &served) {
             Ok(checked) => checked,
             // Another caller may have followed the same change and saved its list already.
             Err(e) => match as_saved(store)? {
@@ -210,10 +273,12 @@ pub(crate) async fn follow_for_pairing(
     s: &Session,
     lists: &SavedLists,
 ) -> Result<Option<(Session, SignedRoster)>, FollowError> {
-    let Some(served) = fetch(s).await? else {
-        return no_route(s).map(|()| None);
+    let served = match fetch(s).await? {
+        Answer::Keys(served) => served,
+        Answer::NoRoute => return no_route(s).map(|()| None),
+        Answer::NoList(why) => return Err(FollowError::TryLater(why)),
     };
-    let checked = check(s, lists, &served)?;
+    let checked = check(s, || Ok(lists), &served)?;
     let staged_list = s.roster_fingerprint.as_ref() == Some(&checked.list_fingerprint);
     if checked.epoch == s.epoch && !staged_list {
         let signature = decode(&served.signature)?;
@@ -253,10 +318,18 @@ fn as_saved<S: SessionStore>(store: &S) -> Result<Session, FollowError> {
         .ok_or(FollowError::NotSignedIn)
 }
 
-/// `GET /account/keys`. `None` if the relay is too old to have the route.
-async fn fetch(s: &Session) -> Result<Option<AccountKeysResponse>, FollowError> {
+pub(crate) enum Answer {
+    Keys(AccountKeysResponse),
+    /// The relay is too old to have the route.
+    NoRoute,
+    /// It has no device list of the account.
+    NoList(NoAnswer),
+}
+
+/// `GET /account/keys`.
+pub(crate) async fn fetch(s: &Session) -> Result<Answer, FollowError> {
     let url = format!("{}/account/keys", base_url(&s.server_url));
-    let later = |e: reqwest::Error| FollowError::TryLater(e.to_string());
+    let later = |e: reqwest::Error| FollowError::TryLater(e.into());
     let answer = relay_client()
         .get(&url)
         .query(&[("after", s.epoch)])
@@ -265,26 +338,38 @@ async fn fetch(s: &Session) -> Result<Option<AccountKeysResponse>, FollowError> 
         .await
         .map_err(later)?;
     match answer.status() {
-        status if status.is_success() => answer.json().await.map(Some).map_err(later),
+        status if status.is_success() => answer.json().await.map(Answer::Keys).map_err(later),
         StatusCode::UNAUTHORIZED => Err(FollowError::Unauthorized),
         StatusCode::FORBIDDEN => Err(FollowError::NotAllowed),
         status => {
+            let asked = answer.headers().get(reqwest::header::RETRY_AFTER);
+            let wait = asked
+                .and_then(|v| v.to_str().ok()?.trim().parse().ok())
+                .map(Duration::from_secs)
+                .filter(|_| status == StatusCode::TOO_MANY_REQUESTS);
             let body = answer.text().await.map_err(later)?;
+            let code = refusal_code(&body);
+            let no_answer = NoAnswer {
+                why: format!("relay error {}: {}", status.as_u16(), body.trim()),
+                unreachable: false,
+                wait,
+            };
             // The route's own 404 has a code.
             // A proxy in front of a relay that is down answers without one too.
-            if status == StatusCode::NOT_FOUND
-                && refusal_code(&body).is_none()
+            if status != StatusCode::NOT_FOUND {
+                return Err(FollowError::TryLater(no_answer));
+            }
+            if code.as_deref() == Some("not_found") {
+                return Ok(Answer::NoList(no_answer));
+            }
+            if code.is_none()
                 && !can_change_keys(&relay_client(), &s.server_url)
                     .await
-                    .map_err(FollowError::TryLater)?
+                    .map_err(|e| FollowError::TryLater(e.into()))?
             {
-                return Ok(None);
+                return Ok(Answer::NoRoute);
             }
-            Err(FollowError::TryLater(format!(
-                "relay error {}: {}",
-                status.as_u16(),
-                body.trim()
-            )))
+            Err(FollowError::TryLater(no_answer))
         }
     }
 }
@@ -309,9 +394,9 @@ impl Checked {
     }
 }
 
-fn check(
+fn check<L: std::borrow::Borrow<SavedLists>>(
     s: &Session,
-    lists: &SavedLists,
+    lists: impl FnOnce() -> Result<L, FollowError>,
     served: &AccountKeysResponse,
 ) -> Result<Checked, FollowError> {
     let relay = served.vault_key_epoch;
@@ -344,7 +429,7 @@ fn check(
     } else {
         adopt(
             s,
-            lists,
+            lists()?.borrow(),
             served,
             &vault_key,
             &keyring,
@@ -356,7 +441,10 @@ fn check(
         Some(&served.signature),
         &vault_key,
     )
-    .map_err(|_| RotationError::ListSignature)?;
+    .map_err(|e| match e.as_str() {
+        LIST_NOT_SIGNED_BY_KEY => RotationError::ListSignature,
+        _ => RotationError::Malformed,
+    })?;
     if list.vault_key_epoch != relay {
         return Err(RotationError::ListEpoch.into());
     }
@@ -465,7 +553,17 @@ fn save<S: SessionStore>(
     let _guard = session_store_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let mut s = as_saved(store)?;
+    let mut same = before.clone();
+    same.set_keyring(&checked.keyring);
+    let nothing_new = checked.epoch == before.epoch && same.keyring_b64 == before.keyring_b64;
+    let mut s = match as_saved(store) {
+        // There is nothing to save then, and the sign-in in memory has the account's key.
+        Err(FollowError::Storage(e)) if nothing_new => {
+            tracing::warn!("sync: the sign-in can't be read again: {e}");
+            return Ok(Saved::Done(before.clone()));
+        }
+        saved => saved?,
+    };
     if state(&s) != state(before) {
         return Ok(Saved::Moved(s));
     }

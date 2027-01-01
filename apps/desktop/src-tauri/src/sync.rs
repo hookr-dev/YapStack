@@ -75,6 +75,7 @@ use yapstack_sync_client::device_list::*;
 pub use yapstack_sync_client::drain::SyncRuntimeState;
 use yapstack_sync_client::drain::*;
 use yapstack_sync_client::identity::*;
+use yapstack_sync_client::key_check::key_lets_lanes_run;
 use yapstack_sync_client::key_stop::*;
 use yapstack_sync_client::keys::*;
 use yapstack_sync_client::library::{ad_hoc_conn, fetch_cache_dir};
@@ -1172,8 +1173,6 @@ fn spawn_drain(
         sync_db,
         server_url,
         bearer,
-        vault_key,
-        epoch,
         tenant_id,
         client_id,
     )
@@ -1534,6 +1533,7 @@ fn spawn_audio_uploader(
                 loop {
                     if stop.load(Ordering::SeqCst)
                         || REMOVED.get()
+                        || !key_lets_lanes_run()
                         || DRAIN_HEALTH.get() == DrainHealth::AuthExpired
                     {
                         break;
@@ -5100,7 +5100,9 @@ mod tests {
             ) -> (&'static str, serde_json::Value) {
                 use serde_json::json;
                 let refused = match path {
-                    "/sync/pull" | "/sync/completeness" | "/sync/stream" => self.refuses_reads,
+                    "/sync/pull" | "/sync/completeness" | "/sync/stream" | "/account/keys" => {
+                        self.refuses_reads
+                    }
                     "/sync/push" | "/audio/presign" => self.refuses_writes,
                     _ => false,
                 };
@@ -5152,6 +5154,13 @@ mod tests {
                         "per_client": [],
                     }),
                     "/audio/presign" => return self.recordings.clone(),
+                    // It has no list of the account, so the first key is still the account's.
+                    "/account/keys" => {
+                        return (
+                            "404 Not Found",
+                            json!({ "code": "not_found", "message": "" }),
+                        )
+                    }
                     _ => return ("404 Not Found", json!({})),
                 };
                 ("200 OK", body)
@@ -5645,6 +5654,28 @@ mod tests {
             UPLOAD_WAKES.retry();
             tokio::time::sleep(Duration::from_secs(2)).await;
             assert_eq!(asked_about_recordings(&relay.lock().unwrap()), 0);
+        }
+
+        /// CRYPTO_SPEC §16.9: no recording goes out either before the key is known to be the
+        /// account's.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn the_uploader_waits_for_the_key() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            UPLOAD_WAKES.apply(&mut yapstack_sync::audio::Uploader::default());
+            let (url, relay) = serve(Relay {
+                away: true,
+                ..relay()
+            });
+            let mut this = start(url);
+            assert_eq!(asked_in_three_seconds(&relay).await, NOTHING);
+            let asked = relay.lock().unwrap().asked.clone();
+            assert!(asked.iter().any(|p| p == "/account/keys"));
+
+            relay.lock().unwrap().away = false;
+            cycle_until(&relay, "uploading", |r| asked_about_recordings(r) > 0).await;
+            this.drain.stop();
+            clear_session().unwrap();
         }
 
         fn renewals(relay: &Shared) -> usize {
@@ -6485,15 +6516,15 @@ mod tests {
             let _slot = SESSION_SLOT.lock().await;
             use_test_store();
             for (secs, renewed) in [(0, 1), (TWENTY_MINUTES, 3)] {
-                let (url, relay) = serve(Relay {
-                    renewals: Some(Renewals {
-                        refused: usize::MAX,
-                        secs,
-                        ..Default::default()
-                    }),
-                    ..relay()
-                });
+                let (url, relay) = serve(relay());
                 let _this = start(url);
+                // Past the check of the key, which renews a token by itself.
+                cycle_until(&relay, "listening", |r| r.open_streams == 1).await;
+                relay.lock().unwrap().renewals = Some(Renewals {
+                    refused: usize::MAX,
+                    secs,
+                    ..Default::default()
+                });
                 let status = until_signed_out(&relay).await;
                 assert_eq!(status.phase, "auth_expired");
                 assert!(!drain_asks(&relay).await);
@@ -6535,7 +6566,7 @@ mod tests {
             });
             let mut this = start(url);
             cycle_until(&relay, "refused", |r| {
-                r.asked.iter().filter(|p| *p == "/sync/pull").count() > 0
+                r.asked.iter().filter(|p| *p == "/account/keys").count() > 0
             })
             .await;
             assert_eq!(asked_in_three_seconds(&relay).await, NOTHING);
@@ -6602,7 +6633,7 @@ mod tests {
             });
             let mut this = start(url);
             cycle_until(&relay, "retried", |r| {
-                r.asked.iter().filter(|p| *p == "/sync/pull").count() > 3
+                r.asked.iter().filter(|p| *p == "/account/keys").count() > 3
             })
             .await;
             let status = build_status_dto(&this.session).await;

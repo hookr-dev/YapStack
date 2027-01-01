@@ -20,6 +20,8 @@ use yapstack_sync::{
 
 use crate::cache::load_session;
 use crate::device_watch::ListWatch;
+use crate::key_check::*;
+use crate::key_stop::key_stop;
 use crate::library::too_big_to_sync;
 use crate::pairing::{self, Background};
 use crate::relay::*;
@@ -53,8 +55,8 @@ pub struct DrainHost<S: 'static, F: 'static> {
     pub renewal: &'static RenewalHost<S, F>,
     /// The app's version, which the relay's minimum is compared with.
     pub version: &'static str,
-    /// How often a held drain asks for the device list again: [`REMOVED_RECHECK`], except in an
-    /// app's own tests.
+    /// How often a held drain asks again for the device list, or for the account's key:
+    /// [`REMOVED_RECHECK`], except in an app's own tests.
     pub removed_recheck: Duration,
     /// What the app does with the sign-in after the loop read and verified the device list, when
     /// sync starts and every 15 minutes. It runs in the background on the loop's thread, and is
@@ -475,8 +477,6 @@ pub fn spawn_drain(
     sync_db: PathBuf,
     server_url: String,
     bearer: String,
-    vault_key: [u8; 32],
-    epoch: u32,
     tenant_id: Uuid,
     // This install's persistent §7.1 client_id (from the identity keychain entry, via the
     // session). Passed in — rather than minted per-DB by `state::client_id` — so the device
@@ -488,6 +488,8 @@ pub fn spawn_drain(
     // progress slate (session ack count resets; no stale backlog shown, T024). The relay
     // levels start from what this workspace persisted (ADR 0006 §5.6).
     reset_published_lane_state(persisted_relay_capability(&sync_db, tenant_id));
+    // The key can have changed since the last run.
+    KEY_CHECKED.reset();
     // Re-arm the boot-stagger latch BEFORE the audio lane is spawned, so THIS drain's first
     // cycle (not a previous spawn's) is what releases the backfill walk.
     reset_first_drain_cycle();
@@ -551,13 +553,6 @@ pub fn spawn_drain(
                 tracing::error!("sync drain: {e}");
                 return;
             }
-            let cipher = ChangesetCipher::new(
-                vault_key,
-                epoch,
-                tenant_id,
-                SYNC_SCHEMA_VERSION,
-                CRSQLITE_ENGINE_VERSION,
-            );
             let sv = SYNC_SCHEMA_VERSION as i32;
             let ev = CRSQLITE_ENGINE_VERSION as i32;
 
@@ -695,6 +690,8 @@ pub fn spawn_drain(
 
             let mut tip = TipCheck::default();
             let mut list_watch = ListWatch::new();
+            // From the latest check of the key. `None`: it has to be checked first.
+            let mut cipher: Option<ChangesetCipher> = None;
 
             while !stop.load(Ordering::SeqCst) {
                 if let Err(e) = rt.block_on(hold_drain_or_end_while_removed(app.renewal, app.removed_recheck, &stop)) {
@@ -704,6 +701,49 @@ pub fn spawn_drain(
                 if stop.load(Ordering::SeqCst) {
                     break;
                 }
+
+                // CRYPTO_SPEC §16.9: nothing is sent, and nothing pulled, before this device's key
+                // is known to be the account's, or while sync is stopped for it.
+                if key_stop().is_some() {
+                    KEY_CHECKED.reset();
+                    cipher = None;
+                }
+                let cipher = match &cipher {
+                    Some(cipher) => cipher,
+                    None => match rt.block_on(check_key(app.renewal, &transport)) {
+                        KeyCheck::Ready(checked) => {
+                            KEY_CHECKED.set(true);
+                            &*cipher.insert(checked)
+                        }
+                        KeyCheck::Stopped => {
+                            // The relay answered.
+                            fail_surface_step(&mut consecutive_errors, false);
+                            DRAIN_HEALTH.set_if_changed(DrainHealth::Ok);
+                            note_first_drain_cycle_done();
+                            rt.block_on(hold_while_stopped(app.removed_recheck, &stop));
+                            continue;
+                        }
+                        KeyCheck::NotYet(health, wait) => {
+                            if fail_surface_step(&mut consecutive_errors, !REMOVED.get())
+                                == FailSurface::Surface
+                                && DRAIN_HEALTH.set_if_changed(health.clone())
+                            {
+                                tracing::warn!("sync drain: the account's key isn't known: {health:?}");
+                            }
+                            note_first_drain_cycle_done();
+                            rt.block_on(wait_to_ask(wait, &stop));
+                            continue;
+                        }
+                        KeyCheck::SignInEnded(e) => {
+                            if expire_session_terminally(&app.renewal.store) {
+                                tracing::warn!(
+                                    "sync drain: session expired; stopping drain (sign in again) ({e})"
+                                );
+                            }
+                            break;
+                        }
+                    },
+                };
 
                 // After a wake or reconnect, say so before the first page lands. A failed
                 // ask leaves the count unknown; this cycle's pull surfaces the failure.
@@ -751,7 +791,7 @@ pub fn spawn_drain(
                 );
                 let mut report =
                     match rt.block_on(outbox::drain_once_with_progress(
-                        conn, &cipher, &transport, client_id, sv, ev, &mut on_progress,
+                        conn, cipher, &transport, client_id, sv, ev, &mut on_progress,
                     )) {
                         Ok(r) => r,
                         Err(e) => {
@@ -778,7 +818,7 @@ pub fn spawn_drain(
                             transport.set_bearer(&token);
                             let again = outbox::drain_once_with_progress(
                                 conn,
-                                &cipher,
+                                cipher,
                                 &transport,
                                 client_id,
                                 sv,

@@ -572,7 +572,7 @@ impl NotSaved {
     }
 }
 
-const CHANGED_MEANWHILE: &str = "The sign-in changed meanwhile. Try again.";
+pub(crate) const CHANGED_MEANWHILE: &str = "The sign-in changed meanwhile. Try again.";
 
 /// Compare a verified list with what is saved at this moment and save it, in one step under
 /// the session lock. `account` is the session whose key the list was checked with. Returns the

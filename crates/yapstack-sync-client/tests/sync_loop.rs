@@ -2,7 +2,7 @@
 //! The sync loop as an app starts it, with a small relay on this machine. In its own file,
 //! because what the loop reports and the sign-in in memory are one per process.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -15,6 +15,7 @@ use base64::Engine as _;
 use serde_json::{json, Value};
 use uuid::Uuid;
 use yapstack_crypto::roster::{RosterDeviceEntry, SignedRoster};
+use yapstack_crypto::rotation::{Keyring, RotationError};
 use yapstack_sync::crypto::ChangesetCipher;
 use yapstack_sync::transport::HttpTransport;
 use yapstack_sync::{conversion, outbox, CrsqlDb, CRSQLITE_ENGINE_VERSION, SYNC_SCHEMA_VERSION};
@@ -23,12 +24,16 @@ use yapstack_sync_client::device_list::sign_roster_for_upload;
 #[cfg(feature = "test-support")]
 use yapstack_sync_client::device_watch::{ListWatch, LIST_WATCH_INTERVAL};
 use yapstack_sync_client::drain::{spawn_drain, DrainHandle, DrainHost, SyncAppliedEvent};
+use yapstack_sync_client::key_check::key_lets_lanes_run;
+use yapstack_sync_client::key_follow::FollowError;
+use yapstack_sync_client::key_stop::{clear_key_stop, key_stop, KeyStopKind};
 #[cfg(feature = "test-support")]
 use yapstack_sync_client::pairing::skew_clock;
 use yapstack_sync_client::pairing::Background;
 use yapstack_sync_client::remembered::{was_removed, KEYCHAIN_ACCOUNT_ANCHOR_PREFIX};
 use yapstack_sync_client::removed::{hold_drain_or_end_while_removed, REMOVED};
 use yapstack_sync_client::renewal::RenewalHost;
+use yapstack_sync_client::saved_list::{follow_with_saved_lists, store_anchor};
 use yapstack_sync_client::secrets::{SecretStore, SessionStore};
 use yapstack_sync_client::status::*;
 use yapstack_sync_client::types::Session;
@@ -65,7 +70,33 @@ struct Relay {
     list: Option<Value>,
     /// The newest change it says it has, if that isn't the last of `changes`.
     says_newest: Option<usize>,
+    /// What it says about the account's key. With none left it has no list of the account, so no
+    /// key was ever changed.
+    keys: VecDeque<KeyAnswer>,
+    /// The number of the account's key.
+    key_epoch: u32,
 }
+
+#[derive(Clone)]
+struct KeyAnswer {
+    status: &'static str,
+    /// Another header line, if it has one.
+    header: &'static str,
+    body: String,
+    /// It is given again, until the test takes it away.
+    stays: bool,
+}
+
+fn key_answer(status: &'static str, body: impl ToString) -> KeyAnswer {
+    KeyAnswer {
+        status,
+        header: "",
+        body: body.to_string(),
+        stays: false,
+    }
+}
+
+const SENDING: [&str; 2] = ["/sync/push", "/sync/pull"];
 
 type Shared = Arc<Mutex<Relay>>;
 
@@ -84,6 +115,13 @@ impl Relay {
                 "access_token": self.token, "refresh_token": "refresh", "tenant_id": TENANT,
             });
             return ("200 OK", tokens);
+        }
+        // An older relay has no route for keys, and says so when asked about itself.
+        if path == "/sync/info" {
+            return (
+                "200 OK",
+                json!({ "protocol_version": 1, "engine_version": "1" }),
+            );
         }
         if token != self.token {
             return ("401 Unauthorized", json!({}));
@@ -107,6 +145,7 @@ impl Relay {
                 "changes": self.changes[since.min(newest)..],
                 "next_seq": newest,
                 "has_more": false,
+                "vault_key_epoch": self.key_epoch,
             }),
             "/sync/completeness" => json!({
                 "max_changeset_seq": self.says_newest.unwrap_or(newest),
@@ -179,6 +218,21 @@ fn answer(sock: TcpStream, relay: &Shared) -> std::io::Result<()> {
     }
     let (status, reply) = {
         let mut relay = relay.lock().unwrap();
+        if path == "/account/keys" && token == relay.token {
+            let answer = match relay.keys.front().cloned() {
+                Some(a) if a.stays => a,
+                Some(_) => relay.keys.pop_front().unwrap(),
+                None => key_answer("404 Not Found", r#"{"code":"not_found","message":""}"#),
+            };
+            drop(relay);
+            return write!(
+                sock.get_mut(),
+                "HTTP/1.1 {}\r\n{}connection: close\r\n\r\n{}",
+                answer.status,
+                answer.header,
+                answer.body
+            );
+        }
         let (status, reply) = relay.reply(&path, &token, since, &body);
         (status.to_string(), reply.to_string())
     };
@@ -255,6 +309,8 @@ struct Store {
     /// How often the saved device list was looked for.
     looked_for_anchors: AtomicUsize,
     session: Mutex<Option<Session>>,
+    /// The sign-in can't be read.
+    locked: AtomicBool,
 }
 
 impl SecretStore for Store {
@@ -277,6 +333,9 @@ impl SecretStore for Store {
 
 impl SessionStore for Store {
     fn load_session_from_store(&self) -> Result<Option<Session>, String> {
+        if self.locked.load(Ordering::SeqCst) {
+            return Err("locked".into());
+        }
         Ok(self.session.lock().unwrap().clone())
     }
     fn store_session_to_store(&self, s: &Session) -> Result<(), String> {
@@ -373,6 +432,7 @@ fn nothing_from_before() {
     #[cfg(feature = "test-support")]
     skew_clock(Duration::ZERO);
     reset_published_lane_state(None);
+    clear_key_stop();
     *cred_cache().write().unwrap() = Default::default();
 }
 
@@ -414,16 +474,24 @@ fn signed_in(url: &str, token: &str) -> (&'static Renewal, Session) {
 }
 
 fn start(alone: MutexGuard<'static, ()>, url: &str, token: &str) -> ThisDevice {
+    start_as(alone, signed_in(url, token), Duration::from_secs(60))
+}
+
+/// A held loop asks again after `recheck`.
+fn start_as(
+    alone: MutexGuard<'static, ()>,
+    (renewal, session): (&'static Renewal, Session),
+    recheck: Duration,
+) -> ThisDevice {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("yapstack.db");
     add_tag(&library(&path), "this", "Work");
-    let (renewal, session) = signed_in(url, token);
     let (tell, applied) = channel();
     let drain = spawn_drain(
         DrainHost {
             renewal,
             version: "1.0.0",
-            removed_recheck: Duration::from_secs(60),
+            removed_recheck: recheck,
             after_list_read,
         },
         move |event| {
@@ -434,8 +502,6 @@ fn start(alone: MutexGuard<'static, ()>, url: &str, token: &str) -> ThisDevice {
         path.clone(),
         session.server_url.clone(),
         session.bearer.clone(),
-        KEY,
-        0,
         TENANT,
         THIS_DEVICE,
     )
@@ -693,22 +759,357 @@ fn a_change_from_another_device_is_merged_tidied_and_announced() {
 
 /// The list the relay has: this device, signed with the account's key.
 fn signed_list() -> Value {
-    let roster = SignedRoster {
+    list_signed_with(&KEY, 0)
+}
+
+fn roster(epoch: u32, counter: u64) -> SignedRoster {
+    SignedRoster {
         version: 1,
         tenant_id: TENANT,
-        vault_key_epoch: 0,
-        counter: 1,
+        vault_key_epoch: epoch,
+        counter,
         devices: vec![RosterDeviceEntry {
             client_id: THIS_DEVICE,
             ed25519_pub: B64.encode([5; 32]),
             label: "This".into(),
             added_at: "2026-12-31T00:00:00Z".into(),
         }],
-    };
-    let (device_list, signature, _) = sign_roster_for_upload(&roster, &KEY).unwrap();
+    }
+}
+
+fn list_signed_with(key: &[u8; 32], epoch: u32) -> Value {
+    let (device_list, signature, _) = sign_roster_for_upload(&roster(epoch, 1), key).unwrap();
     json!({
-        "device_list": device_list, "signature": signature, "counter": 1, "vault_key_epoch": 0,
+        "device_list": device_list, "signature": signature, "counter": 1,
+        "vault_key_epoch": epoch, "envelopes": [],
     })
+}
+
+/// What the relay says while the account has this device's key.
+fn right_key() -> KeyAnswer {
+    key_answer("200 OK", signed_list())
+}
+
+/// What it says when another key signed the list, although the account never changed its key.
+fn another_key() -> KeyAnswer {
+    KeyAnswer {
+        stays: true,
+        ..key_answer("200 OK", list_signed_with(&[2; 32], 0))
+    }
+}
+
+fn asked_to_send(relay: &Shared) -> usize {
+    let relay = relay.lock().unwrap();
+    SENDING.iter().map(|path| relay.times(path)).sum()
+}
+
+/// For as long as cycles take that would otherwise follow each other.
+fn nothing_is_sent(relay: &Shared) {
+    let before = asked_to_send(relay);
+    for _ in 0..50 {
+        drain_wake().notify_one();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(asked_to_send(relay), before);
+    assert!(!key_lets_lanes_run());
+}
+
+/// CRYPTO_SPEC §16.9. It costs one request, once.
+#[test]
+fn the_key_is_checked_once_before_anything_is_sent() {
+    let alone = alone();
+    let (url, relay) = serve(Relay {
+        keys: [right_key()].into(),
+        ..normal()
+    });
+    let _this = start(alone, &url, "access");
+    cycle_until("up to date", up_to_date);
+    assert!(key_lets_lanes_run());
+    let cycles = asked_to_send(&relay);
+    cycle_until("more cycles", || asked_to_send(&relay) > cycles + 2);
+    let relay = relay.lock().unwrap();
+    assert_eq!(relay.times("/account/keys"), 1);
+    let first = |path: &str| relay.asked.iter().position(|a| a.path == path).unwrap();
+    assert!(SENDING
+        .iter()
+        .all(|path| first(path) > first("/account/keys")));
+}
+
+/// Another key than this device's signed the list, and there is no change to follow. Nothing is
+/// sent or pulled until the relay's answer fits again.
+#[test]
+fn a_list_signed_by_another_key_holds_the_loop() {
+    let alone = alone();
+    let (url, relay) = serve(Relay {
+        keys: [another_key()].into(),
+        ..normal()
+    });
+    let recheck = Duration::from_millis(300);
+    let _this = start_as(alone, signed_in(&url, "access"), recheck);
+    wait_until("stopped", || key_stop() == Some(KeyStopKind::ListDoesntFit));
+    nothing_is_sent(&relay);
+    assert_eq!(asked_to_send(&relay), 0);
+    assert!(!up_to_date());
+    assert_eq!(DRAIN_HEALTH.get(), DrainHealth::Ok, "the stop says it");
+    wait_until("asked again", || {
+        relay.lock().unwrap().times("/account/keys") >= 3
+    });
+
+    relay.lock().unwrap().keys = [right_key()].into();
+    wait_until("up to date", up_to_date);
+    assert_eq!(key_stop(), None);
+    assert!(key_lets_lanes_run());
+}
+
+/// None of these says that the account has another key, so none of them stops sync as one. What
+/// says nothing is asked again within the time a failed pull takes, and the rest goes on at once.
+#[test]
+fn no_answer_and_no_list_are_no_other_key() {
+    let bare_404 = KeyAnswer {
+        stays: true,
+        ..key_answer("404 Not Found", "404 page not found")
+    };
+    let mut cut_off = signed_list().to_string();
+    cut_off.truncate(cut_off.len() / 2);
+    let mut malformed = signed_list();
+    malformed["signature"] = json!("no base64!");
+    let cases: [(&str, Vec<KeyAnswer>, bool); 7] = [
+        ("no saved list", vec![], false),
+        ("a relay without the route", vec![bare_404], false),
+        ("429", vec![key_answer("429 Too Many Requests", "{}")], true),
+        (
+            "500",
+            vec![key_answer("500 Internal Server Error", "")],
+            true,
+        ),
+        ("503", vec![key_answer("503 Service Unavailable", "")], true),
+        (
+            "a cut-off answer",
+            vec![key_answer("200 OK", cut_off)],
+            true,
+        ),
+        (
+            "a signature that is none",
+            vec![key_answer("200 OK", malformed)],
+            false,
+        ),
+    ];
+    for (case, answers, asks_again) in cases {
+        let alone = alone();
+        let (url, relay) = serve(Relay {
+            keys: answers.into(),
+            ..normal()
+        });
+        let _this = start(alone, &url, "access");
+        wait_until(case, || {
+            assert_eq!(key_stop(), None, "{case}");
+            up_to_date()
+        });
+        let relay = relay.lock().unwrap();
+        let asked = relay.asked.iter().filter(|a| a.path == "/account/keys");
+        let at: Vec<Instant> = asked.map(|a| a.at).collect();
+        assert_eq!(at.len(), 1 + usize::from(asks_again), "{case}");
+        if asks_again {
+            let pause = at[1] - at[0];
+            let usual = DRAIN_INTERVAL..DRAIN_INTERVAL * 2;
+            assert!(usual.contains(&pause), "{case}: {pause:?}");
+        }
+    }
+}
+
+/// The relay's word counts, also when there is something to send.
+#[test]
+fn a_relay_that_asks_for_time_gets_it() {
+    let alone = alone();
+    let (url, relay) = serve(Relay {
+        keys: [KeyAnswer {
+            header: "retry-after: 2\r\n",
+            ..key_answer("429 Too Many Requests", "{}")
+        }]
+        .into(),
+        ..normal()
+    });
+    let _this = start(alone, &url, "access");
+    cycle_until("asked again", || {
+        relay.lock().unwrap().times("/account/keys") == 2
+    });
+    {
+        let relay = relay.lock().unwrap();
+        let mut asked = relay.asked.iter().filter(|a| a.path == "/account/keys");
+        let (first, second) = (asked.next().unwrap().at, asked.next().unwrap().at);
+        let waited = second - first;
+        assert!(waited >= Duration::from_secs(2), "{waited:?}");
+        assert!(waited < DRAIN_INTERVAL, "no longer than asked: {waited:?}");
+    }
+    cycle_until("up to date", up_to_date);
+}
+
+/// The key is the account's and nothing has to be saved, so sync goes on with what is in memory.
+#[test]
+fn a_sign_in_that_cannot_be_read_again_is_no_other_key() {
+    let alone = alone();
+    let (url, _relay) = serve(Relay {
+        keys: [right_key()].into(),
+        ..normal()
+    });
+    let signed_in = signed_in(&url, "access");
+    signed_in.0.store.locked.store(true, Ordering::SeqCst);
+    let _this = start_as(alone, signed_in, Duration::from_secs(60));
+    cycle_until("up to date", up_to_date);
+    assert_eq!(key_stop(), None);
+}
+
+/// A restored relay has an older list under the same key. Sync goes on, because it puts back what
+/// the relay lost. That doesn't end a stop.
+#[test]
+fn an_older_list_under_the_right_key_stops_nothing_and_ends_no_stop() {
+    for stopped in [false, true] {
+        let alone = alone();
+        let (url, relay) = serve(Relay {
+            keys: [KeyAnswer {
+                stays: true,
+                ..right_key()
+            }]
+            .into(),
+            ..normal()
+        });
+        let signed_in = signed_in(&url, "access");
+        let store = &signed_in.0.store;
+        let newer = roster(0, 9);
+        let mut saved = signed_in.1.clone();
+        (saved.roster_counter, saved.roster_fingerprint) = (9, Some("newer".into()));
+        store_anchor(store, &saved, Some(&newer)).unwrap();
+        if stopped {
+            relay.lock().unwrap().keys.push_front(KeyAnswer {
+                stays: false,
+                ..another_key()
+            });
+            find_the_stop(store);
+        }
+        let _this = start_as(alone, signed_in, Duration::from_millis(300));
+        if stopped {
+            wait_until("asked again", || {
+                relay.lock().unwrap().times("/account/keys") >= 3
+            });
+            nothing_is_sent(&relay);
+        } else {
+            cycle_until("up to date", up_to_date);
+        }
+        assert_eq!(key_stop().is_some(), stopped);
+    }
+}
+
+/// As a command finds it.
+fn find_the_stop(store: &'static Store) {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let Err(e) = rt.block_on(follow_with_saved_lists(store)) else {
+        panic!("it was taken");
+    };
+    assert_eq!(e, FollowError::NoChange(RotationError::ListSignature));
+    assert!(key_stop().is_some());
+}
+
+/// A command can find the stop while the loop runs, and another one can end it. Then the loop goes
+/// on without waiting for its next turn, and checks the key again first.
+#[test]
+fn a_running_loop_obeys_a_stop_and_goes_on_when_it_ends() {
+    let alone = alone();
+    let (url, relay) = serve(normal());
+    let this = start(alone, &url, "access");
+    cycle_until("up to date", up_to_date);
+    relay.lock().unwrap().keys = [another_key()].into();
+    find_the_stop(this.store);
+    assert!(!key_lets_lanes_run(), "also before the loop looks again");
+    let asked = || relay.lock().unwrap().times("/account/keys");
+    cycle_until("held", || asked() == 3);
+    nothing_is_sent(&relay);
+
+    let pulls = asked_to_send(&relay);
+    relay.lock().unwrap().keys = [right_key()].into();
+    clear_key_stop();
+    // The next turn of a held loop is a minute away.
+    wait_until("going on", || asked_to_send(&relay) > pulls);
+    assert_eq!(asked(), 4);
+}
+
+/// The relay went back to before a change of the key. Nothing of this device's may go there.
+#[test]
+fn a_relay_on_an_earlier_key_holds_the_loop() {
+    let alone = alone();
+    let (url, relay) = serve(Relay {
+        keys: [KeyAnswer {
+            stays: true,
+            ..right_key()
+        }]
+        .into(),
+        ..normal()
+    });
+    let _this = start_as(alone, after_a_change(&url), Duration::from_secs(60));
+    wait_until("stopped", || key_stop() == Some(KeyStopKind::RelayWentBack));
+    nothing_is_sent(&relay);
+    assert_eq!(asked_to_send(&relay), 0);
+}
+
+const NEW_KEY: [u8; 32] = [3; 32];
+
+/// Signed in after the key changed from [`KEY`] to [`NEW_KEY`], and the earlier one is gone, as
+/// an older app leaves it.
+fn after_a_change(url: &str) -> (&'static Renewal, Session) {
+    let (renewal, mut session) = signed_in(url, "access");
+    (session.vault_key_b64, session.epoch) = (B64.encode(NEW_KEY), 1);
+    store_session(&renewal.store, &session).unwrap();
+    (renewal, session)
+}
+
+/// What the loop seals and opens with comes from the check, so what was sent before the change can
+/// be read.
+#[test]
+fn the_check_brings_back_an_earlier_key() {
+    let alone = alone();
+    let mut keyring = Keyring::new();
+    keyring.add(0, &KEY);
+    let sealed = keyring.seal(&NEW_KEY, TENANT.as_bytes(), 1).unwrap();
+    let mut answer = list_signed_with(&NEW_KEY, 1);
+    answer["wrapped_keyring"] = json!(B64.encode(sealed));
+    let (url, relay) = serve(Relay {
+        keys: [key_answer("200 OK", answer)].into(),
+        ..normal()
+    });
+    another_device_sends_a_tag(&url, &relay, "other", "Before the change");
+    relay.lock().unwrap().key_epoch = 1;
+    let this = start_as(alone, after_a_change(&url), Duration::from_secs(60));
+    cycle_until("up to date", up_to_date);
+    let conn = CrsqlDb::open(&this.library).unwrap();
+    assert_eq!(tags(conn.conn()), ["other", "this"]);
+    assert_eq!(DRAIN_PROGRESS.get().crypto_quarantined, 0);
+}
+
+/// The first request that needs a token that is still good. The renewed one goes on to the pulls.
+#[test]
+fn a_token_refused_at_the_key_check_is_renewed_once() {
+    for renewals in [vec!["renewed".to_string()], vec![]] {
+        let alone = alone();
+        let goes_on = !renewals.is_empty();
+        let (url, relay) = serve(Relay {
+            token: "another".into(),
+            renewals,
+            ..Default::default()
+        });
+        let _this = start(alone, &url, "access");
+        if goes_on {
+            cycle_until("up to date", up_to_date);
+        } else {
+            wait_until("ended", || DRAIN_HEALTH.get() == DrainHealth::AuthExpired);
+            assert_eq!(asked_to_send(&relay), 0);
+        }
+        let relay = relay.lock().unwrap();
+        assert_eq!(relay.times("/auth/refresh"), 1);
+        let sent = relay.asked.iter().filter(|a| SENDING.contains(&&*a.path));
+        assert!(sent.clone().all(|a| a.token == "renewed"));
+    }
 }
 
 /// That is how a device added or removed elsewhere is noticed.
