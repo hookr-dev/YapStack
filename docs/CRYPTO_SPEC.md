@@ -1669,8 +1669,10 @@ that is signed out, exactly as before.
   for another tenant also stops it, whether the person forgot it or not, if its key is the new key or
   one of the earlier ones (§16.2): N then says "The device list on your Relay belongs to another
   account. Nothing was saved.", as a sign-in does. This is checked first, because forgetting the account
-  can't help. Otherwise a saved anchor for another tenant that isn't forgotten stops it with "This
-  device knows another account at this address." It
+  can't help. That is the sentence when N stages. If only the check on Yes finds it, N says "This
+  pairing can't be finished any more. Make a new code on your other computer.", and the next code
+  shows the sentence. Otherwise a saved anchor for another tenant that isn't forgotten stops it with
+  "This device knows another account at this address." It
   offers the same way out as the password sign-in after a relay was set up again: "The server
   was set up again" explains what it means, and "Forget this account on this device" marks
   the anchors forgotten (SYNC_SPEC §5.3, #333). Then the user pairs again. A forgotten anchor
@@ -2542,8 +2544,9 @@ the last case. A list under the anchor's key that names another epoch is refused
 because no backup explains it. A key that is known from another account at the same address and
 email, forgotten or not, is refused too: every account has keys of its own. Sign-in, recovery and
 pairing share this check, and it looks at the earlier keys as well. An anchor without a `list_key` has
-no key to compare, so there only its removed devices count (§7.4). There is no way past this stop in the
-app, and no honest way into it: an account that is made again on a relay gets a new key, and a restored
+no key to compare. If it is forgotten, only its removed devices count then (§7.4); one that isn't
+forgotten still stops a pairing with "This device knows another account at this address." (§15.4).
+There is no way past the stop for a known key in the app, and no honest way into it: an account that is made again on a relay gets a new key, and a restored
 one keeps its tenant.
 
 **A sign-in in place** is one over the sign-in of the same account that is still there. The key is
@@ -3088,8 +3091,8 @@ place of the trust-model test of §15.13.
    and loses nothing.
    When pairing stops because another key isn't proven, it still says "Make a new code", which doesn't
    help. With the prompt it MUST point to the password sign-in instead. The sentences that end in
-   "Nothing was changed" MUST change with it: at pairing that is true only on this computer, because
-   the other one has already added it to the list.
+   "Nothing was changed" or "Nothing was saved" MUST change with it: at pairing both are true only on
+   this computer, because the other one has already added it to the list.
    The prompt MUST also appear on a signed-in device when the list brings back a device this one saw
    removed. It names that device and needs the separate confirmation of §7.4; nothing accepts it
    automatically. A removed computer that is approved again keeps its key, so a device that slept
