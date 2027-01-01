@@ -1169,9 +1169,11 @@ fn is_on_the_new_key(this: &ThisDevice) -> bool {
 #[test]
 fn a_change_while_the_loop_runs_is_followed_at_once() {
     let (this, url, relay) = running(normal());
+    // Until no wake is left from before, so that only the loop itself can hurry.
+    std::thread::sleep(Duration::from_secs(1));
     change_the_key(&relay);
+    // The relay's stream wakes the loop, once.
     another_device_sends_under(&url, &relay, (&NEW_KEY, 1), "other", "After the change");
-    drain_wake().notify_one();
     let woken = Instant::now();
     wait_until("their note", || {
         let conn = CrsqlDb::open(&this.library).unwrap();
