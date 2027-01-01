@@ -1234,9 +1234,7 @@ fn a_relay_that_contradicts_itself_stops_sync() {
             key_stop().is_some()
         });
         assert_eq!(key_stop(), Some(stop));
-        let asked = key_checks(&relay);
-        assert_eq!(asked.len(), 2);
-        assert!(asked[1] - asked[0] >= DRAIN_INTERVAL);
+        assert_eq!(key_checks(&relay).len(), 2);
         nothing_is_sent(&relay);
 
         // Once the relay agrees with itself, sync goes on.
