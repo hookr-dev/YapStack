@@ -990,7 +990,11 @@ fn a_relay_that_asks_for_time_gets_it() {
 fn a_sign_in_that_cannot_be_read_again_is_no_other_key() {
     let alone = alone();
     let (url, _relay) = serve(Relay {
-        keys: [right_key()].into(),
+        keys: [KeyAnswer {
+            stays: true,
+            ..right_key()
+        }]
+        .into(),
         ..normal()
     });
     let signed_in = signed_in(&url, "access");
@@ -1168,14 +1172,14 @@ fn a_change_while_the_loop_runs_is_followed_at_once() {
     change_the_key(&relay);
     another_device_sends_under(&url, &relay, (&NEW_KEY, 1), "other", "After the change");
     drain_wake().notify_one();
-    wait_until("followed", || is_on_the_new_key(&this));
-    let followed = Instant::now();
+    let woken = Instant::now();
     wait_until("their note", || {
         let conn = CrsqlDb::open(&this.library).unwrap();
         assert_eq!(DRAIN_HEALTH.get(), DrainHealth::Ok);
         tags(conn.conn()) == ["other", "this"]
     });
-    assert!(followed.elapsed() < DRAIN_INTERVAL, "it waited");
+    assert!(woken.elapsed() < DRAIN_INTERVAL, "it waited");
+    assert!(is_on_the_new_key(&this));
     assert_eq!(key_checks(&relay).len(), 2);
     assert!(key_lets_lanes_run());
 
