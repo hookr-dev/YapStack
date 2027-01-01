@@ -19,7 +19,9 @@ use yapstack_sync::{
 };
 
 use crate::cache::load_session;
+use crate::device_watch::ListWatch;
 use crate::library::too_big_to_sync;
+use crate::pairing::{self, Background};
 use crate::relay::*;
 use crate::removed::*;
 use crate::renewal::*;
@@ -47,18 +49,18 @@ use crate::wake::*;
 ///   works, and the wait of `removed_recheck` counts only the time the device is awake.
 /// - **Stop the loop while the app is in the background and not syncing** ([`stop_sync`]). Its
 ///   thread for local writes wakes up every second, which costs battery.
-pub struct DrainHost<S: 'static, F: 'static, R, W> {
+pub struct DrainHost<S: 'static, F: 'static> {
     pub renewal: &'static RenewalHost<S, F>,
     /// The app's version, which the relay's minimum is compared with.
     pub version: &'static str,
     /// How often a held drain asks for the device list again: [`REMOVED_RECHECK`], except in an
     /// app's own tests.
     pub removed_recheck: Duration,
-    /// Remembers that another device removed this one.
-    pub mark_removed: R,
-    /// Called on the loop's thread after each cycle that reached the relay. Must not wait on
-    /// the network.
-    pub watch_device_list: W,
+    /// What the app does with the sign-in after the loop read and verified the device list, when
+    /// sync starts and every 15 minutes. It runs in the background on the loop's thread, and is
+    /// dropped when the read and it take longer than a minute. The desktop asks once which
+    /// recovery code counts, on a device that is new to the account.
+    pub after_list_read: fn(Session) -> Background,
 }
 
 // ----- Dedicated single-thread drain runtime (deliverable A) -----
@@ -465,12 +467,7 @@ pub fn cycle_progress<'a>(
 // these into a struct would not aid clarity here.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_drain(
-    app: DrainHost<
-        impl SessionStore + Sync + 'static,
-        impl Fn(&Session, &str) + Sync + 'static,
-        impl Fn(&Session) -> Result<(), String> + Send + 'static,
-        impl FnMut(&tokio::runtime::Runtime, Instant) + Send + 'static,
-    >,
+    app: DrainHost<impl SessionStore + Sync + 'static, impl Fn(&Session, &str) + Sync + 'static>,
     announce: impl Fn(SyncAppliedEvent) + Send + 'static,
     // Starts the app's audio lane. Its two results are the lane's stop flag and its thread.
     spawn_audio_uploader: impl FnOnce()
@@ -535,7 +532,6 @@ pub fn spawn_drain(
     let join = std::thread::Builder::new()
         .name("yapstack-sync-drain".into())
         .spawn(move || {
-            let mut app = app;
             let Some(rt) = current_thread_rt("sync drain") else {
                 return;
             };
@@ -698,9 +694,10 @@ pub fn spawn_drain(
             }
 
             let mut tip = TipCheck::default();
+            let mut list_watch = ListWatch::new();
 
             while !stop.load(Ordering::SeqCst) {
-                if let Err(e) = rt.block_on(hold_drain_or_end_while_removed(app.renewal, app.removed_recheck, &app.mark_removed, &stop)) {
+                if let Err(e) = rt.block_on(hold_drain_or_end_while_removed(app.renewal, app.removed_recheck, &stop)) {
                     tracing::warn!("sync drain: this device was removed; stopping drain ({e})");
                     break;
                 }
@@ -940,7 +937,7 @@ pub fn spawn_drain(
                 ));
                 // CRYPTO_SPEC §15.9: a device added elsewhere is noticed within 15 minutes.
                 if reachable {
-                    (app.watch_device_list)(&rt, Instant::now());
+                    list_watch.tick(&rt, &app.renewal.store, app.after_list_read, pairing::now());
                 }
 
                 // A refusal can mean this device was removed. Only the device list can tell.
