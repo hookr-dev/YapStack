@@ -691,6 +691,8 @@ pub fn spawn_drain(
             let mut list_watch = ListWatch::new();
             // From the latest check of the key. `None`: it has to be checked first.
             let mut key: Option<KeyInUse> = None;
+            // The number of the key that the relay gave, if it named another one right after.
+            let mut contradicted: Option<u32> = None;
 
             while !stop.load(Ordering::SeqCst) {
                 if let Err(e) = rt.block_on(hold_drain_or_end_while_removed(app.renewal, app.removed_recheck, &stop)) {
@@ -901,15 +903,19 @@ pub fn spawn_drain(
                 }
 
                 // CRYPTO_SPEC §16.9: the key was changed meanwhile, so this cycle ended early. Take
-                // the new one before the next cycle. That is no failure, unless the key was compared
-                // just before: then the relay contradicts itself. Nor is it one if the relay lost
-                // changes, and the key has to be compared before they are sent back.
+                // the new one before the next cycle. Even right after a check that is no failure,
+                // because the key can change in between. But a relay that gives the same key again
+                // and names another number again contradicts itself. Nor is it a failure if the relay
+                // lost changes, and the key has to be compared before they are sent back.
                 let other_key = report.met_another_key();
                 let recovery_waits = report.recovery_waits_for_key();
                 if other_key.is_some() || recovery_waits {
                     check_key_again();
                 }
                 let key_changed = recovery_waits || other_key.is_some() && !just_checked;
+                let contradicts_itself = other_key.is_some()
+                    && just_checked
+                    && contradicted.replace(cipher.epoch()) == Some(cipher.epoch());
 
                 // Reinstate the stripped FK cascade + UNIQUE invariants deterministically after a
                 // merge (R4/R5). The proven-guards make maintenance safe against SYNTHETIC-DEFAULT
@@ -1006,13 +1012,8 @@ pub fn spawn_drain(
                 // F2: surface the tolerated push/pull transport errors via the existing
                 // DrainHealth channel — before this the owner had ZERO feedback while a push or
                 // pull silently failed every cycle.
-                let mut contradicts_itself = false;
                 match reportable_error(&report) {
-                    _ if recovery_waits => {}
-                    _ if other_key.is_some() => {
-                        contradicts_itself =
-                            fail_surface_step(&mut consecutive_errors, true) == FailSurface::Surface;
-                    }
+                    _ if recovery_waits || other_key.is_some() => {}
                     _ if removed || ran_out => consecutive_errors = 0,
                     // A transient relay error (push OR pull): count it, and after a
                     // short run flip the panel to a distinct state carrying the VERBATIM error.
@@ -1040,6 +1041,7 @@ pub fn spawn_drain(
                     // failing to apply (FP1): that is a possible corruption signal, distinct from
                     // rows merely waiting for an app update, which stay Ok.
                     None => {
+                        contradicted = None;
                         UPLOAD_WAKES.clean_cycle(consecutive_errors);
                         fail_surface_step(&mut consecutive_errors, false);
                         let health = replay_health(report.replay_failed);
@@ -1148,6 +1150,8 @@ pub fn spawn_drain(
                     continue;
                 }
                 if let (Some(relay), true) = (other_key, contradicts_itself) {
+                    fail_surface_step(&mut consecutive_errors, false);
+                    DRAIN_HEALTH.set_if_changed(DrainHealth::Ok);
                     note_contradiction(relay, cipher.epoch());
                     rt.block_on(hold_while_stopped(app.removed_recheck, &stop));
                     continue;
