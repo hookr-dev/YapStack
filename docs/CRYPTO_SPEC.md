@@ -1694,7 +1694,7 @@ that is signed out, exactly as before.
   |---|---|
   | Passes every check | Goes on with the key, the earlier keys and the list from the answer |
   | None, or one that says nothing, such as a server error | Stops. The question stays, as when the relay can't be reached for the renewal |
-  | The new sign-in is refused | As when the renewal is refused |
+  | The new sign-in is refused, or the relay says that N isn't an active device | Drops the record, ends the sign-in and shows "Sign in again", as when the renewal is refused. Removing a device ends its sign-ins too |
   | Fails a check, or the relay is on an earlier key than the staged one | Drops the record, ends the sign-in and asks for a new code |
   | The relay definitely has no such route | At epoch 0, goes on with the staged key and list: such a relay can't change keys. Above 0, as a failed check |
 
@@ -1702,7 +1702,9 @@ that is signed out, exactly as before.
   record. If the list from the answer names this device differently from the question, that is a
   failed check: no app can rename a listed device, except by pairing it again. For every device on
   that list that isn't on the staged one, N shows "was added" (§15.9), because the user answered
-  without knowing of it.
+  without knowing of it. A device on the staged list that isn't on that one counts as removed (§7.4),
+  also if N had no anchor.
+- **If the record is another one by now,** whatever the relay answered, N leaves that one alone.
 - **The second write saves the key, the earlier keys and the list, and marks the record confirmed,**
   all at once. That is the point of no return. N makes it under the lock, and only if the record
   still has the tokens of the first write and the starting point still holds. Otherwise it ends the
@@ -3022,6 +3024,9 @@ place of the trust-model test of §15.13.
    `sync_e2e`; the build fails otherwise while one still waits): `key-change-online`, `-offline`,
    `-lost-answer`, `-recording`, `-list-fetch`, `-waiting-device`, `-turning-on`,
    `-removed-device`, `-killed`, `-relay-restored` and `-pairing`.
+   Following the key isn't enough for `-pairing`: in a trial the approving device had the new key and
+   its next push was still refused with `key_epoch_stale`. The cause isn't confirmed. Check first
+   whether its unsent changes were sealed again (§16.9).
 7. Desktop: Remove rotates, and Change the key. Before any app can change a key, `hold` (§16.2,
    §16.8) MUST also cover accepting a restore on a signed-out device: after step 6 alone it goes on
    under the earlier key, which a removed device may know.

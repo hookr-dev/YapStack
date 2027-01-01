@@ -42,7 +42,9 @@ pub const WAITING: &[(&str, Scenario)] = &[
     ("key-change-relay-restored", relay_restored),
     // Following. The new device's part passes already, up to "Yes takes the new key". Then the
     // approver has to take that key too, which the sync loop doesn't do yet. The change that makes
-    // it follow must switch this one on, as it is.
+    // it follow must switch this one on, as it is, except that both devices share a proxy: once the
+    // approver asks for the key too, it can use up the lost `GET /account/keys` that is meant for the
+    // new device. Aim that at the new device, and keep every check.
     ("key-change-pairing", pairing),
 ];
 

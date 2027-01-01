@@ -311,6 +311,31 @@ async fn yes_brings_the_keys_from_before_the_pairing() {
     finish();
 }
 
+/// A computer without a saved account takes the staged list first, so a device that left it while
+/// the question waited was removed.
+#[tokio::test]
+async fn a_device_removed_while_the_question_waited_is_remembered() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    for epoch in [0, 1] {
+        let (url, relay) = serve(relay_with_list());
+        staged_at(&url).await;
+        saved_list::clear_account_anchor(&url, EMAIL).unwrap();
+        let list = next_list(&relay, |l| {
+            l.vault_key_epoch = epoch;
+            l.devices.remove(0);
+        });
+        relay.lock().unwrap().keys = ok(&keys_for(0, &list));
+        answer_yes().await.unwrap();
+        let a = saved_list::load_account_anchor(&url, EMAIL)
+            .unwrap()
+            .unwrap();
+        let removed: Vec<_> = a.removed.iter().map(|d| d.fingerprint.as_str()).collect();
+        let gone = sha256_fingerprint(&public_key(&T_SEED));
+        assert_eq!(removed, [gone], "epoch {epoch}");
+        finish();
+    }
+}
+
 /// Makes the staged record one of a pairing at epoch 1. Returns its list.
 fn staged_under_the_new_key(relay: &Arc<Mutex<Relay>>) -> SignedRoster {
     let list = next_list(relay, |l| l.vault_key_epoch = 1);
@@ -330,7 +355,7 @@ fn staged_under_the_new_key(relay: &Arc<Mutex<Relay>>) -> SignedRoster {
 async fn an_answer_that_fails_a_check_drops_the_record() {
     let _slot = tests::SESSION_SLOT.lock().await;
     type Case = (&'static str, fn(&Arc<Mutex<Relay>>, &str));
-    let cases: [Case; 11] = [
+    let cases: [Case; 12] = [
         ("another envelope", |relay, _| {
             let list = next_list(relay, |l| l.vault_key_epoch = 1);
             let mut keys = keys_for(0, &list);
@@ -353,6 +378,14 @@ async fn an_answer_that_fails_a_check_drops_the_record() {
         }),
         ("another name under the same key", |relay, _| {
             let list = next_list(relay, |l| l.devices[1].label = "Office PC".into());
+            relay.lock().unwrap().keys = ok(&keys_for(0, &list));
+        }),
+        ("its name on another device", |relay, _| {
+            let list = next_list(relay, |l| {
+                let mut other = entry(9, &[9; 32]);
+                other.label = std::mem::replace(&mut l.devices[1].label, "Office PC".into());
+                l.devices.push(other);
+            });
             relay.lock().unwrap().keys = ok(&keys_for(0, &list));
         }),
         ("an older list", |relay, _| {
@@ -475,13 +508,59 @@ async fn no_answer_about_the_key_keeps_the_question() {
 #[tokio::test]
 async fn a_sign_in_refused_for_the_key_drops_the_record() {
     let _slot = tests::SESSION_SLOT.lock().await;
-    for (status, code) in [(401, "unauthorized"), (403, "device_pending")] {
+    for (status, code) in [(401, "unauthorized"), (403, "forbidden")] {
         let (url, relay) = serve(relay_with_list());
         staged_at(&url).await;
         relay.lock().unwrap().keys = Some(json(status, serde_json::json!({ "code": code })));
         assert_eq!(answer_yes().await, Err(YesStopped::SignInAgain));
         assert!(load_staged().unwrap().is_none());
         assert!(load_session().unwrap().is_none());
+        finish();
+    }
+}
+
+/// Another pairing's record is there when the relay refuses the renewal, refuses the question about
+/// the key, or answers it with a list that fails a check. Yes leaves that record alone.
+#[tokio::test]
+async fn a_refusal_leaves_another_record_alone() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    for case in ["renewal refused", "401", "403", "older list"] {
+        let (url, relay) = serve(relay_with_list());
+        staged_at(&url).await;
+        let older = next_list(&relay, |l| l.counter -= 2);
+        let renews = case != "renewal refused";
+        {
+            let mut relay = relay.lock().unwrap();
+            relay.refuse_renewal = !renews;
+            relay.keys = match case {
+                "401" => Some(json(401, serde_json::json!({ "code": "unauthorized" }))),
+                "403" => Some(json(403, serde_json::json!({ "code": "forbidden" }))),
+                _ => ok(&keys_for(0, &older)),
+            };
+            let request = if renews {
+                "GET /account/keys"
+            } else {
+                "POST /auth/refresh"
+            };
+            relay.hold = Some((request, Duration::from_millis(1500)));
+        }
+        let yes = tokio::spawn(answer_yes());
+        for _ in 0..100 {
+            if relay.lock().unwrap().held {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(relay.lock().unwrap().held, "{case}");
+        let mut other = load_staged().unwrap().unwrap();
+        other.session.refresh_token = Some("another-refresh".into());
+        write_staged(&other).unwrap();
+        assert_eq!(yes.await.unwrap(), Err(YesStopped::PairAgain), "{case}");
+        settle().await;
+        let left = load_staged().unwrap().map(|r| r.session.refresh_token);
+        assert_eq!(left, Some(Some("another-refresh".into())), "{case}");
+        let ended: &[&str] = if renews { &["t-refresh-2"] } else { &[] };
+        assert_eq!(relay.lock().unwrap().signed_out, ended, "{case}");
         finish();
     }
 }

@@ -346,8 +346,9 @@ pub fn store_anchor(
     store_anchor_with(store, s, roster, &[])
 }
 
-/// `also_removed` were on lists saved for other accounts or under other spellings.
-fn store_anchor_with(
+/// `also_removed` were on other lists this install took: saved for other accounts or under other
+/// spellings, or staged by a pairing. Those on `roster` don't count as removed.
+pub(crate) fn store_anchor_with(
     store: &impl SecretStore,
     s: &Session,
     roster: Option<&SignedRoster>,

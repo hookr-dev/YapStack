@@ -446,6 +446,19 @@ async fn follow_since_pairing(
     Ok((now, list))
 }
 
+/// The record as it is now, if it still has this refresh token. Otherwise it was dropped, or is
+/// another pairing's. The caller holds `session_store_lock`.
+fn staged_with(
+    app: &PairingHost<impl SessionStore, impl Fn(&Session, &str)>,
+    refresh_token: &str,
+) -> Result<StagedRecord, YesStopped> {
+    match load_staged(app) {
+        Ok(Some(r)) if r.session.refresh_token.as_deref() == Some(refresh_token) => Ok(r),
+        Err(e) if e == STORAGE_UNREADABLE => Err(YesStopped::StorageUnreadable),
+        _ => Err(YesStopped::PairAgain),
+    }
+}
+
 /// **Yes, start sync.** Renews the sign-in and saves the new tokens into the record, then asks for
 /// the account's key and list and saves them into it with the confirmation. Under that lock it
 /// checks the anchor, copies the identity, moves the anchor forward, and publishes the session last,
@@ -471,18 +484,18 @@ pub async fn answer_yes(
         }
         r
     };
-    let sign_in_refused = || {
-        let _guard = session_store_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let _ = delete_staged(app);
-        YesStopped::SignInAgain
-    };
     let presented = first.session.refresh_token.clone().unwrap_or_default();
     let renewed = match renew(&first.session.server_url, &presented).await {
         Renewal::Renewed(r) => r,
         Renewal::Offline => return Err(YesStopped::Offline),
-        Renewal::Refused => return Err(sign_in_refused()),
+        Renewal::Refused => {
+            let _guard = session_store_lock()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            staged_with(app, &presented)?;
+            let _ = delete_staged(app);
+            return Err(YesStopped::SignInAgain);
+        }
     };
     let end_renewed = || {
         SignInToEnd {
@@ -491,15 +504,13 @@ pub async fn answer_yes(
         }
         .end_later(app);
     };
-    // The record as it is now, if it still has this refresh token.
-    let record_with = |refresh_token: &str| match load_staged(app) {
-        Ok(Some(r)) if r.session.refresh_token.as_deref() == Some(refresh_token) => Ok(r),
-        Err(e) if e == STORAGE_UNREADABLE => Err(YesStopped::StorageUnreadable),
-        // Dropped meanwhile (a password sign-in): the new sign-in has nowhere to go.
-        _ => {
+    // Without its record (a password sign-in drops it) the new sign-in has nowhere to go.
+    let record_with = |refresh_token: &str| {
+        let r = staged_with(app, refresh_token);
+        if matches!(r, Err(YesStopped::PairAgain)) {
             end_renewed();
-            Err(YesStopped::PairAgain)
         }
+        r
     };
 
     // The first write: the tokens, before the relay is asked anything more.
@@ -538,7 +549,6 @@ pub async fn answer_yes(
         }
         Err(FollowError::TryLater(_)) => return Err(YesStopped::Offline),
         Err(FollowError::Storage(_)) => return Err(YesStopped::StorageUnreadable),
-        Err(FollowError::Unauthorized | FollowError::NotAllowed) => return Err(sign_in_refused()),
         Err(why) => {
             tracing::warn!("sync: the pairing can't be finished: {why:?}");
             let _guard = session_store_lock()
@@ -546,7 +556,11 @@ pub async fn answer_yes(
                 .unwrap_or_else(|e| e.into_inner());
             record_with(&renewed.refresh_token)?;
             drop_and_end_locked(app);
-            return Err(YesStopped::PairAgain);
+            return Err(match why {
+                // The relay's 403 here: the device was removed, which ends its sign-ins too.
+                FollowError::Unauthorized | FollowError::NotAllowed => YesStopped::SignInAgain,
+                _ => YesStopped::PairAgain,
+            });
         }
     };
     let mut r = record_with(&renewed.refresh_token)?;
@@ -585,7 +599,12 @@ pub async fn answer_yes(
         if !knows_account(&app.renewal.store, &r.session)? {
             crate::recovery_record::note_joined(&app.renewal.store, &r.session);
         }
-        store_anchor(&app.renewal.store, &r.session, Some(&r.roster))?;
+        store_anchor_with(
+            &app.renewal.store,
+            &r.session,
+            Some(&r.roster),
+            &members_of(&staged_list),
+        )?;
         // The person answered without knowing of these.
         note_added(
             &app.renewal.store,
