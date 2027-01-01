@@ -823,9 +823,10 @@ fn roster(epoch: u32, counter: u64) -> SignedRoster {
 }
 
 fn list_signed_with(key: &[u8; 32], epoch: u32) -> Value {
-    let (device_list, signature, _) = sign_roster_for_upload(&roster(epoch, 1), key).unwrap();
+    let counter = u64::from(epoch) + 1;
+    let (device_list, signature, _) = sign_roster_for_upload(&roster(epoch, counter), key).unwrap();
     json!({
-        "device_list": device_list, "signature": signature, "counter": 1,
+        "device_list": device_list, "signature": signature, "counter": counter,
         "vault_key_epoch": epoch, "envelopes": [],
     })
 }
