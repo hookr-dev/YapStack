@@ -5047,6 +5047,8 @@ mod tests {
             refused: usize,
             after: usize,
             secs: u64,
+            /// The check of the key refuses them too, not only a push or pull.
+            everywhere: bool,
             /// The device is removed meanwhile, so only the first renewal works.
             then_removed: bool,
             token: String,
@@ -5078,7 +5080,9 @@ mod tests {
                 if token.is_empty() || !head.contains(&format!("bearer {token}\r\n")) {
                     return false;
                 }
-                if !matches!(path, "/sync/push" | "/sync/pull") || self.made > self.refused {
+                let counts = matches!(path, "/sync/push" | "/sync/pull")
+                    || self.everywhere && path == "/account/keys";
+                if !counts || self.made > self.refused {
                     return true;
                 }
                 self.used += 1;
@@ -6510,25 +6514,32 @@ mod tests {
         }
 
         /// A relay that refuses every token ends the sign-in: at once while they are in date,
-        /// and after three when they always run out first.
+        /// and after three when they always run out first. It is the same where the check of the key
+        /// meets the refusal, as after a password change while the app was closed.
         #[tokio::test(flavor = "multi_thread")]
         async fn a_relay_that_refuses_every_token_ends_the_sign_in() {
             let _slot = SESSION_SLOT.lock().await;
             use_test_store();
-            for (secs, renewed) in [(0, 1), (TWENTY_MINUTES, 3)] {
-                let (url, relay) = serve(relay());
-                let _this = start(url);
-                // Past the check of the key, which renews a token by itself.
-                cycle_until(&relay, "listening", |r| r.open_streams == 1).await;
-                relay.lock().unwrap().renewals = Some(Renewals {
-                    refused: usize::MAX,
-                    secs,
-                    ..Default::default()
+            for (secs, renewed, everywhere) in [
+                (0, 1, false),
+                (TWENTY_MINUTES, 3, false),
+                (0, 1, true),
+                (TWENTY_MINUTES, 3, true),
+            ] {
+                let (url, relay) = serve(Relay {
+                    renewals: Some(Renewals {
+                        refused: usize::MAX,
+                        secs,
+                        everywhere,
+                        ..Default::default()
+                    }),
+                    ..relay()
                 });
+                let _this = start(url);
                 let status = until_signed_out(&relay).await;
                 assert_eq!(status.phase, "auth_expired");
                 assert!(!drain_asks(&relay).await);
-                assert_eq!(made(&relay.lock().unwrap()), renewed, "{secs}");
+                assert_eq!(made(&relay.lock().unwrap()), renewed, "{secs} {everywhere}");
             }
         }
 

@@ -708,10 +708,13 @@ pub fn spawn_drain(
                     KEY_CHECKED.reset();
                     cipher = None;
                 }
+                // Of a token that was renewed for this cycle.
+                let mut lifetime = None;
                 let cipher = match &cipher {
                     Some(cipher) => cipher,
-                    None => match rt.block_on(check_key(app.renewal, &transport)) {
-                        KeyCheck::Ready(checked) => {
+                    None => match rt.block_on(check_key(app.renewal, &transport, &mut ran_out_in_a_row)) {
+                        KeyCheck::Ready(checked, renewed) => {
+                            lifetime = renewed;
                             KEY_CHECKED.set(true);
                             &*cipher.insert(checked)
                         }
@@ -808,9 +811,8 @@ pub fn spawn_drain(
 
                 // Bug A (T023), now covering BOTH directions (F1): a 401 in push OR pull →
                 // refresh the access token once and retry the whole cycle.
-                let mut lifetime = None;
                 let watermark_before = state::pull_watermark(conn).unwrap_or(i64::MAX);
-                if report.has_unauthorized() {
+                if report.has_unauthorized() && lifetime.is_none() {
                     let retried = rt.block_on(async {
                         loop {
                             let token;

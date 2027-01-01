@@ -12,7 +12,7 @@ use crate::cache::load_session;
 use crate::key_follow::{FollowError, Followed, NoAnswer};
 use crate::key_stop::key_stop;
 use crate::removed::{check_if_removed, REMOVED};
-use crate::renewal::{token_instead_of, Lifetime, RenewalHost};
+use crate::renewal::{token_instead_of, Lifetime, RanOutInARow, RenewalHost};
 use crate::saved_list::{follow_with_saved_lists, save_followed_list, CHANGED_MEANWHILE};
 use crate::secrets::SessionStore;
 use crate::status::{retryable_refresh_health, DrainHealth, PubCell};
@@ -32,8 +32,9 @@ pub fn key_lets_lanes_run() -> bool {
 const LONGEST_WAIT: Duration = Duration::from_secs(60 * 60);
 
 pub(crate) enum KeyCheck {
-    /// The device has the account's key. What to seal and open with.
-    Ready(ChangesetCipher),
+    /// The device has the account's key. What to seal and open with, and how long the token lasts
+    /// if it was renewed for this.
+    Ready(ChangesetCipher, Option<Lifetime>),
     /// It can't go on with the account's key. [`key_stop`] says why.
     Stopped,
     /// It isn't known yet. The health to show, and how long to wait if the relay said so.
@@ -49,13 +50,15 @@ impl KeyCheck {
 }
 
 /// Ask for the account's key, and take it if it changed. A renewed access token goes to
-/// `transport` too.
+/// `transport` too. `ran_out_in_a_row` counts on into the cycles, so that a relay that refuses
+/// every token is asked no more often because of this.
 ///
 /// Only a key that isn't the account's stops sync. If the key is right and the relay's list is
 /// older than the saved one, as after a restored backup, sync goes on and repairs the relay.
 pub(crate) async fn check_key(
     app: &RenewalHost<impl SessionStore, impl Fn(&Session, &str)>,
     transport: &HttpTransport,
+    ran_out_in_a_row: &mut RanOutInARow,
 ) -> KeyCheck {
     let mut renewed: Option<Lifetime> = None;
     loop {
@@ -99,8 +102,9 @@ pub(crate) async fn check_key(
                         }
                     }
                 },
-                Some(lifetime) if lifetime.ran_out() => {
-                    return KeyCheck::failed("the sign-in ran out meanwhile")
+                Some(lifetime) if lifetime.ran_out() && ran_out_in_a_row.renew_again(false) => {
+                    renewed = None;
+                    continue;
                 }
                 Some(_) => return KeyCheck::SignInEnded("a renewed token was refused".into()),
             },
@@ -127,7 +131,7 @@ pub(crate) async fn check_key(
         };
         return match cipher {
             _ if key_stop().is_some() => KeyCheck::Stopped,
-            Ok(cipher) => KeyCheck::Ready(cipher),
+            Ok(cipher) => KeyCheck::Ready(cipher, renewed),
             Err(e) => KeyCheck::failed(e),
         };
     }
