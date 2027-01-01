@@ -2885,8 +2885,12 @@ vault keys, as housekeeping.
 
 **Learning of it.** From `vault_key_epoch` in a pull, from `key_epoch_stale`, or from a list with a
 higher epoch. The device runs §16.5 **before** it applies that page or calls that list forged.
-(Built in the engine: a cycle that meets another number, higher or lower, ends there. It applies
-nothing of that page and starts no recovery.) The
+(Built: a cycle that meets another number, higher or lower, ends there. It applies
+nothing of that page and starts no recovery. The sync loop then asks for the account's key before
+its next cycle, without a wait and without an error. It asks as well when the list it reads every
+15 minutes is signed with another key, and when a command has followed a change meanwhile. If the
+relay names another number right after giving the key, that is a failure like any other, asked about
+again at the usual pace.) The
 audio lane pauses on `key_epoch_stale`, marks no upload as failed, and goes on after the adoption.
 The device verifies the current list under its key when the sync lanes start, before its first push,
 **and when the relay no longer has the history it knows** (`relay_history.rs`), before the recovery
@@ -3084,13 +3088,13 @@ place of the trust-model test of §15.13.
    **Level 2 may be claimed only when these end-to-end scenarios pass** (`key_change.rs` of
    `sync_e2e`; the build fails otherwise while one still waits): `key-change-online`, `-offline`,
    `-lost-answer`, `-recording`, `-list-fetch`, `-waiting-device`, `-turning-on`,
-   `-removed-device`, `-killed`, `-relay-restored` and `-pairing`.
+   `-removed-device`, `-killed`, `-relay-restored`, `-pairing` and `-paired-after`. (All but
+   `-recording` pass.)
    An app that follows the key must also send its number with every upload (§16.6). Otherwise the
    relay takes it for 0 and refuses every push with `key_epoch_stale`, sealed again or not. The
    number comes from the key the content is sealed under, never from elsewhere: the relay can't
    check it, and would keep content that an earlier key opens. (Built in the engine.)
-   `-pairing` MUST also cover a computer that signed out before the change and is paired after it. Until
-   the sync loop follows a change, the device that shows the code can't get there by itself.
+   `-paired-after` MUST cover a computer that signed out before the change and is paired after it.
 7. Desktop: Remove rotates, and Change the key. Before any app can change a key, `hold` (§16.2,
    §16.8) MUST also cover accepting a restore on a signed-out device: after step 6 alone it goes on
    under the earlier key, which a removed device may know.

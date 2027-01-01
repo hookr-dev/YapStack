@@ -691,7 +691,7 @@ pub fn spawn_drain(
             let mut tip = TipCheck::default();
             let mut list_watch = ListWatch::new();
             // From the latest check of the key. `None`: it has to be checked first.
-            let mut cipher: Option<ChangesetCipher> = None;
+            let mut key: Option<KeyInUse> = None;
 
             while !stop.load(Ordering::SeqCst) {
                 if let Err(e) = rt.block_on(hold_drain_or_end_while_removed(app.renewal, app.removed_recheck, &stop)) {
@@ -704,19 +704,20 @@ pub fn spawn_drain(
 
                 // CRYPTO_SPEC §16.9: nothing is sent, and nothing pulled, before this device's key
                 // is known to be the account's, or while sync is stopped for it.
-                if key_stop().is_some() {
+                if !key.as_ref().is_some_and(KeyInUse::still_good) {
                     KEY_CHECKED.reset();
-                    cipher = None;
+                    key = None;
                 }
                 // Of a token that was renewed for this cycle.
                 let mut lifetime = None;
-                let cipher = match &cipher {
-                    Some(cipher) => cipher,
+                let just_checked = key.is_none();
+                let cipher = match &key {
+                    Some(key) => &key.cipher,
                     None => match rt.block_on(check_key(app.renewal, &transport, &mut ran_out_in_a_row)) {
                         KeyCheck::Ready(checked, renewed) => {
                             lifetime = renewed;
                             KEY_CHECKED.set(true);
-                            &*cipher.insert(checked)
+                            &key.insert(checked).cipher
                         }
                         KeyCheck::Stopped => {
                             // The relay answered.
@@ -897,6 +898,15 @@ pub fn spawn_drain(
                     break;
                 }
 
+                // CRYPTO_SPEC §16.9: the key was changed meanwhile, so this cycle ended early. Take
+                // the new one before the next cycle. That is no failure, unless the key was compared
+                // just before: then the relay contradicts itself, and the loop must not race it.
+                let other_key = report.met_another_key();
+                if other_key {
+                    check_key_again();
+                }
+                let key_changed = other_key && !just_checked;
+
                 // Reinstate the stripped FK cascade + UNIQUE invariants deterministically after a
                 // merge (R4/R5). The proven-guards make maintenance safe against SYNTHETIC-DEFAULT
                 // partial rows (cascade only touches PROVEN-DELETED parents; dedup only rows whose
@@ -993,6 +1003,7 @@ pub fn spawn_drain(
                 // DrainHealth channel — before this the owner had ZERO feedback while a push or
                 // pull silently failed every cycle.
                 match reportable_error(&report) {
+                    _ if key_changed => {}
                     _ if removed || ran_out => consecutive_errors = 0,
                     // A transient relay error (push OR pull): count it, and after a
                     // short run flip the panel to a distinct state carrying the VERBATIM error.
@@ -1123,6 +1134,10 @@ pub fn spawn_drain(
                 // capture + self-heal) has had the write lock to itself. Releases the audio
                 // lane's backfill walk. Idempotent — only the first call latches.
                 note_first_drain_cycle_done();
+
+                if key_changed {
+                    continue;
+                }
 
                 // Idle wait: wake EARLY on an SSE wakeup or a debounced local-write kick, else
                 // fall through after DRAIN_INTERVAL (the fallback floor — the poll never stops).

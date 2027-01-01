@@ -12,10 +12,12 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
+use ed25519_dalek::SigningKey;
 use serde_json::{json, Value};
 use uuid::Uuid;
+use yapstack_common::sync::KEY_EPOCH_HEADER;
 use yapstack_crypto::roster::{RosterDeviceEntry, SignedRoster};
-use yapstack_crypto::rotation::{Keyring, RotationError};
+use yapstack_crypto::rotation::{seal_envelope, Keyring, Recipient, RotationError};
 use yapstack_sync::crypto::ChangesetCipher;
 use yapstack_sync::transport::HttpTransport;
 use yapstack_sync::{conversion, outbox, CrsqlDb, CRSQLITE_ENGINE_VERSION, SYNC_SCHEMA_VERSION};
@@ -105,7 +107,14 @@ impl Relay {
         self.asked.iter().filter(|a| a.path == path).count()
     }
 
-    fn reply(&mut self, path: &str, token: &str, since: usize, body: &str) -> (&str, Value) {
+    fn reply(
+        &mut self,
+        path: &str,
+        token: &str,
+        since: usize,
+        body: &str,
+        key_epoch: u32,
+    ) -> (&str, Value) {
         if path == "/auth/refresh" {
             if self.renewals.is_empty() {
                 return ("401 Unauthorized", json!({}));
@@ -128,6 +137,12 @@ impl Relay {
         }
         let newest = self.changes.len();
         let body = match path {
+            "/sync/push" if key_epoch != self.key_epoch => {
+                let stale = json!({
+                    "code": "key_epoch_stale", "message": "", "vault_key_epoch": self.key_epoch,
+                });
+                return ("409 Conflict", stale);
+            }
             "/sync/push" => {
                 let sent: Value = serde_json::from_str(body).unwrap();
                 let mut acks = Vec::new();
@@ -178,6 +193,7 @@ fn serve(relay: Relay) -> (String, Shared) {
 fn answer(sock: TcpStream, relay: &Shared) -> std::io::Result<()> {
     let mut sock = BufReader::new(sock);
     let (mut path, mut since, mut token, mut length) = (String::new(), 0, String::new(), 0);
+    let mut key_epoch = 0;
     loop {
         let mut line = String::new();
         if sock.read_line(&mut line)? == 0 {
@@ -197,6 +213,7 @@ fn answer(sock: TcpStream, relay: &Shared) -> std::io::Result<()> {
             match name.to_ascii_lowercase().as_str() {
                 "authorization" => token = value.trim_start_matches("Bearer ").to_string(),
                 "content-length" => length = value.parse().unwrap(),
+                KEY_EPOCH_HEADER => key_epoch = value.parse().unwrap(),
                 _ => {}
             }
         }
@@ -233,7 +250,7 @@ fn answer(sock: TcpStream, relay: &Shared) -> std::io::Result<()> {
                 answer.body
             );
         }
-        let (status, reply) = relay.reply(&path, &token, since, &body);
+        let (status, reply) = relay.reply(&path, &token, since, &body, key_epoch);
         (status.to_string(), reply.to_string())
     };
     write!(
@@ -546,10 +563,26 @@ fn up_to_date() -> bool {
 
 /// A second device of the account sends a tag. Returns how many changes the relay has then.
 fn another_device_sends_a_tag(url: &str, relay: &Shared, id: &str, name: &str) -> i64 {
+    another_device_sends_under(url, relay, (&KEY, 0), id, name)
+}
+
+fn another_device_sends_under(
+    url: &str,
+    relay: &Shared,
+    (key, epoch): (&[u8; 32], u32),
+    id: &str,
+    name: &str,
+) -> i64 {
     let dir = tempfile::tempdir().unwrap();
     let db = library(&dir.path().join("other.db"));
     add_tag(&db, id, name);
-    let cipher = ChangesetCipher::new(KEY, 0, TENANT, SYNC_SCHEMA_VERSION, CRSQLITE_ENGINE_VERSION);
+    let cipher = ChangesetCipher::new(
+        *key,
+        epoch,
+        TENANT,
+        SYNC_SCHEMA_VERSION,
+        CRSQLITE_ENGINE_VERSION,
+    );
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -762,6 +795,10 @@ fn signed_list() -> Value {
     list_signed_with(&KEY, 0)
 }
 
+fn this_devices_key() -> [u8; 32] {
+    SigningKey::from_bytes(&[7; 32]).verifying_key().to_bytes()
+}
+
 fn roster(epoch: u32, counter: u64) -> SignedRoster {
     SignedRoster {
         version: 1,
@@ -770,7 +807,7 @@ fn roster(epoch: u32, counter: u64) -> SignedRoster {
         counter,
         devices: vec![RosterDeviceEntry {
             client_id: THIS_DEVICE,
-            ed25519_pub: B64.encode([5; 32]),
+            ed25519_pub: B64.encode(this_devices_key()),
             label: "This".into(),
             added_at: "2026-12-31T00:00:00Z".into(),
         }],
@@ -1064,18 +1101,168 @@ fn after_a_change(url: &str) -> (&'static Renewal, Session) {
     (renewal, session)
 }
 
+/// The relay's list and keys after the account's key changed from [`KEY`] to [`NEW_KEY`]. With
+/// `envelope`, for this device that hasn't followed yet.
+fn changed(envelope: bool) -> KeyAnswer {
+    let mut keyring = Keyring::new();
+    keyring.add(0, &KEY);
+    let account = TENANT.as_bytes();
+    let mut answer = list_signed_with(&NEW_KEY, 1);
+    answer["wrapped_keyring"] = json!(B64.encode(keyring.seal(&NEW_KEY, account, 1).unwrap()));
+    if envelope {
+        let me = Recipient {
+            client_id: THIS_DEVICE.as_bytes(),
+            public_key: &this_devices_key(),
+        };
+        let sealed = seal_envelope(account, 0, &KEY, &NEW_KEY, &me).unwrap();
+        answer["envelopes"] = json!([{
+            "from_epoch": 0, "to_epoch": 1, "envelope": B64.encode(sealed),
+        }]);
+    }
+    key_answer("200 OK", answer)
+}
+
+/// The account's key changes while this device runs. Asked once more, the relay says that the
+/// device is on it.
+fn change_the_key(relay: &Shared) {
+    let mut relay = relay.lock().unwrap();
+    relay.key_epoch = 1;
+    let then = KeyAnswer {
+        stays: true,
+        ..changed(false)
+    };
+    relay.keys = [changed(true), then].into();
+    relay.list = Some(list_signed_with(&NEW_KEY, 1));
+}
+
+/// This device, up to date under the first key and with a saved list, as every sign-in has it.
+fn running(relay: Relay) -> (ThisDevice, String, Shared) {
+    let alone = alone();
+    let (url, relay) = serve(relay);
+    let signed_in = signed_in(&url, "access");
+    store_anchor(&signed_in.0.store, &signed_in.1, Some(&roster(0, 0))).unwrap();
+    let this = start_as(alone, signed_in, Duration::from_secs(60));
+    cycle_until("up to date", up_to_date);
+    (this, url, relay)
+}
+
+fn key_checks(relay: &Shared) -> Vec<Instant> {
+    let relay = relay.lock().unwrap();
+    let asked = relay.asked.iter().filter(|a| a.path == "/account/keys");
+    asked.map(|a| a.at).collect()
+}
+
+fn is_on_the_new_key(this: &ThisDevice) -> bool {
+    let saved = load_session(this.store).unwrap().unwrap();
+    saved.epoch == 1 && saved.vault_key_b64 == B64.encode(NEW_KEY)
+}
+
+/// Nobody notices: no error, and no wait for the loop's next turn.
+#[test]
+fn a_change_while_the_loop_runs_is_followed_at_once() {
+    let (this, url, relay) = running(normal());
+    change_the_key(&relay);
+    another_device_sends_under(&url, &relay, (&NEW_KEY, 1), "other", "After the change");
+    drain_wake().notify_one();
+    wait_until("followed", || is_on_the_new_key(&this));
+    let followed = Instant::now();
+    wait_until("their note", || {
+        let conn = CrsqlDb::open(&this.library).unwrap();
+        assert_eq!(DRAIN_HEALTH.get(), DrainHealth::Ok);
+        tags(conn.conn()) == ["other", "this"]
+    });
+    assert!(followed.elapsed() < DRAIN_INTERVAL, "it waited");
+    assert_eq!(key_checks(&relay).len(), 2);
+    assert!(key_lets_lanes_run());
+
+    // What this device writes now arrives under the new key.
+    let before = relay.lock().unwrap().changes.len();
+    add_tag(&CrsqlDb::open(&this.library).unwrap(), "later", "Later");
+    cycle_until("sent", || relay.lock().unwrap().changes.len() > before);
+}
+
+/// The same when the change is met after a renewal of the sign-in, in the second try of a cycle.
+#[test]
+fn a_change_met_after_a_renewal_is_followed_too() {
+    let (this, _, relay) = running(normal());
+    change_the_key(&relay);
+    {
+        let mut relay = relay.lock().unwrap();
+        relay.token = "another".into();
+        relay.renewals = vec!["renewed".into()];
+    }
+    cycle_until("followed", || is_on_the_new_key(&this));
+    cycle_until("lanes", key_lets_lanes_run);
+    assert_eq!(relay.lock().unwrap().times("/auth/refresh"), 1);
+    assert_eq!(DRAIN_HEALTH.get(), DrainHealth::Ok);
+}
+
+/// A command followed the change first. Nothing but the saved sign-in tells the loop.
+#[test]
+fn the_loop_notices_that_a_command_followed() {
+    let (this, _, relay) = running(normal());
+    change_the_key(&relay);
+    // No page names the new number yet, so only the saved sign-in tells.
+    relay.lock().unwrap().key_epoch = 0;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    assert!(rt.block_on(follow_with_saved_lists(this.store)).is_ok());
+    assert!(is_on_the_new_key(&this));
+    relay.lock().unwrap().key_epoch = 1;
+    let pulls = asked_to_send(&relay);
+    cycle_until("more cycles", || asked_to_send(&relay) > pulls + 2);
+    assert_eq!(key_checks(&relay).len(), 3, "start, command, loop");
+}
+
+/// A relay that contradicts itself is asked at the usual pace, and after a few cycles the panel
+/// says that something is wrong.
+#[test]
+fn a_relay_that_names_another_key_than_it_gives_is_not_raced() {
+    let (_this, _, relay) = running(Relay {
+        keys: [KeyAnswer {
+            stays: true,
+            ..right_key()
+        }]
+        .into(),
+        ..normal()
+    });
+    relay.lock().unwrap().key_epoch = 1;
+    drain_wake().notify_one();
+    wait_until("said", || {
+        matches!(DRAIN_HEALTH.get(), DrainHealth::Failing(_))
+    });
+    let checks = key_checks(&relay);
+    assert!(checks.len() <= 5, "{}", checks.len());
+    let last = checks[checks.len() - 1] - checks[checks.len() - 2];
+    assert!(last >= DRAIN_INTERVAL, "{last:?}");
+    assert!(!key_lets_lanes_run());
+    assert_eq!(key_stop(), None);
+}
+
+/// The list read that runs every 15 minutes finds a list another key signed. No page says so.
+#[cfg(feature = "test-support")]
+#[test]
+fn a_list_read_that_meets_another_key_makes_the_loop_ask() {
+    let (this, _, relay) = running(Relay {
+        list: Some(signed_list()),
+        ..normal()
+    });
+    cycle_until("the first read", || !list_reads().is_empty());
+    change_the_key(&relay);
+    relay.lock().unwrap().key_epoch = 0;
+    skew_clock(LIST_WATCH_INTERVAL);
+    cycle_until("followed", || is_on_the_new_key(&this));
+}
+
 /// What the loop seals and opens with comes from the check, so what was sent before the change can
 /// be read.
 #[test]
 fn the_check_brings_back_an_earlier_key() {
     let alone = alone();
-    let mut keyring = Keyring::new();
-    keyring.add(0, &KEY);
-    let sealed = keyring.seal(&NEW_KEY, TENANT.as_bytes(), 1).unwrap();
-    let mut answer = list_signed_with(&NEW_KEY, 1);
-    answer["wrapped_keyring"] = json!(B64.encode(sealed));
     let (url, relay) = serve(Relay {
-        keys: [key_answer("200 OK", answer)].into(),
+        keys: [changed(false)].into(),
         ..normal()
     });
     another_device_sends_a_tag(&url, &relay, "other", "Before the change");
