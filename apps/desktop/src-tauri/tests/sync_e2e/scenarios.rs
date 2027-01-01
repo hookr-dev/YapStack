@@ -482,7 +482,8 @@ fn not_uploaded(w: &mut World, dev: Dev) -> Result<(), String> {
 }
 
 /// The storage is out of reach while recordings go up and down. Once it is back, one goes up by
-/// itself, and after a second outage another with the page's Retry.
+/// itself. After a second outage, pressing Retry does no harm and the next one goes up; it would
+/// without Retry too, so that Retry ends a pause early is left to `a_pause_ends_early`.
 fn storage_down(w: &mut World, r: &mut Report) -> Result<(), String> {
     let url = w.own()?.url.clone();
     let mut account = w.account(&url);
@@ -522,8 +523,8 @@ fn storage_down(w: &mut World, r: &mut Report) -> Result<(), String> {
         );
     }
 
-    // Nobody presses Retry and the app isn't restarted. The pauses between tries have grown to a
-    // minute by now at most, and `uploaded` waits longer than that.
+    // Nobody presses Retry and the app isn't restarted. The pauses between tries have grown to
+    // about a minute by now, up to two on a very slow run, and `uploaded` waits longer than that.
     w.own()?.start("minio")?;
     uploaded(w, a, &url, &late_part)?;
     r.check(Ok(()), "the recording goes up without Retry");
