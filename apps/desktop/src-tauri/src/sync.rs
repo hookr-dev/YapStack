@@ -5721,7 +5721,8 @@ mod tests {
             let started = Instant::now();
             let keys = |relay: &Relay| relay.asked.iter().any(|p| p == "/account/keys");
             while !keys(&relay.lock().unwrap()) {
-                assert!(started.elapsed() < Duration::from_secs(5), "never compared");
+                // Before the loop's next turn, 5 s after the last one.
+                assert!(started.elapsed() < Duration::from_secs(4), "too late");
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
