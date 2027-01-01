@@ -1281,11 +1281,13 @@ fn changes_close_together_are_all_followed() {
         };
         relay.keys = [then(1, Some(2)), then(2, Some(3)), then(3, None)].into();
     }
-    cycle_until("followed", || {
+    drain_wake().notify_one();
+    // Not hurried, so that an error would stay long enough to be seen.
+    wait_until("followed", || {
         assert_eq!(key_stop(), None);
+        assert_eq!(DRAIN_HEALTH.get(), DrainHealth::Ok);
         is_on_key(&this, 3) && key_lets_lanes_run() && up_to_date()
     });
-    assert_eq!(DRAIN_HEALTH.get(), DrainHealth::Ok);
     assert_eq!(key_checks(&relay).len(), 1 + 3);
 }
 
