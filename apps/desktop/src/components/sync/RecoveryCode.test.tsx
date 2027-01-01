@@ -406,7 +406,9 @@ describe("what became of the code", () => {
     ["an unlisted device was first", { outcome: "replaced", device: null, thisDevice: false }, "The new code won't work", /^Another device switched to a different code first/],
     ["an earlier code from here was first", { outcome: "replaced", device: "Mac", thisDevice: true }, "The new code won't work", /^A code you made earlier on this device is already active/],
     ["not approved", { outcome: "notActive", why: { reason: "notApproved" }, canRetry: false }, "The new code won't work", /^Throw this one away and keep what you had before/],
-    ["key changed", { outcome: "notActive", why: { reason: "keyMismatch" }, canRetry: false }, "The new code won't work", /Use another of your devices/],
+    ["another key", { outcome: "notActive", why: { reason: "keyMismatch" }, canRetry: false }, "The new code won't work", /Use another of your devices/],
+    // The code from before went with the old key, so nobody is told to keep it.
+    ["key changed", { outcome: "notActive", why: { reason: "keyChanged" }, canRetry: false }, "The new code won't work", /^Your encryption key was changed on another device\. Make a new code\.$/],
     ["no code", { outcome: "notActive", why: { reason: "noCode" }, canRetry: false }, "The new code won't work", /cleared before you switched/],
     ["not sent", { outcome: "notActive", why: { reason: "unreachable" }, canRetry: true }, "The new code isn't active yet", /Keep all your codes until you've switched/],
     ["no answer", UNCONFIRMED, "Keep all your codes for now", /the new code or an older one could be/],
@@ -417,6 +419,55 @@ describe("what became of the code", () => {
     show();
     await switchCodes();
     expect(await dialog(title)).toHaveAccessibleDescription(text);
+  });
+
+  describe("when the key was changed meanwhile, no code works", () => {
+    const changed: RecoveryCodeOutcome = {
+      outcome: "notActive",
+      why: { reason: "keyChanged" },
+      canRetry: false,
+    };
+    const another = () => screen.getByRole("button", { name: "Make another code" });
+
+    it("leads to another code", async () => {
+      app.outcomes = [changed];
+      show();
+      await switchCodes();
+      const step = await dialog("The new code won't work");
+      expect(another()).toHaveFocus();
+      expect(another()).toHaveAttribute("data-variant", "default");
+      expect(screen.getByRole("button", { name: "Done" })).toHaveAttribute("data-variant", "outline");
+      // Focus passes over the title, so the button says what happened.
+      expect(another()).toHaveAccessibleDescription(
+        /won't work.*Your encryption key was changed on another device/,
+      );
+      expect(step).toBeInTheDocument();
+      await userEvent.keyboard("{Enter}");
+      await dialog("Replace recovery code");
+    });
+
+    it("also when trying again finds it out", async () => {
+      app.outcomes = [
+        { outcome: "notActive", why: { reason: "unreachable" }, canRetry: true },
+        changed,
+      ];
+      show();
+      await switchCodes();
+      await dialog("The new code isn't active yet");
+      await click("Try again");
+      await dialog("The new code won't work");
+      expect(another()).toHaveFocus();
+    });
+
+    it("the other reasons keep Done as the main button", async () => {
+      app.outcomes = [{ outcome: "notActive", why: { reason: "noCode" }, canRetry: false }];
+      show();
+      await switchCodes();
+      const step = await dialog("The new code won't work");
+      expect(within(step).getByRole("heading")).toHaveFocus();
+      expect(another()).toHaveAttribute("data-variant", "outline");
+      expect(screen.getByRole("button", { name: "Done" })).toHaveAttribute("data-variant", "default");
+    });
   });
 
   it("keeps technical text behind Details", async () => {
@@ -708,8 +759,10 @@ describe("closing while a code is being made", () => {
 
 describe("notices", () => {
   it.each<[RecoveryCodeNotice, string, RegExp]>([
-    [{ kind: "changedElsewhere", device: "Office PC", version: 3 }, "Your recovery code was replaced on Office PC", /remove that device/],
-    [{ kind: "changedElsewhere", device: null, version: 3 }, "Your recovery code was replaced on another device", /change your password/],
+    [{ kind: "changedElsewhere", device: "Office PC", version: 3, keyChanged: false }, "Your recovery code was replaced on Office PC", /remove that device/],
+    [{ kind: "changedElsewhere", device: null, version: 3, keyChanged: false }, "Your recovery code was replaced on another device", /change your password/],
+    [{ kind: "changedElsewhere", device: "Office PC", version: 3, keyChanged: true }, "Your encryption key and recovery code were changed on Office PC", /remove that device/],
+    [{ kind: "changedElsewhere", device: null, version: 3, keyChanged: true }, "Your encryption key and recovery code were changed on another device", /change your password/],
     [{ kind: "wentBack", version: 3 }, "Your Relay went back to an older recovery code", /The code you saved last no longer works, so replace it here/],
     [{ kind: "lastCodeActive", version: 3 }, "Your new recovery code is active", /Older codes no longer work/],
     [{ kind: "earlierCodeActive", version: 3 }, "An earlier recovery code you made here is active", /^Can't tell which it is\? Replace it here\. Otherwise keep that one and throw the others away/],
@@ -739,7 +792,7 @@ describe("notices", () => {
   it("a change on another device shows while the last code is unconfirmed", async () => {
     app.status = {
       lastCode: "unconfirmed",
-      notice: { kind: "changedElsewhere", device: "Office PC", version: 2 },
+      notice: { kind: "changedElsewhere", device: "Office PC", version: 2, keyChanged: false },
     };
     show();
     await screen.findByText(/^Keep the codes you saved\./);
@@ -786,7 +839,7 @@ describe("notices", () => {
     app.status = {
       waiting: true,
       lastCode: "neverSent",
-      notice: { kind: "changedElsewhere", device: "Office PC", version: 2 },
+      notice: { kind: "changedElsewhere", device: "Office PC", version: 2, keyChanged: false },
     };
     show();
     await screen.findByText(/^Your recovery code was replaced on/);

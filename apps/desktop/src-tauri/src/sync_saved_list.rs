@@ -32,14 +32,6 @@ pub(super) fn clear_account_anchor(server_url: &str, email: &str) -> Result<(), 
     Ok(())
 }
 
-pub(super) fn saved_members(
-    server_url: &str,
-    email: &str,
-    tenant: Option<Uuid>,
-) -> Result<(Option<Vec<AnchorMember>>, Vec<AnchorMember>), String> {
-    saved_list::saved_members(&DesktopStore, server_url, email, tenant)
-}
-
 pub(super) fn store_anchor(s: &Session, roster: Option<&SignedRoster>) -> Result<(), String> {
     saved_list::store_anchor(&DesktopStore, s, roster)
 }
@@ -77,18 +69,16 @@ pub(super) fn load_account_anchor(
         .transpose()
 }
 
-pub(super) async fn reanchor_roster(
-    session: &mut Session,
-    vault_key: &[u8; 32],
-) -> Result<SignedRoster, String> {
-    saved_list::reanchor_roster(&DesktopStore, session, vault_key).await
+pub(super) async fn reanchor_roster(session: &mut Session) -> Result<SignedRoster, String> {
+    saved_list::reanchor_roster(&DesktopStore, session).await
 }
 
-pub(super) async fn read_and_save_list(
-    session: &mut Session,
-    vault_key: &[u8; 32],
-) -> Result<SignedRoster, ListNotRead> {
-    saved_list::read_and_save_list(&DesktopStore, session, vault_key).await
+pub(super) async fn reanchor_following(session: &mut Session) -> Result<SignedRoster, String> {
+    saved_list::reanchor_following(&DesktopStore, session).await
+}
+
+pub(super) async fn read_and_save_list(session: &mut Session) -> Result<SignedRoster, ListNotRead> {
+    saved_list::read_and_save_list(&DesktopStore, session).await
 }
 
 pub(super) fn save_uploaded_list(
@@ -114,6 +104,7 @@ pub(super) fn store_signed_in(
     first_list: bool,
 ) -> Result<(), String> {
     saved_list::store_signed_in(&DesktopStore, session, roster, first_list, after_sign_in)
+        .map(|_| ())
 }
 
 pub(super) fn check_paired_account_locked(

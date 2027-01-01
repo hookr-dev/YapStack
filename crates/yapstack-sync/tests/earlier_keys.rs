@@ -24,6 +24,8 @@ const SECOND_AGAIN: (u32, [u8; 32]) = (1, [0x22; 32]);
 const CURRENT: (u32, [u8; 32]) = (2, [0x30; 32]);
 /// The current epoch and another key.
 const UNKNOWN: (u32, [u8; 32]) = (2, [0x3f; 32]);
+/// Earlier than the current key, with the same number, as after a relay restore.
+const SAME_NUMBER: (u32, [u8; 32]) = (2, [0x31; 32]);
 /// Earlier than the current key, with a higher number, as after a relay restore.
 const HIGHER: (u32, [u8; 32]) = (3, [0x40; 32]);
 
@@ -181,11 +183,9 @@ fn a_changed_blob_opens_under_no_key() {
 async fn a_recording_under_an_earlier_key_plays() {
     let dir = tempfile::tempdir().unwrap();
     let relay = MockRelay::new();
-    let older = keyring(&[FIRST, SECOND, SECOND_AGAIN]);
-    for (i, (epoch, key)) in [FIRST, SECOND, SECOND_AGAIN, CURRENT, UNKNOWN]
-        .into_iter()
-        .enumerate()
-    {
+    let earlier = [FIRST, SECOND, SECOND_AGAIN, SAME_NUMBER, HIGHER];
+    let older = keyring(&earlier);
+    for (i, (epoch, key)) in earlier.into_iter().chain([CURRENT, UNKNOWN]).enumerate() {
         let part = Uuid::from_u128(100 + i as u128);
         let id = AudioIdentity {
             tenant_id: *TENANT.as_bytes(),
@@ -482,4 +482,135 @@ async fn a_locked_library_ends_the_retry_until_the_next_cycle() {
     assert!(started.elapsed() < wait * 20);
     other.conn().execute_batch("ROLLBACK").unwrap();
     assert_eq!(sync(&db, &followed, &relay).await.applied, 40);
+}
+
+/// Stops the drain in its `pause`th pause, as if the app was killed there.
+async fn killed_in_pause(db: &CrsqlDb, cipher: &ChangesetCipher, relay: &MockRelay, pause: u64) {
+    let until = std::time::Duration::from_millis(20 * pause - 10);
+    let stopped = tokio::time::timeout(until, drain(db, cipher, relay)).await;
+    assert!(stopped.is_err(), "it ended before pause {pause}");
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_retry_that_was_killed_goes_on_where_it_last_paused() {
+    let relay = MockRelay::new();
+    let db = library();
+    sent(&relay, UNKNOWN, "unreadable").await;
+    for n in 0..40 {
+        sent(&relay, CURRENT, &format!("{n}")).await;
+    }
+    sync(&db, &only(FIRST), &relay).await;
+    let followed = only(CURRENT).with_older_keys(keyring(&[FIRST]));
+    killed_in_pause(&db, &followed, &relay, 1).await;
+    make_readable(&db, &relay).await;
+    assert_eq!(sync(&db, &followed, &relay).await.applied, 8);
+    assert!(!has(&db, "unreadable"), "it started from the beginning");
+}
+
+/// The rows a retry took out leave their numbers to the next ones set aside.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_number_used_again_does_not_count_as_tried() {
+    let followed = only(CURRENT).with_older_keys(keyring(&[FIRST]));
+    for cycle_in_between in [false, true] {
+        // Killed after the last merge, before the position was saved again.
+        let relay = MockRelay::new();
+        let db = library();
+        for n in 0..32 {
+            sent(&relay, CURRENT, &format!("{n}")).await;
+        }
+        sync(&db, &only(FIRST), &relay).await;
+        killed_in_pause(&db, &followed, &relay, 1).await;
+        assert_eq!(crypto_quarantine_pending(db.conn()).unwrap(), 0);
+        if cycle_in_between {
+            sync(&db, &followed, &relay).await;
+        }
+        sent(&relay, FIRST, "late").await;
+        sync(&db, &only(CURRENT), &relay).await;
+        assert_eq!(crypto_quarantine_pending(db.conn()).unwrap(), 1);
+        sync(&db, &followed, &relay).await;
+        assert!(has(&db, "late"), "{cycle_in_between}");
+    }
+
+    // Taken out by hand.
+    let relay = MockRelay::new();
+    let db = library();
+    sent(&relay, UNKNOWN, "by hand").await;
+    sync(&db, &followed, &relay).await;
+    sync(&db, &followed, &relay).await;
+    let report = retry_crypto_quarantine(db.conn(), &only(UNKNOWN)).unwrap();
+    assert_eq!(report.recovered, 1);
+    sync(&db, &followed, &relay).await;
+    sent(&relay, FIRST, "late").await;
+    sync(&db, &only(CURRENT), &relay).await;
+    sync(&db, &followed, &relay).await;
+    assert!(has(&db, "late"));
+}
+
+/// The relay and the writer were both restored, so another change gets the same number and the
+/// same place. Both were set aside.
+#[tokio::test(flavor = "current_thread")]
+async fn two_changes_in_one_place_both_come_back() {
+    let relay = MockRelay::new();
+    let db = library();
+    state::ensure_meta_table(db.conn()).unwrap();
+    for name in ["before the restore", "after it"] {
+        relay.restore_to(0);
+        state::set_pull_watermark(db.conn(), 0).unwrap();
+        let writer = library();
+        write(&writer, name);
+        let (author, schema) = (Uuid::from_u128(5), SYNC_SCHEMA_VERSION as i32);
+        let engine = CRSQLITE_ENGINE_VERSION as i32;
+        let sealed = only(CURRENT);
+        drain_once(writer.conn(), &sealed, &relay, author, schema, engine)
+            .await
+            .unwrap();
+        assert_eq!(relay.stored_pairs(), [(author, 1)]);
+        sync(&db, &only(FIRST), &relay).await;
+    }
+    assert_eq!(crypto_quarantine_pending(db.conn()).unwrap(), 2);
+    let followed = only(CURRENT).with_older_keys(keyring(&[FIRST]));
+    sync(&db, &followed, &relay).await;
+    assert!(has(&db, "before the restore") && has(&db, "after it"));
+}
+
+/// Changes that alpha.15 set aside are kept, and others can join them in the same place.
+#[tokio::test(flavor = "current_thread")]
+async fn what_an_older_app_set_aside_is_kept() {
+    let relay = MockRelay::new();
+    let db = library();
+    sent(&relay, CURRENT, "early").await;
+    sync(&db, &only(FIRST), &relay).await;
+    db.conn()
+        .execute_batch(
+            "ALTER TABLE _yapstack_crypto_quarantine RENAME TO now;
+             CREATE TABLE _yapstack_crypto_quarantine (id INTEGER PRIMARY KEY, \
+                 changeset_seq INTEGER NOT NULL, author_client_id TEXT NOT NULL, \
+                 client_seq INTEGER NOT NULL, ciphertext TEXT NOT NULL, \
+                 schema_version INTEGER NOT NULL, engine_version INTEGER NOT NULL, \
+                 detail TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')), \
+                 UNIQUE (changeset_seq, author_client_id, client_seq));
+             INSERT INTO _yapstack_crypto_quarantine SELECT * FROM now;
+             UPDATE _yapstack_crypto_quarantine SET id = 7;
+             DROP TABLE now;",
+        )
+        .unwrap();
+    assert_eq!(crypto_quarantine_pending(db.conn()).unwrap(), 1);
+    let id: i64 = db
+        .conn()
+        .query_row("SELECT id FROM _yapstack_crypto_quarantine", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(id, 7, "the retry remembers rows by it");
+    db.conn()
+        .execute_batch(
+            "INSERT INTO _yapstack_crypto_quarantine (changeset_seq, author_client_id, \
+                 client_seq, ciphertext, schema_version, engine_version, detail) \
+             SELECT changeset_seq, author_client_id, client_seq, 'other', 1, 1, '' \
+             FROM _yapstack_crypto_quarantine;",
+        )
+        .unwrap();
+    let followed = only(CURRENT).with_older_keys(keyring(&[FIRST]));
+    sync(&db, &followed, &relay).await;
+    assert!(has(&db, "early"));
 }

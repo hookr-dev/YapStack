@@ -44,6 +44,19 @@ describe("describeSyncError", () => {
   });
 
   it.each([
+    "This device's account details couldn't be read. Sign in again.",
+    "Sign in again first.",
+    "Your Relay doesn't list this device, so it can't sync yet. Update YapStack and the Relay, then sign in again.",
+    "Nothing was changed. If you restored the Relay from a backup, sign in again.",
+    "Your account's encryption key was changed, but this computer couldn't confirm it. Sign in again to go on.",
+  ])("a text that says to sign in again gets the button: %s", (raw) => {
+    expect(describeSyncError(raw)).toEqual({ kind: "sign-in", reason: raw, details: null });
+  });
+
+  it.each([
+    // Signing out comes first here, or there is another way.
+    "This device was removed from the account on another device. Sign out, then sign in again to request approval.",
+    "Your Relay refused this device's sign-in. Sign in again, or make a new code.",
     "roster upload kept losing to a concurrent approval — please try again",
     "roster signature verification FAILED — refusing hostile/forged roster",
     "corrupt vault key in keychain",

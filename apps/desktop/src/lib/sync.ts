@@ -16,6 +16,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  KeyStopDto,
   NewPairingDto,
   NewRecoveryCodeDto,
   PairingOfferDto,
@@ -253,6 +254,9 @@ export interface SyncStatus {
   declined?: boolean;
   /** Devices added to the account since this device last checked, until dismissed (§15.9). */
   addedDevices?: AddedDevice[];
+  /** Why sync stopped, when this device can't go on with the account's key. Optional so older
+   *  status snapshots read as none. */
+  keyStop?: KeyStopDto | null;
   /** ADR 0006 §5: a sync capability notice for lane status. Optional so older status
    *  snapshots read as none. */
   capabilityNotice?: SyncCapabilityNotice | null;
@@ -1135,6 +1139,7 @@ type AudioLaneFields = Pick<
   | "audioUploadFailed"
   | "audioUploadedTotal"
   | "audioBackfillComplete"
+  | "keyStop"
 >;
 
 export function missingAudioLabel(s: Pick<SyncStatus, "audioMissing">): string | null {
@@ -1145,7 +1150,7 @@ export function missingAudioLabel(s: Pick<SyncStatus, "audioMissing">): string |
 
 /**
  * Derive the audio-upload lane's steady-state line for the Sync panel. Precedence:
- * failures (needs attention) → in-flight uploads (with the library-backfill nuance) →
+ * failures (needs attention) → anything left while sync is stopped → in-flight uploads (with the library-backfill nuance) →
  * an INCOMPLETE library walk → an "all backed up" resting state → hidden. Pure so the
  * panel and its tests share one source of truth. Distinct from the changeset
  * `deriveSyncDisplay` — audio is its own lane.
@@ -1165,7 +1170,12 @@ export function missingAudioLabel(s: Pick<SyncStatus, "audioMissing">): string |
  */
 export function deriveAudioBackup(s: AudioLaneFields): AudioBackupDisplay {
   // Nothing uploads until the user signs in again.
-  if (s.phase === "auth_expired" && s.audioUploadOutstanding > 0 && s.audioUploadFailed === 0) {
+  if (
+    s.phase === "auth_expired" &&
+    !s.keyStop &&
+    s.audioUploadOutstanding > 0 &&
+    s.audioUploadFailed === 0
+  ) {
     return { state: "incomplete", label: "Sign in again to sync" };
   }
   const out = Math.max(0, s.audioUploadOutstanding);
@@ -1176,6 +1186,10 @@ export function deriveAudioBackup(s: AudioLaneFields): AudioBackupDisplay {
   if (failed > 0) {
     const noun = failed === 1 ? "recording" : "recordings";
     return { state: "failed", label: `${failed} ${noun} failed to back up` };
+  }
+  if (s.keyStop && (out > 0 || (done > 0 && !s.audioBackfillComplete))) {
+    // Nothing is sent until the stop ends, and starting again doesn't end it.
+    return { state: "incomplete", label: "Some audio not yet backed up" };
   }
   if (out > 0) {
     const noun = out === 1 ? "recording" : "recordings";

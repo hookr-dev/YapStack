@@ -112,6 +112,11 @@ struct Relay {
     t_bearer: Option<String>,
     /// How often `pair/finish` was called.
     finishes: usize,
+    /// `pair/finish` answers this many times that it is busy, with this `Retry-After`.
+    busy: usize,
+    retry_after: Option<u64>,
+    /// When it did, by pairing's clock.
+    busy_at: Vec<Instant>,
     /// What `pair/finish` answers for the tenant and the email, if not the account's.
     finish_tenant: Option<u128>,
     finish_email: Option<&'static str>,
@@ -360,6 +365,11 @@ impl Relay {
             }
         } else if request.starts_with("POST /auth/pair/finish") {
             self.finishes += 1;
+            if let Some(left) = self.busy.checked_sub(1) {
+                self.busy = left;
+                self.busy_at.push(now());
+                return json(429, serde_json::json!({ "code": "rate_limited" }));
+            }
             let (list, signature) = match &self.finish_list {
                 Some(l) => signed(l),
                 None if self.finish_newer => {
@@ -472,7 +482,7 @@ fn serve(relay: Relay) -> (String, Arc<Mutex<Relay>>) {
                 if sock.read_exact(&mut body).is_err() {
                     return;
                 }
-                let (reply, hold) = {
+                let (reply, hold, retry_after) = {
                     let mut relay = shared.lock().unwrap();
                     let reply = relay.answer_as(&request, &body, bearer.as_deref());
                     let hold = relay
@@ -482,7 +492,7 @@ fn serve(relay: Relay) -> (String, Arc<Mutex<Relay>>) {
                     if hold.is_some() {
                         relay.held = true;
                     }
-                    (reply, hold)
+                    (reply, hold, relay.retry_after)
                 };
                 if let Some(hold) = hold {
                     std::thread::sleep(hold);
@@ -497,6 +507,10 @@ fn serve(relay: Relay) -> (String, Arc<Mutex<Relay>>) {
                     String::new()
                 } else {
                     format!("content-length: {}\r\n", bytes.len())
+                };
+                let head = match retry_after.filter(|_| status == 429) {
+                    Some(seconds) => format!("retry-after: {seconds}\r\n{head}"),
+                    None => head,
                 };
                 let _ = write!(
                     sock.get_mut(),
@@ -576,14 +590,8 @@ async fn wait_new(want: impl Fn(&NewPairingDto) -> bool) -> NewPairingDto {
     panic!("N never got there: {:?}", new_status().await);
 }
 
-/// T opens Add device, and N reads its code and runs until it shows the number.
-async fn until_number(
-    url: &str,
-) -> (
-    String,
-    [u8; 16],
-    tokio::task::JoinHandle<Result<Flow, PairStop>>,
-) {
+/// T opens Add device, and N reads its code and starts.
+async fn start_both(url: &str) -> ([u8; 16], tokio::task::JoinHandle<Result<Flow, PairStop>>) {
     forget_pairings().await;
     let address = pc::RelayAddress::from_saved(url).unwrap();
     let TrustedPairingDto::Showing { code, .. } = start_trusted_at(address).await.unwrap() else {
@@ -605,6 +613,18 @@ async fn until_number(
         )
         .await
     });
+    (session_id, n)
+}
+
+/// The same, until N shows the number.
+async fn until_number(
+    url: &str,
+) -> (
+    String,
+    [u8; 16],
+    tokio::task::JoinHandle<Result<Flow, PairStop>>,
+) {
+    let (session_id, n) = start_both(url).await;
     let NewPairingDto::Showing { number, .. } =
         wait_new(|s| matches!(s, NewPairingDto::Showing { .. })).await
     else {
@@ -916,15 +936,11 @@ async fn a_list_that_is_not_ours_gets_no_grant() {
     };
     // Another device's list on top of the late one.
     for (second, late_reads, says) in [
-        (
-            Answer::AfterLate,
-            9,
-            "Pairing stopped. Make a new code on your other computer.",
-        ),
+        (Answer::AfterLate, 9, "Pairing stopped. Make a new code."),
         (
             Answer::Code("pair_session_ended"),
             1,
-            "Pairing took too long. Make a new code on your other computer.",
+            "Pairing took too long. Make a new code.",
         ),
     ] {
         let (at, relay, _n) = added_with(|relay| {
@@ -1297,7 +1313,7 @@ async fn a_code_is_used_once() {
     assert!(read_code(&fresh.code().to_text())
         .await
         .unwrap_err()
-        .contains("Sign out"));
+        .contains("already signed in"));
     clear_session().unwrap();
 }
 
@@ -1676,7 +1692,7 @@ async fn trusted_without_its_salt_stops_before_the_code() {
     let err = start_trusted_at(pc::RelayAddress::from_saved(&url).unwrap())
         .await
         .expect_err("no code without the salt");
-    assert!(err.contains("Sign out of sync and sign in again"), "{err}");
+    assert!(err.contains("couldn't be read. Sign in again"), "{err}");
     assert!(!relay.lock().unwrap().open, "no session opened");
     clear_session().unwrap();
 }
@@ -2010,6 +2026,96 @@ async fn n_stopped_does_nothing_more(stop: impl std::future::Future<Output = ()>
         assert!(!r.slots.contains_key(&6), "no M6");
     }
     forget_pairings().await;
+    clear_session().unwrap();
+}
+
+async fn asked_to_finish(relay: &Mutex<Relay>, times: usize) {
+    for _ in 0..200 {
+        if relay.lock().unwrap().finishes >= times {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("N never asked {times} times");
+}
+
+/// Too many sign-ins from this network just now: N asks again, as late as the relay says but not
+/// sooner than after a second, and the pairing goes on.
+#[tokio::test]
+async fn a_busy_relay_is_asked_again() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    for (retry_after, pauses) in [(None, [2, 4]), (Some(3), [3, 3]), (Some(0), [1, 1])] {
+        let (at, relay, n) = added_with(|relay| {
+            relay.busy = 2;
+            relay.retry_after = retry_after;
+        })
+        .await;
+        assert!(matches!(at, TrustedPairingDto::Added { .. }), "{at:?}");
+        assert!(matches!(n.await.unwrap(), Ok(Flow::Staged(..))));
+        let done = now();
+        let r = relay.lock().unwrap();
+        assert_eq!(r.finishes, 3);
+        let waited = [r.busy_at[1] - r.busy_at[0], done - r.busy_at[1]];
+        for (waited, pause) in waited.into_iter().zip(pauses) {
+            let pause = Duration::from_secs(pause);
+            assert!(
+                waited >= pause && waited < pause + Duration::from_millis(1500),
+                "{waited:?} instead of {pause:?}"
+            );
+        }
+    }
+    forget_pairings().await;
+    clear_session().unwrap();
+}
+
+/// The relay stays busy until the pairing's time is over, or longer than it has left.
+#[tokio::test]
+async fn a_relay_that_stays_busy_ends_the_pairing_on_time() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    for retry_after in [None, Some(3600)] {
+        let (_, relay, n) = added_with(|relay| {
+            relay.busy = usize::MAX;
+            relay.retry_after = retry_after;
+        })
+        .await;
+        asked_to_finish(&relay, 1).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!n.is_finished(), "still has time");
+        skew_clock(SESSION_LIMIT);
+        let ended = tokio::time::timeout(Duration::from_secs(10), n).await;
+        skew_clock(Duration::ZERO);
+        let ended = ended.expect("N went on after its time was over").unwrap();
+        assert_eq!(
+            ended.err().unwrap().0,
+            "Pairing took too long. Make a new code on your other computer."
+        );
+        assert_eq!(relay.lock().unwrap().finishes, 1);
+        assert!(!relay.lock().unwrap().slots.contains_key(&6), "no M6");
+        forget_pairings().await;
+    }
+    clear_session().unwrap();
+}
+
+/// Leaving the pairing screen while N waits for a busy relay: it doesn't ask again.
+#[tokio::test]
+async fn leaving_while_the_relay_is_busy_stops_it() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(Relay {
+        busy: usize::MAX,
+        ..relay_with_list()
+    });
+    let number = paired_up_to_the_number(&url).await;
+    wait_trusted(|s| matches!(s, TrustedPairingDto::Comparing)).await;
+    compare_number(&number).await.unwrap();
+    let (sid, key, _) = awaiting_identity().await.unwrap();
+    add_device(IdentityChecked::for_test(sid, key))
+        .await
+        .unwrap();
+    asked_to_finish(&relay, 1).await;
+    cancel_new().await;
+    tokio::time::sleep(Duration::from_millis(3000)).await;
+    assert_eq!(relay.lock().unwrap().finishes, 1);
+    cancel_trusted().await;
     clear_session().unwrap();
 }
 
@@ -2515,20 +2621,268 @@ async fn a_sign_in_that_changes_while_waiting_for_the_list_is_left_alone() {
 #[tokio::test]
 async fn an_upload_that_cannot_be_saved_gets_no_grant() {
     let _slot = tests::SESSION_SLOT.lock().await;
+    let other_epoch = saved_list::ListRefused::OtherEpoch.sentence();
+    for (new_key, why) in [(false, other_epoch), (true, MAKE_A_NEW_CODE)] {
+        let (at, relay, n) = added_with(|relay| {
+            relay.hook = Some(Box::new(move |_, request, _| {
+                if request.starts_with("PUT /devices/roster") {
+                    let mut s = load_session().unwrap().unwrap();
+                    s.epoch = 1;
+                    if new_key {
+                        s.vault_key_b64 = B64.encode(NEW_KEY);
+                    }
+                    store_session(&s).unwrap();
+                }
+                None
+            }));
+        })
+        .await;
+        assert_eq!(stopped(at), why);
+        assert_eq!(relay.lock().unwrap().uploads.len(), 1);
+        assert!(!relay.lock().unwrap().slots.contains_key(&5), "no M5");
+        let s = load_session().unwrap().unwrap();
+        assert!(paired_numbers(&s).is_empty(), "nothing is kept of it");
+        n.abort();
+        clear_session().unwrap();
+    }
+}
+
+const NEW_KEY: [u8; 32] = [8; 32];
+
+/// Another command on T has just taken the account's new key, under which the relay's list now is.
+fn key_changed(relay: &mut Relay, epoch: u32, devices: Vec<RosterDeviceEntry>) {
+    let mut list = relay.list.as_ref().unwrap().0.clone();
+    (list.vault_key_epoch, list.counter) = (epoch, list.counter + 1);
+    list.devices = devices;
+    let (_, signature, _) = sign_roster_for_upload(&list, &NEW_KEY).unwrap();
+    relay.list = Some((list, signature));
+    take_new_key(epoch);
+}
+
+fn take_new_key(epoch: u32) {
+    let mut s = load_session().unwrap().unwrap();
+    (s.vault_key_b64, s.epoch) = (B64.encode(NEW_KEY), epoch);
+    store_session(&s).unwrap();
+}
+
+/// What `GET /devices/roster` answers now.
+fn list_now(relay: &Relay) -> Option<Option<Reply>> {
+    let (list, signature) = relay.list.as_ref().unwrap();
+    Some(json(
+        200,
+        serde_json::json!({
+            "device_list": list, "signature": signature,
+            "counter": list.counter, "vault_key_epoch": list.vault_key_epoch,
+        }),
+    ))
+}
+
+/// Another command on T follows a key change while it adds a device. The pairing stops: it neither
+/// goes on under the new key nor hands it out.
+#[tokio::test]
+async fn a_key_change_ends_the_pairing() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let t = || vec![entry(1, &T_SEED)];
+    // Before T reads the list. The key alone may be another one.
+    for epoch in [0, 1] {
+        let (at, relay, n) = added_with(|relay| key_changed(relay, epoch, t())).await;
+        assert_eq!(stopped(at), MAKE_A_NEW_CODE, "epoch {epoch}");
+        assert!(relay.lock().unwrap().uploads.is_empty());
+        n.abort();
+    }
+    // While T reads the list for its first or second upload.
+    for (answers, read) in [(vec![], 1), (vec![Answer::Changed], 2)] {
+        let (at, relay, n) = added_with(|relay| {
+            relay.answers = answers;
+            let mut reads = 0;
+            relay.hook = Some(Box::new(move |relay, request, _| {
+                if !request.starts_with("GET /devices/roster") {
+                    return None;
+                }
+                reads += 1;
+                if reads != read {
+                    return None;
+                }
+                let before = list_now(relay);
+                key_changed(relay, 1, vec![entry(1, &T_SEED)]);
+                before
+            }));
+        })
+        .await;
+        assert_eq!(stopped(at), MAKE_A_NEW_CODE, "read {read}");
+        assert_eq!(relay.lock().unwrap().uploads.len(), read - 1);
+        assert!(!relay.lock().unwrap().slots.contains_key(&5), "no M5");
+        n.abort();
+    }
+    // While T looks whether an upload without an answer arrived. It doesn't look again.
+    for change_at in [1, 2] {
+        let reads = Arc::new(Mutex::new(0));
+        let counted = reads.clone();
+        let (at, relay, n) = added_with(|relay| {
+            relay.answers = vec![Answer::ReplyLost];
+            relay.hook = Some(Box::new(move |relay, request, _| {
+                if relay.uploads.is_empty() || !request.starts_with("GET /devices/roster") {
+                    return None;
+                }
+                let mut reads = counted.lock().unwrap();
+                *reads += 1;
+                if *reads == change_at {
+                    take_new_key(1);
+                }
+                Some(json(503, serde_json::json!({})))
+            }));
+        })
+        .await;
+        assert_eq!(stopped(at), MAKE_A_NEW_CODE, "check {change_at}");
+        assert_eq!(*reads.lock().unwrap(), change_at);
+        assert!(!relay.lock().unwrap().slots.contains_key(&5), "no M5");
+        n.abort();
+    }
+    clear_session().unwrap();
+}
+
+/// Another device removed N, which changed the key, and T followed. The pairing that was open
+/// doesn't put N back on the list.
+#[tokio::test]
+async fn a_pairing_from_before_a_removal_adds_nobody_back() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let mut both = first_list();
+    both.counter += 1;
+    both.devices.push(entry(N_ID, &N_SEED));
+    let (url, relay) = serve(Relay {
+        list: Some(signed(&both)),
+        ..Default::default()
+    });
+    trusted_at(&url);
+    let (number, session_id, n) = until_number(&url).await;
+    compare_number(&number).await.unwrap();
+    key_changed(&mut relay.lock().unwrap(), 1, vec![entry(1, &T_SEED)]);
+    let at = add_device(checked(session_id)).await.unwrap();
+    assert_eq!(stopped(at), MAKE_A_NEW_CODE);
+    {
+        let relay = relay.lock().unwrap();
+        assert!(relay.uploads.is_empty());
+        assert!(!relay.slots.contains_key(&5), "no M5");
+    }
+    n.abort();
+    clear_session().unwrap();
+}
+
+/// The key changes once the new list is saved, right before the grant is made.
+#[tokio::test]
+async fn a_key_change_right_before_the_grant_stops_it() {
+    let _slot = tests::SESSION_SLOT.lock().await;
     let (at, relay, n) = added_with(|relay| {
         relay.hook = Some(Box::new(|_, request, _| {
             if request.starts_with("PUT /devices/roster") {
-                let mut s = load_session().unwrap().unwrap();
-                s.epoch = 1;
-                store_session(&s).unwrap();
+                let (holds, held) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _held = hold_trusted();
+                    holds.send(()).unwrap();
+                    let before = first_list().counter as i64;
+                    for _ in 0..1000 {
+                        if load_session().unwrap().unwrap().roster_counter != before {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    // T's own check after saving the list comes first.
+                    std::thread::sleep(Duration::from_millis(200));
+                    take_new_key(1);
+                });
+                held.recv().unwrap();
             }
             None
         }));
     })
     .await;
-    assert_eq!(stopped(at), saved_list::ListRefused::OtherEpoch.sentence());
-    assert_eq!(relay.lock().unwrap().uploads.len(), 1);
-    assert!(!relay.lock().unwrap().slots.contains_key(&5), "no M5");
+    assert_eq!(stopped(at), MAKE_A_NEW_CODE);
+    let relay = relay.lock().unwrap();
+    assert_eq!(relay.uploads.len(), 1);
+    assert!(!relay.slots.contains_key(&5), "no M5");
+    drop(relay);
     n.abort();
     clear_session().unwrap();
+}
+
+/// T makes the codes, so only N sends the person to the other computer for one.
+#[tokio::test]
+async fn only_the_new_device_asks_for_a_code_from_the_other_computer() {
+    const THERE: &str = "on your other computer";
+    let _slot = tests::SESSION_SLOT.lock().await;
+    // The relay's session is over: neither side can read or write, and T can't check a password.
+    let (url, _relay) = serve(Relay {
+        hook: Some(Box::new(|_, request, _| {
+            request
+                .contains(" /pair/")
+                .then(|| json(404, serde_json::json!({})))
+        })),
+        ..relay_with_list()
+    });
+    trusted_at(&url);
+    for (opener, asks) in [(true, false), (false, true)] {
+        let mailbox = Mailbox::new(&url, &[8; 16], opener).unwrap();
+        for deadline in [now(), now() + Duration::from_secs(60)] {
+            let PairStop(why) = mailbox.read(1, deadline).await.unwrap_err();
+            assert_eq!(why.contains(THERE), asks, "opener {opener}: {why}");
+        }
+        let PairStop(why) = mailbox.write(1, b"m").await.unwrap_err();
+        assert_eq!(why.contains(THERE), asks, "opener {opener}: {why}");
+        if let (true, PasswordAnswer::Stop(why)) = (opener, mailbox.password_wrap("k").await) {
+            assert_eq!(why, MAKE_A_NEW_CODE);
+        }
+    }
+    // Everything else a side says is in its own source: T's never sends the person elsewhere, and
+    // N's names none of T's sentences and turns every pairing error into its own.
+    for source in [
+        include_str!("sync_pairing.rs"),
+        include_str!("sync_pairing_check.rs"),
+    ] {
+        assert!(!source.contains(THERE));
+    }
+    let count = |source: &str, name: &str| {
+        let lines = source.lines().filter(|l| !l.trim_start().starts_with("//"));
+        lines.filter(|l| l.contains(name)).count()
+    };
+    let shared = include_str!("../../../../crates/yapstack-sync-client/src/pairing.rs");
+    // Where it is written, and where the mailbox picks it.
+    for name in ["NEW_CODE_THERE", "TIMED_OUT_THERE"] {
+        assert_eq!(count(shared, name), 2, "{name}");
+    }
+    let n = include_str!("../../../../crates/yapstack-sync-client/src/pairing_new.rs");
+    assert_eq!(count(n, "MAKE_A_NEW_CODE"), 0);
+    assert_eq!(count(n, "TIMED_OUT"), count(n, "TIMED_OUT_THERE"));
+    // Its own line, and the five errors of the pairing itself.
+    assert_eq!(count(n, "stopped_on_n"), 6);
+    clear_session().unwrap();
+}
+
+/// What T sends can't be read: N stops in its own words, at each of the messages.
+#[tokio::test]
+async fn the_new_device_says_where_to_make_a_new_code() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    for slot in [2, 4, 5] {
+        let (url, _relay) = serve(Relay {
+            oversized: Some((slot, 8)),
+            ..relay_with_list()
+        });
+        trusted_at(&url);
+        let n = if slot == 5 {
+            let (number, session_id, n) = until_number(&url).await;
+            compare_number(&number).await.unwrap();
+            let _ = add_device(checked(session_id)).await;
+            n
+        } else {
+            start_both(&url).await.1
+        };
+        let Err(PairStop(why)) = n.await.unwrap() else {
+            panic!("it read message {slot}");
+        };
+        assert_eq!(
+            why, "Pairing stopped. Make a new code on your other computer.",
+            "message {slot}"
+        );
+        forget_pairings().await;
+        clear_session().unwrap();
+    }
 }

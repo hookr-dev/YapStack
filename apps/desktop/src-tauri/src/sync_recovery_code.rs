@@ -21,6 +21,7 @@ use yapstack_common::auth::{
     PasswordCheckRequest, PasswordCheckResponse, RecoveryCodeInfo, ReplaceRecoveryCodeRequest,
 };
 use yapstack_crypto::recovery::ReplaceClaim;
+use yapstack_crypto::rotation::{seal_vault_key, wrap_holds, VaultWrap};
 use yapstack_sync_client::recovery_record::{CodeId, Known, Record};
 pub use yapstack_sync_client::recovery_record::{LastRecoveryCode, RecoveryCodeNotice};
 use zeroize::Zeroizing;
@@ -48,6 +49,9 @@ pub enum RecoveryCodeStop {
     /// This device doesn't hold the account's current key, so a code made here would open
     /// nothing. Another device can make one.
     KeyMismatch,
+    /// Another device changed the account's key after the code was made. This device can make
+    /// another one.
+    KeyChanged,
     /// No fingerprint or face counts on this computer: ask for the account password.
     PasswordNeeded,
     /// The fingerprint or face check was cancelled or didn't match.
@@ -163,7 +167,7 @@ pub(super) async fn remember_after_joining(s: &Session) {
         return;
     }
     if let Ok(info) = info(s).await {
-        settle(s, |r| r.joined(&CodeId::of(&info)));
+        settle(s, |r| r.joined(&CodeId::of(&info), s.epoch));
     }
 }
 
@@ -257,7 +261,7 @@ impl Reply {
             (403, Some("wrong_password")) => RecoveryCodeStop::WrongPassword,
             (403, _) => RecoveryCodeStop::NotApproved,
             _ if self.lacks_route() => RecoveryCodeStop::RelayNeedsUpdate,
-            (409, Some("key_epoch_stale")) => RecoveryCodeStop::KeyMismatch,
+            (409, Some("key_epoch_stale")) => RecoveryCodeStop::KeyChanged,
             (429, _) => RecoveryCodeStop::TooManyTries,
             (404 | 405 | 500..=599, _) => RecoveryCodeStop::Unreachable,
             (status, _) => {
@@ -386,16 +390,27 @@ async fn info(s: &Session) -> Result<RecoveryCodeInfo, RecoveryCodeStop> {
 
 /// The current list, verified under the key this device holds, with this device on it. A list
 /// signed by another key means the account's key changed and this device has a lost one.
-async fn list_under_held_key(s: &Session) -> Result<SignedRoster, RecoveryCodeStop> {
+/// With `follow`, if another device changed the key and this one can follow, it does so first.
+/// Also returns the sign-in whose key it is.
+async fn list_under_held_key(
+    s: &Session,
+    follow: bool,
+) -> Result<(Session, SignedRoster), RecoveryCodeStop> {
+    async fn read(session: &mut Session, follow: bool) -> Result<SignedRoster, String> {
+        if follow {
+            reanchor_following(session).await
+        } else {
+            reanchor_roster(session).await
+        }
+    }
     let mut session = current(s)?;
-    let vault_key = Zeroizing::new(session.vault_key().map_err(RecoveryCodeStop::failed)?);
-    let mut list = reanchor_roster(&mut session, &vault_key).await;
+    let mut list = read(&mut session, follow).await;
     if list
         .as_ref()
         .is_err_and(|e| e.starts_with("relay error 401"))
     {
         session.bearer = renew(s).await?;
-        list = reanchor_roster(&mut session, &vault_key).await;
+        list = read(&mut session, follow).await;
     }
     let list = list.map_err(|e| {
         if e == LIST_NOT_SIGNED_BY_KEY {
@@ -422,7 +437,7 @@ async fn list_under_held_key(s: &Session) -> Result<SignedRoster, RecoveryCodeSt
     {
         return Err(RecoveryCodeStop::NotApproved);
     }
-    Ok(list)
+    Ok((session, list))
 }
 
 fn own_key(s: &Session) -> Result<SigningKey, RecoveryCodeStop> {
@@ -438,7 +453,7 @@ fn own_key(s: &Session) -> Result<SigningKey, RecoveryCodeStop> {
 /// relay's own words. Best effort.
 async fn changed_by(s: &Session, info: &RecoveryCodeInfo) -> Option<String> {
     let id = info.changed_by?;
-    let list = list_under_held_key(s).await.ok()?;
+    let (_, list) = list_under_held_key(s, false).await.ok()?;
     list.devices
         .iter()
         .find(|d| d.client_id == id)
@@ -465,7 +480,7 @@ pub(super) async fn status() -> Result<RecoveryCodeStatusDto, RecoveryCodeStop> 
         // A code that became active meanwhile makes this answer an old one.
         let current = r.known == asked;
         if let Some(now) = now.as_ref().filter(|_| current) {
-            r.joined(now);
+            r.joined(now, s.epoch);
             r.told = Some(now.clone());
         }
         (r.clone(), current)
@@ -481,7 +496,7 @@ pub(super) async fn status() -> Result<RecoveryCodeStatusDto, RecoveryCodeStop> 
         notice: now
             .as_ref()
             .filter(|_| current)
-            .and_then(|now| r.notice(now, waiting)),
+            .and_then(|now| r.notice(now, s.epoch, waiting)),
     };
     match answer {
         Ok(info) => {
@@ -505,7 +520,7 @@ pub(super) fn dismiss_notice(version: u32) -> Result<(), String> {
             return;
         };
         let never_sent = r.never_sent();
-        r.learned(now);
+        r.learned(now, s.epoch);
         if never_sent && waiting.is_some() || r.shown.as_ref().is_some_and(|c| r.sent.contains(c)) {
             return;
         }
@@ -522,7 +537,7 @@ pub(super) async fn make(password: Option<String>) -> Result<NewRecoveryCodeDto,
     let s = signed_in()?;
     offered(&s).await?;
     // Before the check, so nobody is asked for a code that would open nothing.
-    let list = list_under_held_key(&s).await?;
+    let (s, list) = list_under_held_key(&s, true).await?;
     let checked = match password {
         Some(password) => owner_password(&s, password).await?,
         None => match check_biometrics(REASON).await {
@@ -538,7 +553,7 @@ pub(super) async fn make(password: Option<String>) -> Result<NewRecoveryCodeDto,
         })?;
     let now = current(&s)?;
     if now.vault_key_b64 != s.vault_key_b64 {
-        return Err(RecoveryCodeStop::KeyMismatch);
+        return Err(RecoveryCodeStop::KeyChanged);
     }
     let (code, id, body) = new_code(checked, &now, list.vault_key_epoch, version)?;
     // Without the record a restart couldn't say what became of the code, so it isn't shown.
@@ -609,13 +624,18 @@ fn new_code(
         Zeroizing::new(recovery_key),
         Zeroizing::new(recovery_auth_key),
     );
-    let wrap = wrap_vault_key(&recovery_key, &vault_key, WRAP_VAULT_REC_DOMAIN)
-        .map_err(RecoveryCodeStop::failed)?;
+    let (kind, tenant_id) = (VaultWrap::Recovery, s.tenant_id.as_bytes());
+    let wrap = seal_vault_key(kind, &recovery_key, &vault_key, tenant_id, vault_key_epoch)
+        .map_err(|e| RecoveryCodeStop::failed(e.to_string()))?;
     // Opened again before anyone sees the code.
-    let opened = unwrap_vault_key(&recovery_key, &wrap, WRAP_VAULT_REC_DOMAIN)
-        .map(Zeroizing::new)
-        .map_err(RecoveryCodeStop::failed)?;
-    if *opened != *vault_key {
+    if !wrap_holds(
+        kind,
+        &recovery_key,
+        &wrap,
+        tenant_id,
+        vault_key_epoch,
+        &vault_key,
+    ) {
         return Err(RecoveryCodeStop::failed(
             "The new code didn't open the key. Try again.",
         ));
@@ -633,14 +653,14 @@ fn new_code(
     let body = serde_json::to_vec(&ReplaceRecoveryCodeRequest {
         version,
         vault_key_epoch,
-        wrapped_vault_key_recovery: B64.encode(&wrap),
+        wrapped_vault_key_recovery: B64.encode(wrap),
         recovery_auth_key: B64.encode(*recovery_auth_key),
         proof: B64.encode(proof),
     })
     .map_err(|e| RecoveryCodeStop::failed(e.to_string()))?;
     let id = CodeId {
         version,
-        wrap_hash: B64.encode(sha2::Sha256::digest(&wrap)),
+        wrap_hash: B64.encode(sha2::Sha256::digest(wrap)),
     };
     Ok((code, id, Zeroizing::new(body)))
 }
@@ -703,7 +723,7 @@ pub(super) async fn activate() -> RecoveryCodeOutcome {
         // Only the relay's own answer names this code.
         if reply.status == 200 && reply.json().is_ok_and(|info| CodeId::of(&info) == w.id) {
             settle(&s, |r| {
-                r.learned(w.id.clone());
+                r.learned(w.id.clone(), s.epoch);
                 r.sent.clear();
                 r.shown = None;
             });
@@ -762,7 +782,7 @@ async fn replaced(s: &Session, w: &Arc<Waiting>) -> RecoveryCodeOutcome {
     };
     let device = changed_by(s, &info).await;
     // Told here, so the notice needn't say it again.
-    settle(s, |r| r.learned(CodeId::of(&info)));
+    settle(s, |r| r.learned(CodeId::of(&info), s.epoch));
     RecoveryCodeOutcome::Replaced {
         device,
         this_device: info.changed_by == Some(s.client_id),

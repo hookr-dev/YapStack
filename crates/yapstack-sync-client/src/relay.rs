@@ -3,15 +3,18 @@
 
 use std::time::Duration;
 
+use base64::Engine as _;
 use yapstack_common::auth::{
-    ChangePasswordRequest, DevicesResponse, RefreshRequest, RosterFetchResponse,
-    RosterUploadRequest, RosterUploadResponse,
+    ChangePasswordRequest, DevicesResponse, PasswordCheckRequest, PasswordCheckResponse,
+    RefreshRequest, RosterFetchResponse, RosterUploadRequest, RosterUploadResponse,
 };
 
 use yapstack_crypto::roster::{self, SignedRoster};
 
 use crate::device_list::sha256_fingerprint;
+use crate::keys::PasswordRefused;
 use crate::types::Session;
+use crate::B64;
 
 /// Why a token refresh failed — the distinction that decides whether the drain SIGNS OUT or
 /// merely RETRIES. Conflating these is the R3 HIGH bug: a spent refresh token (crash-window
@@ -294,6 +297,63 @@ pub enum PasswordChange {
     Refused(reqwest::StatusCode, String),
     /// Nothing says whether the relay stored it. The same change can be asked for again.
     NoReply,
+    /// Nothing was sent: the account's password opens another key than the one held here, or its
+    /// wrap doesn't open for this key's epoch.
+    KeyNotHeld(PasswordRefused),
+}
+
+/// What the relay says about a password.
+pub(crate) enum PasswordCheck {
+    /// It is the account's, and this is the vault key wrapped with it.
+    Wrap(Vec<u8>),
+    Wrong,
+    /// The access token isn't accepted.
+    Unauthorized,
+    /// This relay is too old to have the route.
+    NoRoute,
+    Refused(reqwest::StatusCode, String),
+    NoReply,
+}
+
+/// `POST /auth/password/check` (CRYPTO_SPEC §16.6). Changes nothing.
+pub(crate) async fn post_password_check(
+    session: &Session,
+    bearer: &str,
+    auth_key: &str,
+    timeout: Duration,
+) -> PasswordCheck {
+    let sent = relay_client()
+        .post(format!(
+            "{}/auth/password/check",
+            base_url(&session.server_url)
+        ))
+        .bearer_auth(bearer)
+        .timeout(timeout)
+        .json(&PasswordCheckRequest {
+            auth_key: auth_key.to_string(),
+        })
+        .send()
+        .await;
+    let resp = match sent {
+        Ok(resp) => resp,
+        Err(e) => {
+            tracing::warn!("sync: no reply to a password check: {e}");
+            return PasswordCheck::NoReply;
+        }
+    };
+    let status = resp.status();
+    if status.is_success() {
+        let wrap = resp.json::<PasswordCheckResponse>().await.ok();
+        let wrap = wrap.and_then(|w| B64.decode(w.wrapped_vault_key_password).ok());
+        return wrap.map_or(PasswordCheck::NoReply, PasswordCheck::Wrap);
+    }
+    let body = resp.text().await.unwrap_or_default();
+    match (status, refusal_code(&body).as_deref()) {
+        (reqwest::StatusCode::UNAUTHORIZED, _) => PasswordCheck::Unauthorized,
+        (reqwest::StatusCode::FORBIDDEN, Some("wrong_password")) => PasswordCheck::Wrong,
+        (reqwest::StatusCode::NOT_FOUND, None) => PasswordCheck::NoRoute,
+        _ => PasswordCheck::Refused(status, body),
+    }
 }
 
 pub(crate) async fn put_password(

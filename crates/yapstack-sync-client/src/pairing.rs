@@ -32,7 +32,8 @@ pub type Background = Pin<Box<dyn Future<Output = ()> + Send>>;
 /// - Start sync after a Yes ([`crate::new_device::answer_yes`]).
 /// - Call [`crate::new_device::drop_staged_for_sign_in`] after every sign-in with a password, a
 ///   recovery code or a new account.
-/// - Read the account's device list when sync starts and every 15 minutes (§15.9).
+/// - Run the sync loop ([`crate::drain::spawn_drain`]), which reads the account's device list when
+///   it starts and every 15 minutes (§15.9).
 ///
 /// For an app on a phone:
 ///
@@ -174,8 +175,15 @@ impl PairStop {
     }
 }
 
-pub const MAKE_A_NEW_CODE: &str = "Pairing stopped. Make a new code on your other computer.";
-pub const TIMED_OUT: &str = "Pairing took too long. Make a new code on your other computer.";
+/// In T's words: it makes the codes.
+pub const MAKE_A_NEW_CODE: &str = "Pairing stopped. Make a new code.";
+pub const TIMED_OUT: &str = "Pairing took too long. Make a new code.";
+/// In N's words: the other computer makes the codes.
+pub(crate) const NEW_CODE_THERE: &str = "Pairing stopped. Make a new code on your other computer.";
+pub(crate) const TIMED_OUT_THERE: &str =
+    "Pairing took too long. Make a new code on your other computer.";
+
+/// In T's words. N has `stopped_on_n` in [`crate::pairing_new`].
 impl From<PairError> for PairStop {
     fn from(e: PairError) -> Self {
         match e {
@@ -258,6 +266,22 @@ impl<S: SessionStore, F: Fn(&Session, &str)> Mailbox<S, F> {
             base: base_url(server_url),
             session: hex(session_id),
             opener,
+        })
+    }
+
+    fn stopped(&self) -> PairStop {
+        PairStop::new(if self.opener {
+            MAKE_A_NEW_CODE
+        } else {
+            NEW_CODE_THERE
+        })
+    }
+
+    fn timed_out(&self) -> PairStop {
+        PairStop::new(if self.opener {
+            TIMED_OUT
+        } else {
+            TIMED_OUT_THERE
         })
     }
 
@@ -405,7 +429,7 @@ impl<S: SessionStore, F: Fn(&Session, &str)> Mailbox<S, F> {
                 .await;
             match sent {
                 Ok(resp) if resp.status().is_success() => return Ok(()),
-                Ok(_) => return Err(PairStop::new(MAKE_A_NEW_CODE)),
+                Ok(_) => return Err(self.stopped()),
                 Err(NoAnswer::Lost) => continue,
                 Err(NoAnswer::SignIn(why)) => return Err(why),
             }
@@ -419,7 +443,7 @@ impl<S: SessionStore, F: Fn(&Session, &str)> Mailbox<S, F> {
         let mut failures = 0;
         loop {
             if now() >= deadline {
-                return Err(PairStop::new(TIMED_OUT));
+                return Err(self.timed_out());
             }
             let sent = self
                 .request(reqwest::Method::GET, &format!("/pair/message?slot={slot}"))?
@@ -442,18 +466,18 @@ impl<S: SessionStore, F: Fn(&Session, &str)> Mailbox<S, F> {
                     continue;
                 }
                 200 => {}
-                _ => return Err(PairStop::new(MAKE_A_NEW_CODE)),
+                _ => return Err(self.stopped()),
             }
             if resp
                 .content_length()
                 .is_some_and(|n| n > pc::MAX_MESSAGE_BYTES as u64)
             {
-                return Err(PairStop::new(MAKE_A_NEW_CODE));
+                return Err(self.stopped());
             }
             let mut message = Vec::new();
             while let Some(chunk) = resp.chunk().await.map_err(|_| PairStop::new(UNREACHABLE))? {
                 if message.len() + chunk.len() > pc::MAX_MESSAGE_BYTES {
-                    return Err(PairStop::new(MAKE_A_NEW_CODE));
+                    return Err(self.stopped());
                 }
                 message.extend_from_slice(&chunk);
             }
