@@ -5,6 +5,8 @@ use super::super::pairing_staged::*;
 use super::*;
 use yapstack_common::auth::{AccountKeysResponse, VaultKeyEnvelope};
 use yapstack_crypto::rotation::{seal_envelope, Keyring, Recipient};
+use yapstack_sync_client::keys::EARLIER_KEYS_UNREADABLE as UNREADABLE;
+use yapstack_sync_client::pairing_staged::PAIR_AGAIN;
 
 const OTHER_TENANT: u128 = 78;
 
@@ -814,6 +816,173 @@ async fn a_refusal_at_staging_sends_no_m6() {
     assert_eq!(r.signed_out, ["n-refresh"]);
     drop(r);
     finish();
+}
+
+// ----- Staging after the account's key changed (§16.2) -----
+
+/// [`KEY`] as the key before [`NEW_KEY`], sealed for `epoch`.
+fn sealed_keyring(earlier: &[u8; 32], epoch: u32) -> Option<String> {
+    let mut keyring = Keyring::new();
+    keyring.add(0, earlier);
+    let tenant = Uuid::from_u128(TENANT);
+    let sealed = keyring.seal(&NEW_KEY, tenant.as_bytes(), epoch).unwrap();
+    Some(B64.encode(sealed))
+}
+
+/// Pairs an account at epoch 1. This computer was signed out before the change, so its anchor is the
+/// one from epoch 0, unless `before_staging` changes what is saved here. That runs while the relay
+/// answers the sign-in.
+async fn pairs_after_a_change(
+    keyring: Option<String>,
+    before_staging: impl FnOnce(&str),
+) -> (String, Arc<Mutex<Relay>>, Result<Flow, PairStop>) {
+    let (url, relay) = serve(relay_with_list());
+    trusted_at(&url);
+    forget_identity();
+    let old = saved_list::load_account_anchor(&url, EMAIL)
+        .unwrap()
+        .unwrap();
+    let list = next_list(&relay, |l| l.vault_key_epoch = 1);
+    let (_, signature, fingerprint) = sign_roster_for_upload(&list, &NEW_KEY).unwrap();
+    let mut t = load_session().unwrap().unwrap();
+    (t.vault_key_b64, t.epoch) = (B64.encode(NEW_KEY), 1);
+    (t.roster_counter, t.roster_fingerprint) = (list.counter as i64, Some(fingerprint));
+    t.set_keyring(&keys_before(1));
+    store_session(&t).unwrap();
+    saved_list::store_anchor(&t, Some(&list)).unwrap();
+    {
+        let mut relay = relay.lock().unwrap();
+        relay.list = Some((list, signature));
+        relay.finish_keyring = keyring;
+        relay.hold = Some(("POST /auth/pair/finish", Duration::from_millis(1500)));
+    }
+    let (number, session_id, n) = until_number(&url).await;
+    compare_number(&number).await.unwrap();
+    add_device(checked(session_id)).await.unwrap();
+    assert!(relay.lock().unwrap().slots.contains_key(&5), "the grant");
+    saved_list::store_account_anchor(&url, EMAIL, &old).unwrap();
+    before_staging(&url);
+    let result = n.await.unwrap();
+    clear_session().unwrap();
+    // Signing T out kept its anchor, which is N's here.
+    (url, relay, result)
+}
+
+/// Signed out before the key changed, then paired: the relay's keyring proves the change, and the
+/// earlier key is there from then on.
+#[tokio::test]
+async fn a_computer_signed_out_before_a_key_change_can_be_paired() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay, flow) = pairs_after_a_change(sealed_keyring(&KEY, 1), |_| ()).await;
+    assert!(matches!(flow, Ok(Flow::Staged(..))));
+    let staged = load_staged().unwrap().unwrap().session;
+    assert_eq!((staged.epoch, staged.vault_key().unwrap()), (1, NEW_KEY));
+    assert_eq!(earlier_keys(&staged), [(0, KEY)]);
+    let list = relay.lock().unwrap().list.clone().unwrap().0;
+    relay.lock().unwrap().keys = ok(&keys_for(1, &list));
+    answer_yes().await.unwrap();
+    let s = load_session().unwrap().expect("published");
+    assert_eq!((s.epoch, s.vault_key().unwrap()), (1, NEW_KEY));
+    assert_eq!(earlier_keys(&s), [(0, KEY)]);
+    let a = saved_list::load_account_anchor(&url, EMAIL)
+        .unwrap()
+        .unwrap();
+    assert_eq!(a.list_key, Some(B64.encode(roster_verifying_pub(&NEW_KEY))));
+    finish();
+}
+
+/// A keyring never has the current key, so an anchor with that one needs no proof.
+#[tokio::test]
+async fn an_anchor_with_the_new_key_needs_no_proof() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (_, _, flow) = pairs_after_a_change(sealed_keyring(&[7; 32], 1), |url| {
+        let mut a = saved_list::load_account_anchor(url, EMAIL)
+            .unwrap()
+            .unwrap();
+        (a.epoch, a.list_key) = (1, Some(B64.encode(roster_verifying_pub(&NEW_KEY))));
+        saved_list::store_account_anchor(url, EMAIL, &a).unwrap();
+    })
+    .await;
+    assert!(matches!(flow, Ok(Flow::Staged(..))));
+    finish();
+}
+
+/// Each stop comes before anything is staged. What is saved here stays, also another pairing's
+/// waiting record, and only this pairing's sign-in ends.
+#[tokio::test]
+async fn staging_stops_without_a_whole_keyring_or_a_proven_key() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let removed = format!("{} {PAIR_AGAIN}", ListRefused::BringsBackRemoved.sentence());
+    let good = || sealed_keyring(&KEY, 1);
+    let no_account: fn(&str) = |url| saved_list::clear_account_anchor(url, EMAIL).unwrap();
+    let as_it_is: fn(&str) = |_| ();
+    let t_removed: fn(&str) = |url| remember_removed(url, &T_SEED);
+    let waiting: fn(&str) = |_| write_staged(&waiting_record()).unwrap();
+    let damaged = Some(B64.encode([1; 109]));
+    let cases = [
+        ("missing", None, as_it_is, UNREADABLE),
+        ("missing, nothing saved", None, no_account, UNREADABLE),
+        ("missing, another record waits", None, waiting, UNREADABLE),
+        ("damaged", damaged, as_it_is, UNREADABLE),
+        (
+            "of another epoch",
+            sealed_keyring(&KEY, 2),
+            as_it_is,
+            UNREADABLE,
+        ),
+        (
+            "without the saved key",
+            sealed_keyring(&[7; 32], 1),
+            as_it_is,
+            PAIR_AGAIN,
+        ),
+        (
+            "a removed device on the list",
+            good(),
+            t_removed,
+            removed.as_str(),
+        ),
+        ("another record waits", good(), waiting, PAIR_AGAIN),
+    ];
+    for (name, keyring, before, sentence) in cases {
+        let mut anchor = None;
+        let (url, relay, flow) = pairs_after_a_change(keyring, |url| {
+            before(url);
+            anchor = anchor_now(url);
+        })
+        .await;
+        let Err(PairStop(why)) = flow else {
+            panic!("{name}: it was staged");
+        };
+        assert_eq!(why, sentence, "{name}");
+        settle().await;
+        assert_eq!(anchor_now(&url), anchor, "{name}");
+        let left = load_staged().unwrap().map(|r| r.session.refresh_token);
+        let other = name
+            .contains("another record")
+            .then(|| Some("another-refresh".to_string()));
+        assert_eq!(left, other, "{name}");
+        let relay = relay.lock().unwrap();
+        assert_eq!(relay.signed_out, ["n-refresh"], "{name}");
+        assert!(!relay.slots.contains_key(&6), "{name}: no M6");
+        drop(relay);
+        finish();
+    }
+}
+
+fn waiting_record() -> StagedRecord {
+    let (mut session, roster) = paired_session();
+    session.refresh_token = Some("another-refresh".into());
+    StagedRecord {
+        session,
+        roster,
+        number: "1234".into(),
+        name: "Device 2".into(),
+        started_with: None,
+        new_identity: true,
+        confirmed: false,
+        renewed_at: unix_now(),
+    }
 }
 
 // ----- The anchor rules (§15.4, §15.7) -----
