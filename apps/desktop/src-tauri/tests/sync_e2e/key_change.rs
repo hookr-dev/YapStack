@@ -40,7 +40,9 @@ pub const WAITING: &[(&str, Scenario)] = &[
     ("key-change-killed", killed),
     // Following, and the sentence for a relay that went back to an earlier key.
     ("key-change-relay-restored", relay_restored),
-    // Following, for the notes at the end.
+    // Following. The new device's part passes already, up to "Yes takes the new key". Then the
+    // approver has to take that key too, which the sync loop doesn't do yet. The change that makes
+    // it follow must switch this one on, as it is.
     ("key-change-pairing", pairing),
 ];
 
