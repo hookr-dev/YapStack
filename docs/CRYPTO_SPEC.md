@@ -2501,9 +2501,14 @@ wherever there is an anchor.
   key was changed by someone who had the account's earlier key, and the relay can't have made it up.
 - *What it doesn't show:* who that was, that it is the account's latest key, or that T is the user's
   device. A removed device that has the anchor's key can make a keyring like this under a key of its
-  own. No wrap stops it here, but it gains nothing: with a code of its own and the relay's help it can
-  hand over the anchor's key itself, and then there is nothing to prove. What stops both is the
-  question in step 14, and the list rules of §7.4, which the proof doesn't replace.
+  own. No wrap stops it here. It can read no more than without the proof: with a code of its own and
+  the relay's help it can hand over the anchor's key itself, and then there is nothing to prove. What
+  stops both is the question in step 14, and the list rules of §7.4, which the proof doesn't replace.
+- *What is different afterwards:* when the user signs in to the real account with the password, its
+  keyring has the anchor's key, but not one that the removed device made. So after a handed-over
+  anchor's key the sign-in goes on, or asks about an older list (§7.4). After a key the removed device
+  made, the real account is the one without proof, and the user gets the restore prompt. Before step 7
+  a device that is still signed in stops instead (§16.12).
 
 | The keyring of the sign-in answer | N |
 |---|---|
@@ -2516,7 +2521,8 @@ wherever there is an anchor.
 Every stop comes before N stages anything. N ends its sign-in, and its anchors stay as they were.
 
 **As built up to step 6.** When another key isn't proven, pairing stops and the password sign-in is the
-way on. The record with `hold` comes with step 7, and until then §16.12 says what a sign-in does in
+way on. *Limit:* pairing doesn't compare the key with a **forgotten** anchor of another account, as the
+last sentence here asks. The record with `hold` comes with step 7, and until then §16.12 says what a sign-in does in
 the last case. A list under the anchor's key that names another epoch is refused without a prompt,
 because no backup explains it. A key that is known from another account at the same address and
 email, forgotten or not, is refused too: every account has keys of its own.
@@ -3051,6 +3057,8 @@ place of the trust-model test of §15.13.
    Following the key isn't enough for `-pairing`: in a trial the approving device had the new key and
    its next push was still refused with `key_epoch_stale`. The cause isn't confirmed. Check first
    whether its unsent changes were sealed again (§16.9).
+   `-pairing` MUST also cover a computer that signed out before the change and is paired after it. Until
+   the sync loop follows a change, the device that shows the code can't get there by itself.
 7. Desktop: Remove rotates, and Change the key. Before any app can change a key, `hold` (§16.2,
    §16.8) MUST also cover accepting a restore on a signed-out device: after step 6 alone it goes on
    under the earlier key, which a removed device may know.
@@ -3059,6 +3067,8 @@ place of the trust-model test of §15.13.
    to update, and the prompt is its only way out. Tested with a device that step 6 stopped after a
    restore and another key change: after the update it accepts, changes the key and syncs again,
    and loses nothing.
+   When pairing stops because another key isn't proven, it still says "Make a new code", which doesn't
+   help. With the prompt it MUST point to the password sign-in instead.
    The prompt MUST also appear on a signed-in device when the list brings back a device this one saw
    removed. It names that device and needs the separate confirmation of §7.4; nothing accepts it
    automatically. A removed computer that is approved again keeps its key, so a device that slept
