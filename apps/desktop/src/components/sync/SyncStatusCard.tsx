@@ -16,6 +16,7 @@ import {
 } from "@/lib/sync";
 import { RawDetails } from "@/components/Notice";
 import type { SyncDisplay } from "@/lib/syncDisplay";
+import type { KeyStopKind } from "@/lib/types";
 import { describeSyncError } from "@/lib/syncErrors";
 import { useAppStore } from "@/stores/appStore";
 import { cn } from "@/lib/utils";
@@ -96,7 +97,35 @@ export function SyncStatusCard({
     </Button>
   );
 
+  const stopActions = (action: "sign-in" | "update" | null) => {
+    const signIn = action === "sign-in" || status?.phase === "auth_expired";
+    if (!action && !signIn) return null;
+    return (
+      <>
+        {action === "update" && <CheckForUpdates variant="default" />}
+        {signIn && (
+          <Button
+            size="compact"
+            variant={action === "update" ? "secondary" : "default"}
+            onClick={() => onOpenWizard("sign-in")}
+          >
+            Sign in again
+          </Button>
+        )}
+      </>
+    );
+  };
+  const keyStop = status?.keyStop;
+  const stoppedLine = (stop: NonNullable<typeof keyStop>): Line => ({
+    title: "Sync stopped on this computer",
+    detail: stop.message,
+    actions: stopActions(KEY_STOP_ACTION[stop.kind]),
+  });
+  // Turning on sync can't help either.
+  const stoppedWhileOff = !!keyStop && (stage === "expired" || stage === "paused");
+
   const stageLine = (): Line | null => {
+    if (stoppedWhileOff) return stoppedLine(keyStop);
     switch (stage) {
       case "checking":
         return {
@@ -163,6 +192,7 @@ export function SyncStatusCard({
 
   const healthLine = (): Line => {
     const pending = status?.pendingEntries ?? 0;
+    if (health.state === "stopped" && keyStop) return stoppedLine(keyStop);
     switch (health.state) {
       case "unreachable":
         return {
@@ -230,7 +260,7 @@ export function SyncStatusCard({
           heading
           icon={
             <SyncGlyphIcon
-              icon={stopped ? STAGE_ICON[stage] : health.icon}
+              icon={stoppedWhileOff ? "cloud-alert" : stopped ? STAGE_ICON[stage] : health.icon}
               tone={stopped ? "attention" : health.tone}
               motion={stage === "checking" || (!stopped && health.motion)}
               className="size-5"
@@ -271,6 +301,16 @@ export function SyncStatusCard({
     </SettingsSection>
   );
 }
+
+/// What leads on from each stop. Where it's the Relay that is wrong, nothing here does.
+const KEY_STOP_ACTION: Record<KeyStopKind, "sign-in" | "update" | null> = {
+  notConfirmed: "sign-in",
+  relayWentBack: "update",
+  removedDeviceBack: "update",
+  otherKey: "update",
+  earlierKeysUnreadable: null,
+  listDoesntFit: null,
+};
 
 const STAGE_ICON = {
   checking: "refresh",

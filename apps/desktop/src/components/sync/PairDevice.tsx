@@ -5,7 +5,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useAppStore } from "@/stores/appStore";
 import { syncCommands, type IdentityCheck, type TrustedPairing } from "@/lib/sync";
-import { ActionError } from "./ConfirmAction";
+import { describeSyncError } from "@/lib/syncErrors";
+import { ActionError, SignInAgainButton } from "./ConfirmAction";
 import { OwnerCheck } from "./OwnerCheck";
 import { errorText } from "./sync-page";
 import { PAIRING_POLL_MS, PairingNumber, PairingRelay } from "./pairing-parts";
@@ -79,7 +80,12 @@ export function PairDevice({
   if (!state || state.phase === "stopped" || state.phase === "otherAccount") {
     return (
       <div className="space-y-4">
-        {state?.phase === "stopped" && <p className="text-sm text-pretty">{state.reason}</p>}
+        {state?.phase === "stopped" && (
+          <div>
+            <p className="text-sm text-pretty">{state.reason}</p>
+            {describeSyncError(state.reason).kind === "sign-in" && <SignInAgainButton />}
+          </div>
+        )}
         {state?.phase === "otherAccount" && (
           <p className="text-sm text-pretty">
             That device belongs to another account on this Relay, so it wasn't added.

@@ -35,6 +35,15 @@ pub fn roster_verifying_pub(vault_key: &[u8; 32]) -> [u8; 32] {
 pub const LIST_NOT_SIGNED_BY_KEY: &str =
     "roster signature verification FAILED — refusing hostile/forged roster";
 
+pub const NO_SIGNED_LIST: &str = "relay served no signed roster for this account";
+
+/// The key and the list of an account don't belong together: no backup explains that.
+pub const LIST_DOESNT_FIT_KEY: &str = "The device list on your Relay doesn't fit this account's \
+     key. Nothing was changed. Ask whoever runs the Relay.";
+
+pub const LIST_OF_ANOTHER_ACCOUNT: &str =
+    "The device list on your Relay belongs to another account. Nothing was saved.";
+
 /// The verification core (§7.5 step 2), returning the FULLY
 /// PARSED verified roster and its fingerprint. The approval path needs the whole verified
 /// membership so it can carry it forward (never re-deriving membership from the untrusted
@@ -47,7 +56,7 @@ pub fn verify_roster_signed(
     vault_key: &[u8; 32],
 ) -> Result<(SignedRoster, String), String> {
     let (Some(value), Some(sig_b64)) = (device_list, signature_b64) else {
-        return Err("relay served no signed roster for this account".into());
+        return Err(NO_SIGNED_LIST.into());
     };
     let roster: SignedRoster =
         serde_json::from_value(value.clone()).map_err(|e| format!("malformed roster JSON: {e}"))?;
@@ -75,10 +84,7 @@ pub fn verify_roster_signed(
 pub fn check_roster_names_account(roster: &SignedRoster, tenant_id: Uuid) -> Result<bool, String> {
     let first = roster.counter == 0 && roster.tenant_id.is_nil();
     if roster.tenant_id != tenant_id && !first {
-        return Err(
-            "The device list on your Relay belongs to another account. Nothing was saved."
-                .to_string(),
-        );
+        return Err(LIST_OF_ANOTHER_ACCOUNT.to_string());
     }
     Ok(first)
 }

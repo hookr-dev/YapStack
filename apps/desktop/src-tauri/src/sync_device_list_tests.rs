@@ -4,6 +4,7 @@
 use super::*;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+use yapstack_crypto::rotation::{seal_vault_key, Keyring, VaultWrap};
 
 const KEY: [u8; 32] = [9; 32];
 const EMAIL: &str = "device-list@example.test";
@@ -31,6 +32,8 @@ struct Relay {
     tenant: Option<u128>,
     /// The vault key the account has, if not `KEY`.
     vault_key: Option<[u8; 32]>,
+    /// The answer to `GET /account/keys`. With one, a list under another key is refused.
+    keys: Option<serde_json::Value>,
     /// `GET /sync/info` lists `decline: 1`.
     declines: bool,
     /// Devices whose request was declined, by id. Listed as `revoked` with `declined: true`.
@@ -63,6 +66,10 @@ struct Relay {
     waiver: bool,
     /// What becomes of the next `PUT /auth/password`, oldest first. Nothing left means normal.
     changes: Vec<Change>,
+    /// What becomes of the next `POST /auth/password/check`: this status, or no reply. Nothing left
+    /// means normal.
+    checks: Vec<Option<&'static str>>,
+    checked: usize,
     /// Every `PUT /auth/password`: access token, current and new `auth_key`, wrapped key.
     changed_with: Vec<(String, Option<String>, String, String)>,
     /// How many renewals there were when the access tokens stopped counting. A change made with
@@ -194,6 +201,26 @@ fn device_fingerprint(id: u128) -> String {
 }
 
 impl Relay {
+    fn tenant(&self) -> Uuid {
+        Uuid::from_u128(self.tenant.unwrap_or(77))
+    }
+
+    /// The account's key wrapped for the epoch of `list`.
+    fn sealed(&self, kind: VaultWrap, root: &[u8; 32], list: &SignedRoster) -> String {
+        let (key, epoch) = (self.vault_key.unwrap_or(KEY), list.vault_key_epoch);
+        B64.encode(seal_vault_key(kind, root, &key, self.tenant().as_bytes(), epoch).unwrap())
+    }
+
+    /// The account's earlier keys, which no device here has.
+    fn keyring(&self, list: &SignedRoster) -> Option<String> {
+        let (key, epoch) = (self.vault_key.unwrap_or(KEY), list.vault_key_epoch);
+        let mut earlier = Keyring::new();
+        (0..epoch).for_each(|e| earlier.add(e, &[90 + e as u8; 32]));
+        (epoch > 0)
+            .then(|| earlier.seal(&key, self.tenant().as_bytes(), epoch).unwrap())
+            .map(|sealed| B64.encode(sealed))
+    }
+
     /// Handles one password change as the relay does: status.
     fn change(&mut self, sent: &serde_json::Value) -> &'static str {
         let counts = &self.password.as_ref().unwrap().0;
@@ -305,7 +332,7 @@ impl Relay {
             let (device_list, signature, _) = sign_roster_for_upload(roster, &vault_key).unwrap();
             serde_json::json!({
                 "device_list": device_list, "signature": signature,
-                "counter": roster.counter, "vault_key_epoch": 0,
+                "counter": roster.counter, "vault_key_epoch": roster.vault_key_epoch,
             })
         };
         let ok = |json| Some(("200 OK", json));
@@ -330,6 +357,12 @@ impl Relay {
         } else if request.starts_with("PUT /devices/roster") {
             let sent: serde_json::Value = serde_json::from_str(body).unwrap();
             let stored: SignedRoster = serde_json::from_value(sent["device_list"].clone()).unwrap();
+            if self.keys.is_some() && sent["signature"] != signed(&stored)["signature"] {
+                return Some((
+                    "409 Conflict",
+                    serde_json::json!({ "code": "key_epoch_stale" }),
+                ));
+            }
             self.uploaded.push(stored.counter);
             let accepted = ok(serde_json::json!({
                 "counter": stored.counter, "vault_key_epoch": 0,
@@ -391,7 +424,12 @@ impl Relay {
                 .devices
                 .iter()
                 .map(|(id, status)| {
-                    let d = device(*id);
+                    let mut d = device(*id);
+                    let listed = self.list.iter().flat_map(|l| &l.devices);
+                    let mut listed = listed.filter(|l| l.client_id == d.client_id);
+                    if let Some(known) = listed.next().filter(|_| self.keys.is_some()) {
+                        d.ed25519_pub.clone_from(&known.ed25519_pub);
+                    }
                     let declined = self.declined.contains(id);
                     serde_json::json!({
                         "client_id": d.client_id, "ed25519_pub": d.ed25519_pub,
@@ -410,6 +448,24 @@ impl Relay {
                 }))
                 .collect();
             ok(serde_json::json!({ "devices": devices }))
+        } else if request.starts_with("GET /account/keys") && self.keys.is_some() {
+            ok(self.keys.clone().unwrap())
+        } else if request.starts_with("POST /auth/password/check") {
+            let sent: serde_json::Value = serde_json::from_str(body).unwrap();
+            let (auth_key, wrap) = self.password.as_ref().unwrap();
+            self.checked += 1;
+            if !self.checks.is_empty() {
+                let reply = self.checks.remove(0)?;
+                return Some((reply, serde_json::json!({})));
+            }
+            if sent["auth_key"] == auth_key.as_str() {
+                ok(serde_json::json!({ "wrapped_vault_key_password": wrap }))
+            } else {
+                Some((
+                    "403 Forbidden",
+                    serde_json::json!({ "code": "wrong_password" }),
+                ))
+            }
         } else if request.starts_with("PUT /auth/password") {
             self.answer_change(bearer, serde_json::from_str(body).unwrap())
         } else if request.starts_with("GET /sync/info") {
@@ -467,12 +523,13 @@ impl Relay {
             }))
         } else if request.starts_with("POST /auth/recover") {
             let (recovery_key, _) = recovery_key_and_auth(&RECOVERY);
-            let wrap = wrap_vault_key(&recovery_key, &vault_key, WRAP_VAULT_REC_DOMAIN).unwrap();
-            let mut json = signed(self.list.as_ref().unwrap());
+            let list = self.list.as_ref().unwrap();
+            let wrap = self.sealed(VaultWrap::Recovery, &recovery_key, list);
+            let mut json = signed(list);
             let more = serde_json::json!({
                 "access_token": "a", "refresh_token": "r",
                 "tenant_id": Uuid::from_u128(self.tenant.unwrap_or(77)),
-                "wrapped_vault_key_recovery": B64.encode(wrap), "salt_enc": B64.encode(salt),
+                "wrapped_vault_key_recovery": wrap, "wrapped_keyring": self.keyring(list), "salt_enc": B64.encode(salt),
             });
             json.as_object_mut()
                 .unwrap()
@@ -482,12 +539,13 @@ impl Relay {
             let stretch = yapstack_crypto::kdf::client_stretch(PASSWORD.as_bytes(), &salt).unwrap();
             let (_, master) = yapstack_crypto::kdf::split_keys(&stretch);
             let master: [u8; 32] = master.as_slice().try_into().unwrap();
-            let wrap = wrap_vault_key(&master, &vault_key, WRAP_VAULT_PW_DOMAIN).unwrap();
-            let mut json = signed(self.list.as_ref().unwrap());
+            let list = self.list.as_ref().unwrap();
+            let wrap = self.sealed(VaultWrap::Password, &master, list);
+            let mut json = signed(list);
             let more = serde_json::json!({
                 "access_token": "a", "refresh_token": "r",
                 "tenant_id": Uuid::from_u128(self.tenant.unwrap_or(77)),
-                "wrapped_vault_key_password": B64.encode(wrap), "salt_enc": B64.encode(salt),
+                "wrapped_vault_key_password": wrap, "wrapped_keyring": self.keyring(list), "salt_enc": B64.encode(salt),
             });
             json.as_object_mut()
                 .unwrap()
@@ -605,7 +663,7 @@ fn another_command_saves(roster: SignedRoster) -> Option<Hook> {
             s.bearer = "renewed meanwhile".into();
         })
         .unwrap();
-        persist_account_anchor(&s).unwrap();
+        yapstack_sync_client::saved_list::store_anchor(&DesktopStore, &s, Some(&roster)).unwrap();
     }))
 }
 
@@ -892,7 +950,10 @@ async fn after_a_restore_the_person_can_take_the_servers_list() {
         .err()
         .expect("refused");
     assert!(refused.contains("doesn't match"), "{refused}");
-    assert!(refused.contains("sign out and sign in again"), "{refused}");
+    assert!(
+        refused.ends_with("from a backup, sign in again."),
+        "{refused}"
+    );
 
     clear_session().unwrap();
     let refused = sign_in(&url).await.err().expect("refused");
@@ -1249,6 +1310,7 @@ async fn forgetting_after_a_fake_salt_keeps_the_saved_list() {
     {
         let mut relay = relay.lock().unwrap();
         relay.salt = Some([8; 16]);
+        relay.vault_key = Some(OTHER_KEY);
         relay.tenant = Some(78);
         relay.list = Some(fresh.clone());
     }
@@ -1370,11 +1432,18 @@ async fn recovery_after_forget_does_not_bring_back_a_removed_device() {
         ..list(9, &[1, 3])
     };
     for (name, served) in [("first list", first), ("list of tenant 99", named)] {
+        // Under the key of the forgotten account it is no other account, whatever it says.
         {
             let mut relay = relay.lock().unwrap();
             relay.tenant = Some(99);
+            relay.vault_key = None;
             relay.list = Some(served);
         }
+        let told = recover(&url).await.err();
+        let another = yapstack_sync_client::device_list::LIST_OF_ANOTHER_ACCOUNT;
+        assert_eq!(told.as_deref(), Some(another), "{name}");
+        assert!(sync_refused_device_list().is_none(), "{name}");
+        relay.lock().unwrap().vault_key = Some(OTHER_KEY);
         assert!(recover(&url).await.is_err(), "{name}");
         let shown = sync_refused_device_list().expect("the restore prompt");
         let device_3 = shown.devices.iter().find(|d| d.name == "Device 3").unwrap();
@@ -1470,6 +1539,236 @@ async fn a_device_approved_again_is_asked_about_once() {
 // ----- The vault key the saved list was signed with (CRYPTO_SPEC §16.2) -----
 
 const OTHER_KEY: [u8; 32] = [8; 32];
+
+/// Another device changed the account's key while this one had the list open: before it is read,
+/// and between reading it and the upload.
+#[tokio::test]
+async fn approving_and_removing_go_on_under_the_accounts_new_key() {
+    use yapstack_crypto::rotation::{seal_envelope, Recipient};
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let public = ed25519_dalek::SigningKey::from_bytes(&[1; 32]).verifying_key();
+    let with_own_key = |mut list: SignedRoster| {
+        list.devices[0].ed25519_pub = B64.encode(public.to_bytes());
+        list
+    };
+    let tenant = Uuid::from_u128(77);
+    let mut changed = with_own_key(list(6, &[1, 2]));
+    changed.vault_key_epoch = 1;
+    let (device_list, signature, _) = sign_roster_for_upload(&changed, &OTHER_KEY).unwrap();
+    let id = Uuid::from_u128(1);
+    let me = Recipient {
+        client_id: id.as_bytes(),
+        public_key: &public.to_bytes(),
+    };
+    let envelope = seal_envelope(tenant.as_bytes(), 0, &KEY, &OTHER_KEY, &me).unwrap();
+    let mut earlier = Keyring::new();
+    earlier.add(0, &KEY);
+    let earlier = earlier.seal(&OTHER_KEY, tenant.as_bytes(), 1).unwrap();
+    let keys = serde_json::json!({
+        "vault_key_epoch": 1, "device_list": device_list, "signature": signature,
+        "wrapped_keyring": B64.encode(earlier),
+        "envelopes": [{ "from_epoch": 0, "to_epoch": 1, "envelope": B64.encode(envelope) }],
+    });
+
+    for command in ["approve", "remove"] {
+        for meanwhile in [false, true] {
+            let before = with_own_key(list(5, &[1, 2]));
+            let (url, relay) = serve(Relay {
+                list: Some(before.clone()),
+                devices: vec![(1, "active"), (2, "active"), (3, "pending")],
+                ..Default::default()
+            });
+            signed_in(&url, &before);
+            let change = {
+                let (relay, changed, keys) = (relay.clone(), changed.clone(), keys.clone());
+                move || {
+                    let mut relay = relay.lock().unwrap();
+                    (relay.list, relay.vault_key) = (Some(changed.clone()), Some(OTHER_KEY));
+                    relay.keys = Some(keys.clone());
+                }
+            };
+            if meanwhile {
+                // The hook runs with the relay locked, so the change waits for its answer.
+                let hook = move || {
+                    std::thread::spawn(change.clone());
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                };
+                relay.lock().unwrap().meanwhile = Some(Box::new(hook));
+            } else {
+                change();
+            }
+            match command {
+                "approve" => sync_approve_device(device_fingerprint(3)).await,
+                _ => sync_remove_device(device_fingerprint(2), PASSWORD.into()).await,
+            }
+            .unwrap();
+            let case = format!("{command}, meanwhile: {meanwhile}");
+            let now = served(&relay);
+            assert_eq!((now.counter, now.vault_key_epoch), (7, 1), "{case}");
+            let expected = if command == "approve" { 3 } else { 1 };
+            assert_eq!(now.devices.len(), expected, "{case}");
+            assert_eq!(relay.lock().unwrap().uploaded, [7], "{case}");
+            let s = load_session().unwrap().unwrap();
+            assert_eq!((s.epoch, s.vault_key().unwrap()), (1, OTHER_KEY), "{case}");
+            assert!(s.keyring_b64.is_some(), "{case}");
+            assert_eq!(saved_key(&url), (key_of(&OTHER_KEY), 1), "{case}");
+            clear_session().unwrap();
+        }
+    }
+}
+
+/// Sync stops when this device can't take the account's key. The command, the status and a
+/// failed sign-in say why, and nobody is asked twice to sign in again.
+#[tokio::test]
+async fn a_device_that_cannot_take_the_new_key_says_why() {
+    use KeyStopKind::*;
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let stop = || async { sync_status().await.unwrap().key_stop.map(|s| s.kind) };
+    let remove = || async {
+        sync_remove_device(device_fingerprint(2), PASSWORD.into())
+            .await
+            .err()
+            .unwrap()
+    };
+    let at_epoch = |epoch: u32| SignedRoster {
+        vault_key_epoch: epoch,
+        ..list(6, &[1, 2])
+    };
+    // What the relay says about a key that no envelope leads to.
+    let unproven = |epoch: u32| {
+        let (device_list, signature, _) =
+            sign_roster_for_upload(&at_epoch(epoch), &OTHER_KEY).unwrap();
+        serde_json::json!({
+            "vault_key_epoch": epoch, "device_list": device_list, "signature": signature,
+            "wrapped_keyring": B64.encode([1; 80]), "envelopes": [],
+        })
+    };
+    let (url, relay) = serve(Relay {
+        list: Some(at_epoch(2)),
+        devices: vec![(1, "active"), (2, "active")],
+        vault_key: Some(OTHER_KEY),
+        keys: Some(unproven(2)),
+        ..Default::default()
+    });
+    start_clean(&url);
+    signed_in(&url, &list(5, &[1, 2]));
+    let newer_keys = |s: &mut Session| {
+        s.epoch = 1;
+        let mut earlier = Keyring::new();
+        earlier.add(0, &[1; 32]);
+        s.set_keyring(&earlier);
+    };
+    update_session(newer_keys).unwrap();
+    assert_eq!(stop().await, None);
+
+    assert_eq!(remove().await, NotConfirmed.sentence());
+    assert_eq!(stop().await, Some(NotConfirmed));
+    let said = sync_status().await.unwrap().key_stop.unwrap().message;
+    assert_eq!(said, NotConfirmed.sentence());
+
+    // Signing in again finds a key that this device's isn't an earlier one of.
+    assert_eq!(sign_in(&url).await.err().unwrap(), OtherKey.sentence());
+    assert_eq!(stop().await, Some(OtherKey));
+    assert_eq!(remove().await, OtherKey.sentence());
+    assert_eq!(stop().await, Some(OtherKey));
+
+    // The relay is restored from before the change.
+    update_session(|s| s.epoch = 3).unwrap();
+    assert_eq!(remove().await, RelayWentBack.sentence());
+    assert_eq!(sign_in(&url).await.err().unwrap(), OtherKey.sentence());
+    assert_eq!(stop().await, Some(RelayWentBack));
+
+    clear_session().unwrap();
+    signed_in(&url, &list(5, &[1, 2]));
+    assert_eq!(stop().await, None, "signing out ends it");
+
+    // An account that never changed its key: what it is told stays, and nothing stops.
+    {
+        let mut relay = relay.lock().unwrap();
+        (relay.list, relay.keys) = (Some(at_epoch(0)), Some(unproven(0)));
+    }
+    assert_eq!(remove().await, LIST_NOT_SIGNED_BY_KEY);
+    assert_eq!(stop().await, None);
+    clear_session().unwrap();
+}
+
+/// The relay is restored from before a key change, and then gets its right data back.
+#[tokio::test]
+async fn a_removal_that_works_again_ends_the_stop() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let tenant = Uuid::from_u128(77);
+    let at_epoch = |epoch: u32| SignedRoster {
+        vault_key_epoch: epoch,
+        ..list(6, &[1, 2])
+    };
+    let mut earlier = Keyring::new();
+    earlier.add(0, &KEY);
+    let keys = |epoch: u32, key: &[u8; 32]| {
+        let (device_list, signature, _) = sign_roster_for_upload(&at_epoch(epoch), key).unwrap();
+        // Epoch 0 has no earlier keys.
+        let keyring = (epoch > 0).then(|| earlier.seal(key, tenant.as_bytes(), epoch).unwrap());
+        serde_json::json!({
+            "vault_key_epoch": epoch, "device_list": device_list, "signature": signature,
+            "wrapped_keyring": keyring.map(|k| B64.encode(k)), "envelopes": [],
+        })
+    };
+    let (url, relay) = serve(Relay {
+        list: Some(at_epoch(0)),
+        devices: vec![(1, "active"), (2, "active")],
+        keys: Some(keys(0, &KEY)),
+        ..Default::default()
+    });
+    start_clean(&url);
+    signed_in(&url, &list(5, &[1, 2]));
+    update_session(|s| {
+        (s.epoch, s.vault_key_b64) = (1, B64.encode(OTHER_KEY));
+        s.set_keyring(&earlier);
+    })
+    .unwrap();
+    let remove = || sync_remove_device(device_fingerprint(2), PASSWORD.into());
+
+    let said = remove().await.err().unwrap();
+    assert_eq!(said, KeyStopKind::RelayWentBack.sentence());
+    assert_eq!(key_stop(), Some(KeyStopKind::RelayWentBack));
+
+    {
+        let mut relay = relay.lock().unwrap();
+        (relay.list, relay.vault_key) = (Some(at_epoch(1)), Some(OTHER_KEY));
+        relay.keys = Some(keys(1, &OTHER_KEY));
+    }
+    assert!(remove().await.unwrap().key_stop.is_none());
+    clear_session().unwrap();
+}
+
+/// The person signs in again, and the relay's earlier keys hold this device's key.
+#[tokio::test]
+async fn signing_in_again_ends_the_stop() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, _relay) = serve(Relay {
+        list: Some(list(6, &[1, 2])),
+        devices: vec![(1, "active"), (2, "active")],
+        ..Default::default()
+    });
+    start_clean(&url);
+    signed_in(&url, &list(5, &[1, 2]));
+    update_session(|s| s.epoch = 1).unwrap();
+    // No answer to `GET /account/keys`: the relay is from before key changes.
+    let refused = yapstack_sync_client::saved_list::follow_with_saved_lists(&DesktopStore)
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        matches!(
+            refused,
+            yapstack_sync_client::key_follow::FollowError::RelayWentBack { .. }
+        ),
+        "{refused:?}"
+    );
+    assert!(key_stop().is_some());
+    update_session(|s| s.epoch = 0).unwrap();
+    assert!(sign_in(&url).await.unwrap().key_stop.is_none());
+    clear_session().unwrap();
+}
 
 fn key_of(vault_key: &[u8; 32]) -> Option<String> {
     Some(B64.encode(roster_verifying_pub(vault_key)))
@@ -2719,14 +3018,7 @@ async fn a_refused_password_change_says_why() {
     let busy = "429 Too Many Requests";
     let key_changed = "409 Conflict";
     for (case, current, changes, said, sent) in [
-        ("mistyped", Some("not it"), vec![], wrong, 2),
-        (
-            "mistyped, reply lost",
-            Some("not it"),
-            vec![ReplyLost],
-            wrong,
-            3,
-        ),
+        ("mistyped", Some("not it"), vec![], wrong, 0),
         (
             "too long after a recovery",
             None,
@@ -2759,8 +3051,8 @@ async fn a_refused_password_change_says_why() {
             2,
         ),
         (
-            "busy at the check",
-            Some("not it"),
+            "busy when asked whether it counted",
+            Some(PASSWORD),
             vec![Refused("401 Unauthorized"), Refused(busy)],
             "relay error 429",
             2,
@@ -2782,6 +3074,66 @@ async fn a_refused_password_change_says_why() {
         assert_eq!(relay.lock().unwrap().changed_with.len(), sent, "{case}");
         assert_counts(&relay, PASSWORD, case);
     }
+    clear_session().unwrap();
+}
+
+/// Before a change the relay is asked for the account's wrap, and nothing is sent until that opens
+/// to the key held here (CRYPTO_SPEC §16.6). An ordinary change is as it was.
+#[tokio::test]
+async fn a_password_change_first_checks_the_accounts_key() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let busy = Some("503 Service Unavailable");
+    let offline = Err(UNREACHABLE.to_string());
+    for (case, checks, asked, said) in [
+        ("nothing lost", vec![], 1, Ok(())),
+        ("one reply lost", vec![None], 2, Ok(())),
+        ("busy once", vec![busy], 2, Ok(())),
+        ("renewed", vec![Some("401 Unauthorized")], 2, Ok(())),
+        // Such a relay can't change an account's key.
+        ("an older relay", vec![Some("404 Not Found")], 1, Ok(())),
+        ("no reply", vec![None, None], 2, offline.clone()),
+        (
+            "the sign-in ended",
+            vec![Some("401 Unauthorized"); 2],
+            2,
+            offline,
+        ),
+        (
+            "not approved",
+            vec![Some("403 Forbidden")],
+            1,
+            Err(
+                "This device isn't approved yet. Approve it from another device, then change \
+                 the password from Settings → Sync."
+                    .to_string(),
+            ),
+        ),
+    ] {
+        let relay = before_a_change(Relay {
+            checks,
+            ..Default::default()
+        });
+        assert_eq!(change(Some(PASSWORD)).await, said, "{case}");
+        assert_counts(&relay, if said.is_ok() { NEW } else { PASSWORD }, case);
+        let relay = relay.lock().unwrap();
+        assert_eq!(relay.checked, asked, "{case}");
+        assert_eq!(
+            relay.changed_with.len(),
+            usize::from(said.is_ok()),
+            "{case}"
+        );
+    }
+
+    // Another key under the same number.
+    let relay = before_a_change(Relay::default());
+    update_session(|s| s.vault_key_b64 = B64.encode([66u8; 32])).unwrap();
+    let said = change(Some(PASSWORD)).await;
+    assert_eq!(
+        said,
+        Err(yapstack_sync_client::saved_list::OTHER_KEY_IN_PLACE.to_string())
+    );
+    assert_counts(&relay, PASSWORD, "another key");
+    assert!(relay.lock().unwrap().changed_with.is_empty());
     clear_session().unwrap();
 }
 

@@ -16,6 +16,8 @@ export function stopText(why: RecoveryCodeStop): string {
       return "Your Relay got too many requests. Wait a few minutes.";
     case "keyMismatch":
       return "This device can't make a code that works for your account. Use another of your devices.";
+    case "keyChanged":
+      return "Your encryption key was changed on another device. Make a new code.";
     case "passwordNeeded":
       return "Touch ID can't be used right now. Enter your account password.";
     case "checkNotPassed":

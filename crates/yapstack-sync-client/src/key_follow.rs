@@ -11,6 +11,8 @@ use yapstack_crypto::roster::SignedRoster;
 use yapstack_crypto::rotation::{
     AccountKeys, Keyring, ReceivedEnvelope, Receiver, RotationError, ENVELOPE_BYTES,
 };
+use yapstack_sync::crypto::ChangesetCipher;
+use yapstack_sync::{CRSQLITE_ENGINE_VERSION, SYNC_SCHEMA_VERSION};
 use zeroize::Zeroizing;
 
 use crate::cache::{cred_cache, load_session};
@@ -52,6 +54,29 @@ pub enum Followed {
     Changed(Session, SignedRoster),
 }
 
+impl Followed {
+    /// What the next drain seals and opens with. Only right after the relay gave every key of the
+    /// account may that drain drop an unsent entry that no key opens (CRYPTO_SPEC §16.9).
+    ///
+    /// # Errors
+    /// If a key in the sign-in can't be read.
+    pub fn cipher(&self) -> Result<ChangesetCipher, String> {
+        let (Self::Unsupported(s) | Self::Current(s, _) | Self::Changed(s, _)) = self;
+        let cipher = ChangesetCipher::new(
+            s.vault_key()?,
+            s.epoch,
+            s.tenant_id,
+            SYNC_SCHEMA_VERSION,
+            CRSQLITE_ENGINE_VERSION,
+        )
+        .with_older_keys(s.keyring()?);
+        Ok(match self {
+            Self::Unsupported(_) => cipher,
+            Self::Current(..) | Self::Changed(..) => cipher.with_every_key(),
+        })
+    }
+}
+
 /// Why a device can't go on. It keeps every key it has. Nothing was saved, except that after
 /// `Storage` the account's new key may be: then the next call goes on from there.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +98,18 @@ pub enum FollowError {
     },
     /// A check of §16.5 failed. Sync stops.
     Refused(RotationError),
+    /// The account is on its first key, as this device is, and what the relay sends with it doesn't
+    /// fit. Not a key change.
+    NoChange(RotationError),
+}
+
+impl FollowError {
+    fn without_a_change(self) -> Self {
+        match self {
+            Self::Refused(e) => Self::NoChange(e),
+            e => e,
+        }
+    }
 }
 
 impl From<RotationError> for FollowError {
@@ -151,6 +188,7 @@ pub async fn follow_key_change<S: SessionStore>(
                     before = now;
                     continue;
                 }
+                _ if served.vault_key_epoch == 0 => return Err(e.without_a_change()),
                 _ => return Err(e),
             },
         };

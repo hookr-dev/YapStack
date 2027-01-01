@@ -159,7 +159,7 @@ impl ChangesetCipher {
         Some(names)
     }
 
-    pub(crate) fn has_every_key(&self) -> bool {
+    pub fn has_every_key(&self) -> bool {
         self.has_every_key
     }
 

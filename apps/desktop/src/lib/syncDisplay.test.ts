@@ -47,6 +47,25 @@ function derive(partial: Partial<SyncDisplayInput>): ReturnType<typeof deriveSyn
   });
 }
 
+describe("deriveSyncHealth — this device can't go on with the account's key", () => {
+  const keyStop = { kind: "relayWentBack", message: "Your Relay went back." } as const;
+
+  it("comes before everything the connection says", () => {
+    for (const partial of [
+      { status: status({ keyStop }) },
+      { status: status({ keyStop, phase: "auth_expired" }) },
+      { status: status({ keyStop, phase: "unreachable", lastError: "no answer" }) },
+      { status: status({ keyStop }), conn: { kind: "not-a-relay" } as RelayConnState },
+      { status: status({ keyStop, capabilityNotice: { kind: "update-required" } }) },
+    ]) {
+      expect(derive(partial)).toMatchObject({ state: "stopped", label: "Sync stopped", tone: "attention", motion: false });
+    }
+    expect(derive({ status: status({ keyStop }), syncEnabled: false }).state).toBe("off");
+    expect(derive({ status: status({ keyStop, removed: true }) }).state).toBe("removed");
+    expect(derive({ status: status({ keyStop: null }) }).state).toBe("caught-up");
+  });
+});
+
 describe("deriveSyncDisplay — a device removed from the account (§5.7)", () => {
   const peer = { fingerprint: "PEER", isSelf: false, pending: true, label: "Laptop", platform: null };
 

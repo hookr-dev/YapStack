@@ -6,6 +6,7 @@ import { useAppStore } from "@/stores/appStore";
 import { installTauriShim } from "./ipc";
 import { EMPTY_LIBRARY } from "./library";
 import { RECOVERY_CODE_STATES } from "./recovery-code-states";
+import { KEY_STOP_STATES } from "./sync-states";
 import { STATES_BY_ID } from "./states";
 import { GalleryFrame } from "./Gallery";
 
@@ -28,7 +29,7 @@ describe("state gallery", () => {
     ).toBeInTheDocument();
   });
 
-  it.each(RECOVERY_CODE_STATES.map((s) => s.id))("%s gets to its state", async (id) => {
+  it.each([...RECOVERY_CODE_STATES, ...KEY_STOP_STATES.filter((s) => s.drive)].map((s) => s.id))("%s gets to its state", async (id) => {
     forgetRemembered();
     delete document.documentElement.dataset.galleryReady;
     mountState(id);

@@ -72,6 +72,11 @@ pub fn remember_session(store: &impl SecretStore, session_id: &[u8; 16]) -> Resu
 
 // ----- N: the device that reads the code -----
 
+/// N's words for a stop. `?` alone would take T's.
+fn stopped_on_n(_: PairError) -> PairStop {
+    PairStop::new(NEW_CODE_THERE)
+}
+
 /// Where N's side of a pairing is, for the screen.
 /// Has no derived `Debug`: it carries the number. Fields with more than one word are renamed
 /// one by one, as on [`TrustedPairingDto`].
@@ -186,7 +191,7 @@ pub async fn read_code(
     text: &str,
 ) -> Result<NewPairingDto, String> {
     if load_session(&app.renewal.store)?.is_some() {
-        return Err("Sign out of sync on this device first, then read the code again.".to_string());
+        return Err("This device is already signed in to sync.".to_string());
     }
     // A record left by a stop is settled first, as at start.
     apply_start_rules(app);
@@ -230,8 +235,8 @@ where
 {
     let (code, session_id, started, cancelled) = {
         let mut slot = NEW.lock().await;
-        let n = slot.as_mut().ok_or_else(|| MAKE_A_NEW_CODE.to_string())?;
-        let code = n.code.take().ok_or_else(|| MAKE_A_NEW_CODE.to_string())?;
+        let n = slot.as_mut().ok_or_else(|| NEW_CODE_THERE.to_string())?;
+        let code = n.code.take().ok_or_else(|| NEW_CODE_THERE.to_string())?;
         n.shown = NewPairingDto::Connecting;
         (code, n.session_id, n.started, n.cancelled.clone())
     };
@@ -331,7 +336,7 @@ pub async fn new_flow<S: SessionStore, F: Fn(&Session, &str)>(
         started_with,
     } = identity;
     let server_url = code.relay().as_str().to_string();
-    let (m1, waiting) = pc::NewWaiting::start(code)?;
+    let (m1, waiting) = pc::NewWaiting::start(code).map_err(stopped_on_n)?;
     ends_at(1).await;
     mailbox.write(1, &m1).await?;
     let m2 = mailbox.read(2, deadline).await?;
@@ -342,12 +347,14 @@ pub async fn new_flow<S: SessionStore, F: Fn(&Session, &str)>(
         platform: std::env::consts::OS,
     };
     ends_at(2).await;
-    let (m3, committed) = waiting.read_commitment(&m2, &identity)?;
+    let (m3, committed) = waiting
+        .read_commitment(&m2, &identity)
+        .map_err(stopped_on_n)?;
     mailbox.write(3, &m3).await?;
     ends_at(3).await;
     let m4 = mailbox.read(4, deadline).await?;
     ends_at(4).await;
-    let showing: NewShowing = committed.read_reveal(&m4)?;
+    let showing: NewShowing = committed.read_reveal(&m4).map_err(stopped_on_n)?;
     let number = showing.digits().to_string();
     let name = shown_device_name(showing.device_name());
     {
@@ -361,12 +368,12 @@ pub async fn new_flow<S: SessionStore, F: Fn(&Session, &str)>(
     }
     let m5 = mailbox.read(5, deadline).await?;
     ends_at(5).await;
-    let granted = match showing.read_grant(&m5)? {
+    let granted = match showing.read_grant(&m5).map_err(stopped_on_n)? {
         GrantReply::Granted(g) => g,
         GrantReply::Refused(Refusal::OtherAccount) => return Ok(Flow::OtherAccount),
     };
     if cancelled.load(Ordering::SeqCst) || now() >= deadline {
-        return Err(PairStop::new(MAKE_A_NEW_CODE));
+        return Err(PairStop::new(NEW_CODE_THERE));
     }
     let proof = granted.signin_proof();
     let finished = pair_finish(
@@ -393,14 +400,14 @@ pub async fn new_flow<S: SessionStore, F: Fn(&Session, &str)>(
         Ok(done) => done,
         Err(e) => {
             end_sign_in(&server_url, &finished.refresh_token).await;
-            return Err(e.into());
+            return Err(stopped_on_n(e));
         }
     };
     // Left meanwhile: nothing is staged, and the other computer must not hear that setup
     // finished.
     if cancelled.load(Ordering::SeqCst) {
         end_sign_in(&server_url, &finished.refresh_token).await;
-        return Err(PairStop::new(MAKE_A_NEW_CODE));
+        return Err(PairStop::new(NEW_CODE_THERE));
     }
     let email = grant.email.clone();
     let record = StagedRecord {
@@ -486,10 +493,10 @@ async fn wait_while_busy(
     let asked = now();
     loop {
         if cancelled.load(Ordering::SeqCst) {
-            return Err(PairStop::new(MAKE_A_NEW_CODE));
+            return Err(PairStop::new(NEW_CODE_THERE));
         }
         if now() >= deadline {
-            return Err(PairStop::new(TIMED_OUT));
+            return Err(PairStop::new(TIMED_OUT_THERE));
         }
         if now().saturating_duration_since(asked) >= pause {
             return Ok(());
@@ -536,12 +543,12 @@ async fn pair_finish(
         pause = (pause * 2).min(LONGEST_BUSY_PAUSE);
     };
     if !resp.status().is_success() {
-        return Err(PairStop::new(MAKE_A_NEW_CODE));
+        return Err(PairStop::new(NEW_CODE_THERE));
     }
     let body = capped_body(resp, MAX_REPLY_BYTES)
         .await
-        .ok_or_else(|| PairStop::new(MAKE_A_NEW_CODE))?;
-    serde_json::from_slice(&body).map_err(|_| PairStop::new(MAKE_A_NEW_CODE))
+        .ok_or_else(|| PairStop::new(NEW_CODE_THERE))?;
+    serde_json::from_slice(&body).map_err(|_| PairStop::new(NEW_CODE_THERE))
 }
 
 /// §15.7: the relay's sign-in answer against the grant. Any difference stops the pairing.
@@ -551,7 +558,7 @@ pub fn check_against_grant(
     client_id: Uuid,
     public_key: &[u8; 32],
 ) -> Result<(SignedRoster, String), PairStop> {
-    let stop = || PairStop::new(MAKE_A_NEW_CODE);
+    let stop = || PairStop::new(NEW_CODE_THERE);
     if finished.tenant_id.as_bytes() != &grant.tenant_id {
         return Err(stop());
     }
@@ -603,7 +610,7 @@ pub async fn new_status() -> Option<NewPairingDto> {
     if waiting && now().saturating_duration_since(n.started) >= SESSION_LIMIT {
         n.cancelled.store(true, Ordering::SeqCst);
         n.shown = NewPairingDto::Stopped {
-            reason: TIMED_OUT.to_string(),
+            reason: TIMED_OUT_THERE.to_string(),
         };
     }
     Some(n.shown.clone())

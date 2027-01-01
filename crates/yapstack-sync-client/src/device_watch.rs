@@ -78,8 +78,7 @@ pub async fn read_list(
     let Some(mut session) = load_session(store)? else {
         return Ok(());
     };
-    let vault_key = session.vault_key()?;
-    reanchor_roster(store, &mut session, &vault_key).await?;
+    reanchor_roster(store, &mut session).await?;
     after_list_read(session).await;
     Ok(())
 }

@@ -8956,6 +8956,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "specta",
+ "subtle",
  "tempfile",
  "tokio",
  "tracing",
