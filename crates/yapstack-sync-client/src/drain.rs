@@ -1008,6 +1008,7 @@ pub fn spawn_drain(
                 // pull silently failed every cycle.
                 let mut contradicts_itself = false;
                 match reportable_error(&report) {
+                    _ if recovery_waits => {}
                     _ if other_key.is_some() => {
                         contradicts_itself =
                             fail_surface_step(&mut consecutive_errors, true) == FailSurface::Surface;
