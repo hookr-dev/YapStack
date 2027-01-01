@@ -170,14 +170,8 @@ pub async fn follow_key_change<S: SessionStore>(
     let mut before = signed_in(store)?;
     for _ in 0..ATTEMPTS {
         let Some(served) = fetch(&before).await? else {
-            if before.epoch == 0 {
-                return Ok(Followed::Unsupported(before));
-            }
-            // A relay that changed a key has the route.
-            return Err(FollowError::RelayWentBack {
-                relay: 0,
-                device: before.epoch,
-            });
+            no_route(&before)?;
+            return Ok(Followed::Unsupported(before));
         };
         let lists = saved_lists(&before).map_err(FollowError::Storage)?;
         let checked = match check(&before, &lists, &served) {
@@ -203,6 +197,45 @@ pub async fn follow_key_change<S: SessionStore>(
     Err(FollowError::TryLater(
         "the sign-in kept changing meanwhile".into(),
     ))
+}
+
+/// The same for a pairing that waits for Yes (CRYPTO_SPEC §15.4): `s` isn't the app's sign-in, so
+/// nothing is saved and the cache isn't touched. Returns `s` with the account's key, every earlier
+/// key and the current list, or `None` if this relay can't change keys. The list is always compared,
+/// also under the same key.
+///
+/// # Errors
+/// [`FollowError`]. After `TryLater`, `Unauthorized` and `NotAllowed` nothing was compared.
+pub(crate) async fn follow_for_pairing(
+    s: &Session,
+    lists: &SavedLists,
+) -> Result<Option<(Session, SignedRoster)>, FollowError> {
+    let Some(served) = fetch(s).await? else {
+        return no_route(s).map(|()| None);
+    };
+    let checked = check(s, lists, &served)?;
+    let staged_list = s.roster_fingerprint.as_ref() == Some(&checked.list_fingerprint);
+    if checked.epoch == s.epoch && !staged_list {
+        let signature = decode(&served.signature)?;
+        as_receiver(s, lists, &checked.vault_key, &checked.keyring, |receiver| {
+            receiver.check_list_under_same_key(&checked.list, &signature)
+        })?;
+    }
+    let mut now = s.clone();
+    now.set_keyring(&checked.keyring);
+    checked.put_key_and_list(&mut now)?;
+    Ok(Some((now, checked.list)))
+}
+
+/// A relay that changed a key has the route.
+fn no_route(s: &Session) -> Result<(), FollowError> {
+    if s.epoch == 0 {
+        return Ok(());
+    }
+    Err(FollowError::RelayWentBack {
+        relay: 0,
+        device: s.epoch,
+    })
 }
 
 /// The cache says "nobody" also when the store couldn't be read, so then the store has to say it.
@@ -263,6 +296,17 @@ struct Checked {
     keyring: Keyring,
     list: SignedRoster,
     list_fingerprint: String,
+}
+
+impl Checked {
+    fn put_key_and_list(&self, s: &mut Session) -> Result<(), RotationError> {
+        s.vault_key_b64 = B64.encode(*self.vault_key);
+        s.epoch = self.epoch;
+        s.roster_counter =
+            i64::try_from(self.list.counter).map_err(|_| RotationError::Malformed)?;
+        s.roster_fingerprint = Some(self.list_fingerprint.clone());
+        Ok(())
+    }
 }
 
 fn check(
@@ -334,21 +378,6 @@ fn adopt(
     keyring: &Keyring,
     wrapped_keyring: &[u8],
 ) -> Result<(Zeroizing<[u8; 32]>, Keyring), FollowError> {
-    let removed_devices: &[DeviceFingerprint] = match &lists.removed {
-        RemovedDevices::Nobody => &[],
-        RemovedDevices::These(devices) if devices.is_empty() => {
-            return Err(FollowError::Storage(
-                "the removed devices weren't loaded".into(),
-            ))
-        }
-        RemovedDevices::These(devices) => devices,
-    };
-    // The key this sign-in's device is listed with.
-    let device = DeviceIdentity {
-        client_id: s.client_id,
-        device_sk_b64: s.device_sk_b64.clone(),
-    };
-    let seed = Zeroizing::new(device.seed().map_err(FollowError::Storage)?);
     let envelopes: Vec<[u8; ENVELOPE_BYTES]> = served
         .envelopes
         .iter()
@@ -366,7 +395,43 @@ fn adopt(
         .collect();
     let list =
         serde_json::from_value(served.device_list.clone()).map_err(|_| RotationError::Malformed)?;
-    let adopted = Receiver {
+    let list_signature = decode(&served.signature)?;
+    let adopted = as_receiver(s, lists, vault_key, keyring, |receiver| {
+        receiver.adopt(&AccountKeys {
+            vault_key_epoch: served.vault_key_epoch,
+            list: &list,
+            list_signature: &list_signature,
+            wrapped_keyring,
+            envelopes: &envelopes,
+        })
+    })?;
+    Ok((adopted.vault_key, adopted.keyring))
+}
+
+/// `check` with this device and what it holds.
+fn as_receiver<T>(
+    s: &Session,
+    lists: &SavedLists,
+    vault_key: &[u8; 32],
+    keyring: &Keyring,
+    check: impl FnOnce(&Receiver<'_>) -> Result<T, RotationError>,
+) -> Result<T, FollowError> {
+    let removed_devices: &[DeviceFingerprint] = match &lists.removed {
+        RemovedDevices::Nobody => &[],
+        RemovedDevices::These(devices) if devices.is_empty() => {
+            return Err(FollowError::Storage(
+                "the removed devices weren't loaded".into(),
+            ))
+        }
+        RemovedDevices::These(devices) => devices,
+    };
+    // The key this sign-in's device is listed with.
+    let device = DeviceIdentity {
+        client_id: s.client_id,
+        device_sk_b64: s.device_sk_b64.clone(),
+    };
+    let seed = Zeroizing::new(device.seed().map_err(FollowError::Storage)?);
+    Ok(check(&Receiver {
         tenant_id: s.tenant_id.as_bytes(),
         client_id: s.client_id.as_bytes(),
         device_seed: &seed,
@@ -375,15 +440,7 @@ fn adopt(
         keyring,
         list_counter: s.roster_counter.max(lists.counter).max(0).unsigned_abs(),
         removed_devices,
-    }
-    .adopt(&AccountKeys {
-        vault_key_epoch: served.vault_key_epoch,
-        list: &list,
-        list_signature: &decode(&served.signature)?,
-        wrapped_keyring,
-        envelopes: &envelopes,
-    })?;
-    Ok((adopted.vault_key, adopted.keyring))
+    })?)
 }
 
 fn decode<const N: usize>(b64: &str) -> Result<[u8; N], RotationError> {
@@ -415,11 +472,7 @@ fn save<S: SessionStore>(
     s.set_keyring(&checked.keyring);
     let changed = checked.epoch != s.epoch;
     if changed {
-        s.vault_key_b64 = B64.encode(*checked.vault_key);
-        s.epoch = checked.epoch;
-        s.roster_counter =
-            i64::try_from(checked.list.counter).map_err(|_| RotationError::Malformed)?;
-        s.roster_fingerprint = Some(checked.list_fingerprint.clone());
+        checked.put_key_and_list(&mut s)?;
     }
     if changed || s.keyring_b64 != before.keyring_b64 {
         if let Err(e) = store.store_session_to_store_locked(&s) {

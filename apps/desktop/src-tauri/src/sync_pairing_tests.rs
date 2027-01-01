@@ -134,6 +134,9 @@ struct Relay {
     /// `/pair/password` always answers this status and code.
     password_reply: Option<(u16, &'static str)>,
     password_tries: usize,
+    /// What `GET /account/keys` answers, `Some(None)` for no reply. Without it the relay has no such
+    /// route and can't change keys.
+    keys: Option<Option<Reply>>,
     /// The recovery-code routes, for the tests of that.
     recovery: Option<recovery_code::Codes>,
 }
@@ -206,14 +209,20 @@ impl Relay {
                     self.info_status,
                     serde_json::json!({ "error": "unavailable" }),
                 )
-            } else if self.info_without_pairing {
-                json(200, serde_json::json!({ "protocol_version": 2 }))
             } else {
-                json(
-                    200,
-                    serde_json::json!({ "pairing": 1, "protocol_version": 2 }),
-                )
+                let mut info = serde_json::json!({
+                    "protocol_version": 2, "engine_version": "0", "pairing": 1,
+                    "key_rotation": u32::from(self.keys.is_some()),
+                });
+                if self.info_without_pairing {
+                    info.as_object_mut().unwrap().remove("pairing");
+                }
+                json(200, info)
             }
+        } else if let ("GET /account/keys", Some(reply)) =
+            (request.split('?').next().unwrap_or_default(), &self.keys)
+        {
+            reply.clone()
         } else if request.starts_with("POST /elsewhere") {
             self.open = true;
             json(200, serde_json::json!({ "status": "ok" }))

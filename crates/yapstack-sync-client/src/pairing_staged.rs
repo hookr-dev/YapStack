@@ -13,13 +13,15 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use yapstack_crypto::pairing::RelayAddress;
 use yapstack_crypto::roster::SignedRoster;
+use yapstack_crypto::rotation::RotationError;
 use zeroize::Zeroizing;
 
 use crate::cache::*;
 use crate::identity::{load_identity_or_none_if_damaged, DeviceIdentity};
+use crate::key_follow::{follow_for_pairing, FollowError};
 use crate::pairing::*;
 use crate::relay::base_url;
-use crate::remembered::{anchor_account_name, clear_refusals};
+use crate::remembered::{anchor_account_name, clear_refusals, note_added};
 use crate::saved_list::*;
 use crate::secrets::*;
 use crate::session_file::*;
@@ -44,7 +46,7 @@ pub const KNOWS_ANOTHER_ACCOUNT: &str = "This device knows another account at th
 pub struct StagedRecord {
     /// The new session, not published. `sync_enabled` is false.
     pub session: Session,
-    /// The list from the grant, for the anchor.
+    /// For the anchor: the list from the grant, and once confirmed the account's current one.
     pub roster: SignedRoster,
     pub number: String,
     pub name: String,
@@ -53,7 +55,7 @@ pub struct StagedRecord {
     pub started_with: Option<Uuid>,
     /// The id and key in `session` were made for this pairing and are copied on Yes.
     pub new_identity: bool,
-    /// Yes renewed the sign-in and saved the new tokens here: the point of no return.
+    /// Yes saved the account's current key and list here: the point of no return.
     pub confirmed: bool,
     /// When the sign-in was made or last renewed, in Unix seconds.
     pub renewed_at: i64,
@@ -84,15 +86,15 @@ pub struct PairedYesRefusedDto {
 /// Why the question couldn't be answered with Yes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum YesStopped {
-    /// The relay couldn't be reached. Nothing changed and the question stays.
+    /// The relay couldn't be reached, or didn't say what the account's key is. The question stays.
     Offline,
-    /// The relay refused the renewal (a password change, a removal). The record is gone.
+    /// The relay refused the sign-in (a password change, a removal). The record is gone.
     SignInAgain,
     /// A saved anchor names another account at this address. The record is gone.
     KnowsAnotherAccount,
     /// The record is gone, or was never there. Pair again.
     PairAgain,
-    /// The device's storage couldn't be read. The question stays.
+    /// The device's storage couldn't be read or written. The question stays.
     StorageUnreadable,
 }
 
@@ -371,6 +373,13 @@ fn drop_staged_locked(
     r.as_ref().and_then(SignInToEnd::of)
 }
 
+/// Drops the record and ends its sign-in. The caller holds `session_store_lock`.
+fn drop_and_end_locked(app: &PairingHost<impl SessionStore, impl Fn(&Session, &str)>) {
+    if let Some(s) = drop_staged_locked(app) {
+        s.end_later(app);
+    }
+}
+
 /// Answers serialised, so that one refresh token is never sent twice.
 static ANSWERING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -413,10 +422,34 @@ async fn renew(server_url: &str, refresh_token: &str) -> Renewal {
     }
 }
 
-/// **Yes, start sync.** Renews the sign-in, saves the new tokens into the record and marks it
-/// confirmed in one write, checks the starting point and the anchor again under the lock,
-/// copies the identity, moves the anchor forward, and publishes the session last, in the
-/// same locked step as deleting the record. The caller then starts sync as after any sign-in.
+/// The account's key and list as they are now, for the record that was staged as `session` with
+/// `roster` and shown under `name` (CRYPTO_SPEC §15.4). A relay that can't change keys leaves them.
+async fn follow_since_pairing(
+    app: &PairingHost<impl SessionStore, impl Fn(&Session, &str)>,
+    session: Session,
+    roster: SignedRoster,
+    name: &str,
+) -> Result<(Session, SignedRoster), FollowError> {
+    let lists =
+        saved_lists_for_pairing(&app.renewal.store, &session).map_err(FollowError::Storage)?;
+    let Some((now, list)) = follow_for_pairing(&session, &lists).await? else {
+        return Ok((session, roster));
+    };
+    // The question named this device, and Yes answers what was shown.
+    let still_named = list
+        .devices
+        .iter()
+        .any(|d| d.client_id == now.client_id && shown_device_name(&d.label) == name);
+    if !still_named {
+        return Err(RotationError::NotListed.into());
+    }
+    Ok((now, list))
+}
+
+/// **Yes, start sync.** Renews the sign-in and saves the new tokens into the record, then asks for
+/// the account's key and list and saves them into it with the confirmation. Under that lock it
+/// checks the anchor, copies the identity, moves the anchor forward, and publishes the session last,
+/// in the same locked step as deleting the record. The caller then starts sync as after any sign-in.
 pub async fn answer_yes(
     app: &PairingHost<impl SessionStore, impl Fn(&Session, &str)>,
 ) -> Result<(), YesStopped> {
@@ -433,70 +466,103 @@ pub async fn answer_yes(
         let holds =
             starting_point_holds_locked(app, &r).map_err(|_| YesStopped::StorageUnreadable)?;
         if expired(&r) || !holds {
-            if let Some(s) = drop_staged_locked(app) {
-                s.end_later(app);
-            }
+            drop_and_end_locked(app);
             return Err(YesStopped::PairAgain);
         }
         r
+    };
+    let sign_in_refused = || {
+        let _guard = session_store_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _ = delete_staged(app);
+        YesStopped::SignInAgain
     };
     let presented = first.session.refresh_token.clone().unwrap_or_default();
     let renewed = match renew(&first.session.server_url, &presented).await {
         Renewal::Renewed(r) => r,
         Renewal::Offline => return Err(YesStopped::Offline),
-        Renewal::Refused => {
-            let _guard = session_store_lock()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let _ = delete_staged(app);
-            return Err(YesStopped::SignInAgain);
+        Renewal::Refused => return Err(sign_in_refused()),
+    };
+    let end_renewed = || {
+        SignInToEnd {
+            server_url: first.session.server_url.clone(),
+            refresh_token: renewed.refresh_token.clone(),
+        }
+        .end_later(app);
+    };
+    // The record as it is now, if it still has this refresh token.
+    let record_with = |refresh_token: &str| match load_staged(app) {
+        Ok(Some(r)) if r.session.refresh_token.as_deref() == Some(refresh_token) => Ok(r),
+        Err(e) if e == STORAGE_UNREADABLE => Err(YesStopped::StorageUnreadable),
+        // Dropped meanwhile (a password sign-in): the new sign-in has nowhere to go.
+        _ => {
+            end_renewed();
+            Err(YesStopped::PairAgain)
         }
     };
 
-    let _guard = session_store_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let mut r = match load_staged(app) {
-        Ok(Some(r)) if r.session.refresh_token.as_deref() == Some(presented.as_str()) => r,
-        // The record still has the old token. The relay answers it again as it did now (§5.8).
-        Err(e) if e == STORAGE_UNREADABLE => return Err(YesStopped::StorageUnreadable),
-        // Dropped meanwhile (a password sign-in): the new sign-in has nowhere to go.
-        _ => {
-            SignInToEnd {
-                server_url: first.session.server_url.clone(),
-                refresh_token: renewed.refresh_token,
-            }
-            .end_later(app);
+    // The first write: the tokens, before the relay is asked anything more.
+    let renewed_record = {
+        let _guard = session_store_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // If it can't be read, it has the old token, which the relay answers again (§5.8).
+        let mut r = record_with(&presented)?;
+        r.session.bearer = renewed.access_token.to_string();
+        r.session.refresh_token = Some(renewed.refresh_token.to_string());
+        r.renewed_at = unix_now();
+        if write_staged(app, &r).is_err() {
+            // The old refresh token is spent, so the record can't be used again.
+            end_renewed();
+            let _ = delete_staged(app);
+            return Err(YesStopped::PairAgain);
+        }
+        r
+    };
+    let StagedRecord {
+        session,
+        roster: staged_list,
+        name,
+        ..
+    } = renewed_record;
+    let followed = follow_since_pairing(app, session, staged_list.clone(), &name).await;
+
+    let _guard;
+    let (session, roster) = match followed {
+        Ok(now) => {
+            _guard = session_store_lock()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            now
+        }
+        Err(FollowError::TryLater(_)) => return Err(YesStopped::Offline),
+        Err(FollowError::Storage(_)) => return Err(YesStopped::StorageUnreadable),
+        Err(FollowError::Unauthorized | FollowError::NotAllowed) => return Err(sign_in_refused()),
+        Err(why) => {
+            tracing::warn!("sync: the pairing can't be finished: {why:?}");
+            let _guard = session_store_lock()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            record_with(&renewed.refresh_token)?;
+            drop_and_end_locked(app);
             return Err(YesStopped::PairAgain);
         }
     };
-    let holds = starting_point_holds_locked(app, &r);
-    // The point of no return: the new tokens and the confirmation in one write. If the starting
-    // point couldn't be read, only the tokens, and the question stays.
-    r.session.bearer = renewed.access_token.to_string();
-    r.session.refresh_token = Some(renewed.refresh_token.to_string());
-    r.confirmed = holds.is_ok();
-    r.renewed_at = unix_now();
-    if write_staged(app, &r).is_err() {
-        // The old refresh token is spent, so the record can't be used again.
-        SignInToEnd {
-            server_url: r.session.server_url.clone(),
-            refresh_token: renewed.refresh_token,
-        }
-        .end_later(app);
-        let _ = delete_staged(app);
+    let mut r = record_with(&renewed.refresh_token)?;
+    if !starting_point_holds_locked(app, &r).map_err(|_| YesStopped::StorageUnreadable)? {
+        drop_and_end_locked(app);
         return Err(YesStopped::PairAgain);
     }
-    if !holds.map_err(|_| YesStopped::StorageUnreadable)? {
-        if let Some(s) = drop_staged_locked(app) {
-            s.end_later(app);
-        }
-        return Err(YesStopped::PairAgain);
+    // The second write, and the point of no return.
+    r.session = session;
+    r.roster = roster;
+    r.confirmed = true;
+    if fails_at("confirm") || write_staged(app, &r).is_err() {
+        return Err(YesStopped::StorageUnreadable);
     }
     if let Err(why) = check_paired_account_locked(&app.renewal.store, &r.session, &r.roster) {
-        if let Some(s) = drop_staged_locked(app) {
-            s.end_later(app);
-        }
+        drop_and_end_locked(app);
         return Err(match why {
             PairedAccountRefused::OtherAccount => YesStopped::KnowsAnotherAccount,
             _ => YesStopped::PairAgain,
@@ -520,6 +586,13 @@ pub async fn answer_yes(
             crate::recovery_record::note_joined(&app.renewal.store, &r.session);
         }
         store_anchor(&app.renewal.store, &r.session, Some(&r.roster))?;
+        // The person answered without knowing of these.
+        note_added(
+            &app.renewal.store,
+            &r.session,
+            Some(&members_of(&staged_list)),
+            &members_of(&r.roster),
+        )?;
         if fails_at("publish") {
             return Err("stopped".to_string());
         }
