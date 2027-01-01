@@ -5,6 +5,7 @@ use super::super::pairing_staged::*;
 use super::*;
 use yapstack_common::auth::{AccountKeysResponse, VaultKeyEnvelope};
 use yapstack_crypto::rotation::{seal_envelope, Keyring, Recipient};
+use yapstack_sync_client::device_list::LIST_OF_ANOTHER_ACCOUNT;
 use yapstack_sync_client::keys::EARLIER_KEYS_UNREADABLE as UNREADABLE;
 use yapstack_sync_client::pairing_staged::PAIR_AGAIN;
 
@@ -183,6 +184,42 @@ async fn yes_checks_the_anchor_again() {
     // The renewed sign-in is ended.
     assert_eq!(relay.lock().unwrap().signed_out, ["t-refresh-2"]);
     finish();
+}
+
+/// Another account is saved here by the time of Yes. If it has the staged key, a new code leads to
+/// the sentence about that. If it has its own, the person can forget it first.
+#[tokio::test]
+async fn yes_checks_for_another_account_again() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let cases = [
+        (KEY, true, YesStopped::PairAgain),
+        (KEY, false, YesStopped::PairAgain),
+        ([8; 32], false, YesStopped::KnowsAnotherAccount),
+    ];
+    for (key, forgotten, stopped) in cases {
+        let (url, relay) = serve(relay_with_list());
+        staged_at(&url).await;
+        another_account(&url, &key, forgotten);
+        let anchor = anchor_now(&url);
+        assert_eq!(answer_yes().await, Err(stopped));
+        settle().await;
+        assert!(load_session().unwrap().is_none());
+        assert!(load_staged().unwrap().is_none());
+        assert_eq!(anchor_now(&url), anchor);
+        assert_eq!(relay.lock().unwrap().signed_out, ["t-refresh-2"]);
+        finish();
+    }
+}
+
+/// Makes the account saved here another one with this key.
+fn another_account(url: &str, key: &[u8; 32], forgotten: bool) {
+    let mut a = saved_list::load_account_anchor(url, EMAIL)
+        .unwrap()
+        .unwrap();
+    a.tenant_id = Uuid::from_u128(OTHER_TENANT);
+    a.list_key = Some(B64.encode(roster_verifying_pub(key)));
+    a.forgotten = forgotten;
+    saved_list::store_account_anchor(url, EMAIL, &a).unwrap();
 }
 
 #[tokio::test]
@@ -805,6 +842,7 @@ async fn a_refusal_at_staging_sends_no_m6() {
         .unwrap()
         .unwrap();
     other.tenant_id = Uuid::from_u128(OTHER_TENANT);
+    other.list_key = Some(B64.encode(roster_verifying_pub(&[8; 32])));
     saved_list::store_account_anchor(&url, EMAIL, &other).unwrap();
     assert!(matches!(
         n.await.unwrap(),
@@ -869,26 +907,33 @@ async fn pairs_after_a_change(
 }
 
 /// Signed out before the key changed, then paired: the relay's keyring proves the change, and the
-/// earlier key is there from then on.
+/// earlier key is there from then on. The same if the person forgot that account.
 #[tokio::test]
 async fn a_computer_signed_out_before_a_key_change_can_be_paired() {
     let _slot = tests::SESSION_SLOT.lock().await;
-    let (url, relay, flow) = pairs_after_a_change(sealed_keyring(&KEY, 1), |_| ()).await;
-    assert!(matches!(flow, Ok(Flow::Staged(..))));
-    let staged = load_staged().unwrap().unwrap().session;
-    assert_eq!((staged.epoch, staged.vault_key().unwrap()), (1, NEW_KEY));
-    assert_eq!(earlier_keys(&staged), [(0, KEY)]);
-    let list = relay.lock().unwrap().list.clone().unwrap().0;
-    relay.lock().unwrap().keys = ok(&keys_for(1, &list));
-    answer_yes().await.unwrap();
-    let s = load_session().unwrap().expect("published");
-    assert_eq!((s.epoch, s.vault_key().unwrap()), (1, NEW_KEY));
-    assert_eq!(earlier_keys(&s), [(0, KEY)]);
-    let a = saved_list::load_account_anchor(&url, EMAIL)
-        .unwrap()
-        .unwrap();
-    assert_eq!(a.list_key, Some(B64.encode(roster_verifying_pub(&NEW_KEY))));
-    finish();
+    for forgotten in [false, true] {
+        let (url, relay, flow) = pairs_after_a_change(sealed_keyring(&KEY, 1), |url| {
+            if forgotten {
+                saved_list::forget_account_anchor(url, EMAIL).unwrap();
+            }
+        })
+        .await;
+        assert!(matches!(flow, Ok(Flow::Staged(..))));
+        let staged = load_staged().unwrap().unwrap().session;
+        assert_eq!((staged.epoch, staged.vault_key().unwrap()), (1, NEW_KEY));
+        assert_eq!(earlier_keys(&staged), [(0, KEY)]);
+        let list = relay.lock().unwrap().list.clone().unwrap().0;
+        relay.lock().unwrap().keys = ok(&keys_for(1, &list));
+        answer_yes().await.unwrap();
+        let s = load_session().unwrap().expect("published");
+        assert_eq!((s.epoch, s.vault_key().unwrap()), (1, NEW_KEY));
+        assert_eq!(earlier_keys(&s), [(0, KEY)]);
+        let a = saved_list::load_account_anchor(&url, EMAIL)
+            .unwrap()
+            .unwrap();
+        assert_eq!(a.list_key, Some(B64.encode(roster_verifying_pub(&NEW_KEY))));
+        finish();
+    }
 }
 
 /// A keyring never has the current key, so an anchor with that one needs no proof.
@@ -917,6 +962,8 @@ async fn staging_stops_without_a_whole_keyring_or_a_proven_key() {
     let no_account: fn(&str) = |url| saved_list::clear_account_anchor(url, EMAIL).unwrap();
     let as_it_is: fn(&str) = |_| ();
     let t_removed: fn(&str) = |url| remember_removed(url, &T_SEED);
+    let earlier_known: fn(&str) = |url| another_account(url, &KEY, true);
+    let key_known: fn(&str) = |url| another_account(url, &NEW_KEY, false);
     let waiting: fn(&str) = |_| write_staged(&waiting_record()).unwrap();
     let damaged = Some(B64.encode([1; 109]));
     let cases = [
@@ -935,6 +982,18 @@ async fn staging_stops_without_a_whole_keyring_or_a_proven_key() {
             sealed_keyring(&[7; 32], 1),
             as_it_is,
             PAIR_AGAIN,
+        ),
+        (
+            "an earlier key of a forgotten account",
+            good(),
+            earlier_known,
+            LIST_OF_ANOTHER_ACCOUNT,
+        ),
+        (
+            "the key of another account",
+            good(),
+            key_known,
+            LIST_OF_ANOTHER_ACCOUNT,
         ),
         (
             "a removed device on the list",
@@ -1030,11 +1089,19 @@ fn anchor(tenant: u128, counter: i64, fingerprint: Option<&str>) -> AccountAncho
 
 fn check_with(a: Option<AccountAnchor>) -> Result<(), saved_list::PairedAccountRefused> {
     let (s, list) = paired_session();
+    check_these(&s, &list, a)
+}
+
+fn check_these(
+    s: &Session,
+    list: &SignedRoster,
+    a: Option<AccountAnchor>,
+) -> Result<(), saved_list::PairedAccountRefused> {
     saved_list::clear_account_anchor(ANCHORS, EMAIL).unwrap();
     if let Some(a) = a {
         saved_list::store_account_anchor(ANCHORS, EMAIL, &a).unwrap();
     }
-    let result = saved_list::check_paired_account_locked(&s, &list);
+    let result = saved_list::check_paired_account_locked(s, list);
     saved_list::clear_account_anchor(ANCHORS, EMAIL).unwrap();
     result
 }
@@ -1167,6 +1234,54 @@ async fn the_anchor_rules_for_a_paired_account() {
     for (name, a, want) in cases {
         assert_eq!(check_with(a), want, "{name}");
     }
+}
+
+/// Each account has keys of its own (§16.2).
+#[tokio::test]
+async fn a_key_known_from_another_account_stops_a_pairing() {
+    use saved_list::PairedAccountRefused as R;
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (mut s, list) = paired_session();
+    let mut earlier = Keyring::new();
+    earlier.add(0, &[8; 32]);
+    s.set_keyring(&earlier);
+    let key = |k: &[u8; 32]| Some(B64.encode(roster_verifying_pub(k)));
+    let another = Err(R::KeyOfAnotherAccount);
+    let cases = [
+        ("its key", OTHER_TENANT, 1, key(&KEY), another),
+        (
+            "its key as an earlier one",
+            OTHER_TENANT,
+            0,
+            key(&[8; 32]),
+            another,
+        ),
+        ("the account itself", TENANT, 1, key(&KEY), Ok(())),
+        (
+            "the account itself, before a change",
+            TENANT,
+            0,
+            key(&[8; 32]),
+            Ok(()),
+        ),
+    ];
+    for (name, tenant, epoch, list_key, want) in cases {
+        for forgotten in [true, false] {
+            let a = AccountAnchor {
+                epoch,
+                list_key: list_key.clone(),
+                forgotten,
+                ..anchor(tenant, 4, Some("x"))
+            };
+            assert_eq!(check_these(&s, &list, Some(a)), want, "{name}, {forgotten}");
+        }
+    }
+    // Saved by an earlier version: there is no key to compare.
+    let a = AccountAnchor {
+        forgotten: true,
+        ..anchor(OTHER_TENANT, 4, Some("x"))
+    };
+    assert_eq!(check_these(&s, &list, Some(a)), Ok(()));
 }
 
 // ----- T reads N's entry back from the accepted list -----

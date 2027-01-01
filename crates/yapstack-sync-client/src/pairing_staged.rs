@@ -17,6 +17,7 @@ use yapstack_crypto::rotation::RotationError;
 use zeroize::Zeroizing;
 
 use crate::cache::*;
+use crate::device_list::LIST_OF_ANOTHER_ACCOUNT;
 use crate::identity::{load_identity_or_none_if_damaged, DeviceIdentity};
 use crate::key_follow::{follow_for_pairing, FollowError};
 use crate::pairing::*;
@@ -291,6 +292,7 @@ fn expired(r: &StagedRecord) -> bool {
 fn refused(why: PairedAccountRefused) -> String {
     match why {
         PairedAccountRefused::OtherAccount => KNOWS_ANOTHER_ACCOUNT.to_string(),
+        PairedAccountRefused::KeyOfAnotherAccount => LIST_OF_ANOTHER_ACCOUNT.to_string(),
         PairedAccountRefused::Mismatch => PAIR_AGAIN.to_string(),
         PairedAccountRefused::List(list) => format!("{} {PAIR_AGAIN}", list.sentence()),
     }
