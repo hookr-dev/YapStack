@@ -4,6 +4,9 @@
 //! No app can change the key before step 7, so a test client does it. The relay lets it only when
 //! every device reports level 2. The app doesn't claim that level yet, so each device is behind a
 //! proxy that says it.
+//!
+//! [`WAITING`] is what the app can't do yet. It isn't part of a normal run: name a scenario there,
+//! or `key-change`. Once the app can, move it to `scenarios::ALL`.
 
 use std::time::Duration;
 
@@ -14,8 +17,18 @@ use yapstack_sync_client::test_support::proxy::{At, Proxy};
 use yapstack_sync_client::test_support::test_device::TestDevice;
 
 use crate::pairing::{add, show_number, signed_in, until, yes, N_STATUS};
-use crate::scenarios::{has, uploaded, LATER, SOON};
+use crate::scenarios::{has, uploaded, Scenario, LATER, SOON};
 use crate::world::{ensure, text, wav, workspace, Account, Dev, Report, World, QUIET};
+
+/// Nothing at the moment.
+pub const WAITING: &[(&str, Scenario)] = &[];
+
+/// Level 2 says that the app follows a key change (CRYPTO_SPEC §16.11), so no build may claim it
+/// while a scenario still waits here. This breaks the build, which CI does.
+const _: () = assert!(
+    yapstack_sync::SYNC_CAPABILITY_LEVEL < 2 || WAITING.is_empty(),
+    "move the key-change scenarios to scenarios::ALL before the app claims level 2"
+);
 
 /// The test client, an approved device of the account.
 struct Client {

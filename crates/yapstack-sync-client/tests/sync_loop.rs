@@ -56,6 +56,8 @@ struct Asked {
     at: Instant,
     path: String,
     token: String,
+    /// The key's number that the request named.
+    key_epoch: u32,
 }
 
 #[derive(Default)]
@@ -231,6 +233,7 @@ fn answer(sock: TcpStream, relay: &Shared) -> std::io::Result<()> {
         at: Instant::now(),
         path: path.clone(),
         token: token.clone(),
+        key_epoch,
     });
     if path == "/sync/stream" {
         return stream(sock.into_inner(), relay, &token);
@@ -1158,8 +1161,13 @@ fn changed_to(epoch: u32, envelope: bool) -> KeyAnswer {
 /// The account's key changes while this device runs. Asked once more, the relay says that the
 /// device is on it.
 fn change_the_key(relay: &Shared) {
+    change_the_key_unnoticed(relay);
+    relay.lock().unwrap().key_epoch = 1;
+}
+
+/// The same while no push or pull names the new number yet.
+fn change_the_key_unnoticed(relay: &Shared) {
     let mut relay = relay.lock().unwrap();
-    relay.key_epoch = 1;
     let then = KeyAnswer {
         stays: true,
         ..changed(false)
@@ -1418,9 +1426,9 @@ fn a_running_loop_stops_when_the_relay_goes_back() {
 #[test]
 fn the_loop_notices_that_a_command_followed() {
     let (this, _, relay) = running(normal());
-    change_the_key(&relay);
-    // No page names the new number yet, so only the saved sign-in tells.
-    relay.lock().unwrap().key_epoch = 0;
+    // Until no wake is left from before, so that the command is first.
+    std::thread::sleep(Duration::from_secs(1));
+    change_the_key_unnoticed(&relay);
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -1428,9 +1436,15 @@ fn the_loop_notices_that_a_command_followed() {
     assert!(rt.block_on(follow_with_saved_lists(this.store)).is_ok());
     assert!(is_on_the_new_key(&this));
     relay.lock().unwrap().key_epoch = 1;
-    let pulls = asked_to_send(&relay);
-    cycle_until("more cycles", || asked_to_send(&relay) > pulls + 2);
+    let (before, sent) = (relay.lock().unwrap().asked.len(), asked_to_send(&relay));
+    cycle_until("more cycles", || asked_to_send(&relay) > sent + 2);
     assert_eq!(key_checks(&relay).len(), 3, "start, command, loop");
+    // Otherwise the relay's answer would have told the loop.
+    let relay = relay.lock().unwrap();
+    let mut sending = relay.asked[before..]
+        .iter()
+        .filter(|a| SENDING.contains(&&*a.path));
+    assert!(sending.all(|a| a.key_epoch == 1), "under the old number");
 }
 
 /// The relay lost changes while the loop runs. This device sends them back, but only once it knows
@@ -1485,8 +1499,7 @@ fn a_list_read_that_meets_another_key_makes_the_loop_ask() {
         ..normal()
     });
     cycle_until("the first read", || !list_reads().is_empty());
-    change_the_key(&relay);
-    relay.lock().unwrap().key_epoch = 0;
+    change_the_key_unnoticed(&relay);
     skew_clock(LIST_WATCH_INTERVAL);
     cycle_until("followed", || is_on_the_new_key(&this));
 }
