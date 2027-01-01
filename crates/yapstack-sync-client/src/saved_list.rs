@@ -166,6 +166,25 @@ fn check_saved_key(
     }
 }
 
+/// Whether the key of `s`, or an earlier one in `served`, is known from another account: from its
+/// anchor, forgotten or not, or from the sign-in `live`. Each account has keys of its own, so that is
+/// never right (CRYPTO_SPEC §16.2).
+fn has_key_of_another_account(
+    anchors: &[AccountAnchor],
+    live: Option<&Session>,
+    s: &Session,
+    served: &Keyring,
+) -> bool {
+    let own = list_key(s);
+    anchors
+        .iter()
+        .map(|a| (a.tenant_id, a.list_key.clone()))
+        .chain(live.map(|l| (l.tenant_id, list_key(l))))
+        .filter(|(tenant, _)| *tenant != s.tenant_id)
+        .filter_map(|(_, key)| key)
+        .any(|key| own.as_ref() == Some(&key) || holds(served, &key))
+}
+
 /// At start, on a signed-in install: give the account's anchors the key of the session, if an
 /// earlier version saved them without one.
 pub fn fill_list_key(store: &impl SessionStore) -> Result<(), String> {
@@ -980,16 +999,8 @@ pub fn store_signed_in(
         .load_session_from_store()?
         .filter(|s| is_account(s, &session.server_url, &session.email));
     let served = session.keyring()?;
-    // Each account has keys of its own, so one that is known from another account is never right.
-    let known_keys = anchors
-        .iter()
-        .map(|a| (a.tenant_id, a.list_key.clone()))
-        .chain(live.iter().map(|s| (s.tenant_id, list_key(s))));
-    for (tenant, key) in known_keys {
-        let taken = |key: String| Some(&key) == list_key(session).as_ref() || holds(&served, &key);
-        if tenant != session.tenant_id && key.is_some_and(taken) {
-            return Err(LIST_OF_ANOTHER_ACCOUNT.to_string());
-        }
+    if has_key_of_another_account(&anchors, live.as_ref(), session, &served) {
+        return Err(LIST_OF_ANOTHER_ACCOUNT.to_string());
     }
     let holds_newer_keys = live
         .as_ref()
@@ -1146,6 +1157,8 @@ fn keep_keys_of(new: &mut Session, live: &Session) -> Result<(), String> {
 pub enum PairedAccountRefused {
     /// A saved anchor at this address and email names another account (CRYPTO_SPEC §15.4).
     OtherAccount,
+    /// The vault key or an earlier one is known from another account (§16.2).
+    KeyOfAnotherAccount,
     /// The salt or the vault key isn't the saved one.
     Mismatch,
     List(ListRefused),
@@ -1155,6 +1168,8 @@ pub enum PairedAccountRefused {
 /// its address and email, as they are now. The caller holds `session_store_lock`, so this
 /// compares with the anchor as it was before the caller writes anything.
 ///
+/// - A key known from another account stops it, also from a forgotten one. This comes first, because
+///   forgetting an account can't help there.
 /// - An anchor that isn't forgotten counts. If it names another tenant, pairing stops.
 /// - A forgotten anchor counts only for its own tenant (the list from a grant always names
 ///   the real tenant, so the first-list case doesn't arise).
@@ -1169,6 +1184,12 @@ pub fn check_paired_account_locked(
 ) -> Result<(), PairedAccountRefused> {
     let anchors = load_anchors(store, &session.server_url, &session.email)
         .map_err(|_| PairedAccountRefused::Mismatch)?;
+    let earlier = session
+        .keyring()
+        .map_err(|_| PairedAccountRefused::Mismatch)?;
+    if has_key_of_another_account(&anchors, None, session, &earlier) {
+        return Err(PairedAccountRefused::KeyOfAnotherAccount);
+    }
     if anchors
         .iter()
         .any(|a| !a.forgotten && a.tenant_id != session.tenant_id)
@@ -1176,9 +1197,6 @@ pub fn check_paired_account_locked(
         return Err(PairedAccountRefused::OtherAccount);
     }
     let salt = |b64: &Option<String>| b64.as_deref().and_then(|v| B64.decode(v).ok());
-    let earlier = session
-        .keyring()
-        .map_err(|_| PairedAccountRefused::Mismatch)?;
     let mut saved = SavedList::none();
     for a in anchors.iter().filter(|a| a.tenant_id == session.tenant_id) {
         let salt_differs =
@@ -1684,6 +1702,26 @@ mod tests {
                 new.0.tenant_id = Uuid::from_u128(1);
                 stops(&store, &new, LIST_OF_ANOTHER_ACCOUNT, false);
             }
+        }
+    }
+
+    /// Also when only the sign-in knows that key: an earlier version saved the anchor without one.
+    #[test]
+    fn a_key_known_from_the_sign_in_of_another_account_is_never_taken() {
+        let _turn = empty_cache();
+        let store = Flaky::default();
+        takes(&store, &signed(5, &[1])).unwrap();
+        let s = sample_session();
+        let name = &anchor_names(&s.server_url, &s.email)[0];
+        let mut a: AccountAnchor =
+            serde_json::from_str(&store.get(name).unwrap().unwrap()).unwrap();
+        a.list_key = None;
+        store
+            .set(name, &serde_json::to_string(&a).unwrap())
+            .unwrap();
+        for mut new in [signed(6, &[1]), signed_with([6; 32], 1, &[(0, 9)], 6, &[1])] {
+            new.0.tenant_id = Uuid::from_u128(1);
+            stops(&store, &new, LIST_OF_ANOTHER_ACCOUNT, false);
         }
     }
 
