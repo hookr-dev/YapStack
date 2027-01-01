@@ -60,14 +60,19 @@ pub enum Followed {
 }
 
 impl Followed {
+    /// The sign-in, on the account's key.
+    pub(crate) fn session(&self) -> &Session {
+        let (Self::Unsupported(s) | Self::Current(s, _) | Self::Changed(s, _)) = self;
+        s
+    }
+
     /// What the next drain seals and opens with. Only right after the relay gave every key of the
     /// account may that drain drop an unsent entry that no key opens (CRYPTO_SPEC §16.9).
     ///
     /// # Errors
     /// If a key in the sign-in can't be read.
     pub fn cipher(&self) -> Result<ChangesetCipher, String> {
-        let (Self::Unsupported(s) | Self::Current(s, _) | Self::Changed(s, _)) = self;
-        let cipher = s.cipher()?;
+        let cipher = self.session().cipher()?;
         Ok(match self {
             Self::Unsupported(_) => cipher,
             Self::Current(..) | Self::Changed(..) => cipher.with_every_key(),
@@ -164,7 +169,7 @@ impl Session {
     ///
     /// # Errors
     /// If a key can't be read.
-    pub(crate) fn cipher(&self) -> Result<ChangesetCipher, String> {
+    pub fn cipher(&self) -> Result<ChangesetCipher, String> {
         Ok(ChangesetCipher::new(
             self.vault_key()?,
             self.epoch,

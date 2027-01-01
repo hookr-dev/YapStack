@@ -63,11 +63,8 @@ use uuid::Uuid;
 use yapstack_common::auth::{DevicesResponse, RosterUploadRequest};
 use yapstack_crypto::roster::{self, RosterDeviceEntry, SignedRoster};
 use yapstack_sync::conversion::live_is_crr_prepared;
-use yapstack_sync::crypto::ChangesetCipher;
 use yapstack_sync::transport::SyncTransport;
-use yapstack_sync::{
-    outbox, transport::HttpTransport, CrsqlDb, CRSQLITE_ENGINE_VERSION, SYNC_SCHEMA_VERSION,
-};
+use yapstack_sync::{outbox, transport::HttpTransport, CrsqlDb};
 use yapstack_sync_client::binding::*;
 pub use yapstack_sync_client::cache::cred_cache_handle;
 use yapstack_sync_client::cache::*;
@@ -2552,18 +2549,11 @@ pub fn sync_retry_crypto_quarantine(app: tauri::AppHandle) -> Result<u32, String
     let Some(session) = enabled_session()? else {
         return Ok(0);
     };
-    let vault_key = session.vault_key()?;
+    let cipher = session.cipher()?;
     let db_path = live_db_path(&app)?;
     // CrsqlDb::open registers the pinned CRR engine + sync pragmas (busy_timeout/WAL), so this
     // second connection merges recovered changesets safely alongside the running drain.
     let db = CrsqlDb::open(&db_path).map_err(|e| e.to_string())?;
-    let cipher = ChangesetCipher::new(
-        vault_key,
-        session.epoch,
-        session.tenant_id,
-        SYNC_SCHEMA_VERSION,
-        CRSQLITE_ENGINE_VERSION,
-    );
     let report = outbox::retry_crypto_quarantine(db.conn(), &cipher).map_err(|e| e.to_string());
     // After an error too: the others may have been recovered.
     if report.as_ref().map_or(true, |r| r.recovered > 0) {
@@ -3278,7 +3268,8 @@ mod tests {
     use yapstack_sync::conversion::{
         all_user_table_row_counts, heal_crr_trigger_arity, remove_db_files, remove_sidecars,
     };
-    use yapstack_sync::{schema, state};
+    use yapstack_sync::crypto::ChangesetCipher;
+    use yapstack_sync::{schema, state, CRSQLITE_ENGINE_VERSION, SYNC_SCHEMA_VERSION};
     use yapstack_sync_client::test_support::*;
 
     /// The signed-in session is one slot for the whole process, and so are the lanes. Tests

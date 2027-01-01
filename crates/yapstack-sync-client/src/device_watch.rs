@@ -5,6 +5,8 @@
 use std::time::{Duration, Instant};
 
 use crate::cache::load_session;
+use crate::device_list::LIST_NOT_SIGNED_BY_KEY;
+use crate::key_check::check_key_again;
 use crate::pairing::Background;
 use crate::saved_list::reanchor_roster;
 use crate::secrets::SessionStore;
@@ -78,7 +80,13 @@ pub async fn read_list(
     let Some(mut session) = load_session(store)? else {
         return Ok(());
     };
-    reanchor_roster(store, &mut session).await?;
+    if let Err(e) = reanchor_roster(store, &mut session).await {
+        // Another device may have changed the account's key (CRYPTO_SPEC §16.9).
+        if e == LIST_NOT_SIGNED_BY_KEY {
+            check_key_again();
+        }
+        return Err(e);
+    }
     after_list_read(session).await;
     Ok(())
 }

@@ -11,6 +11,7 @@ use yapstack_common::sync::MAX_PULL_BYTES;
 
 use serde_json::json;
 
+use crate::key_change;
 use crate::pairing;
 use crate::world::{ensure, own_entry, text, wav, workspace, Account, Dev, Report, World, QUIET};
 
@@ -37,6 +38,17 @@ pub const ALL: &[(&str, Scenario)] = &[
     ("relay-restored", relay_restored),
     ("relay-wiped", relay_wiped),
     ("relay-replaced", relay_replaced),
+    ("key-change-online", key_change::online),
+    ("key-change-offline", key_change::offline),
+    ("key-change-lost-answer", key_change::lost_answer),
+    ("key-change-list-fetch", key_change::list_fetch),
+    ("key-change-waiting-device", key_change::waiting_device),
+    ("key-change-turning-on", key_change::turning_on),
+    ("key-change-removed-device", key_change::removed_device),
+    ("key-change-killed", key_change::killed),
+    ("key-change-relay-restored", key_change::relay_restored),
+    ("key-change-pairing", key_change::pairing),
+    ("key-change-paired-after", key_change::paired_after),
 ];
 
 pub const SOON: Duration = Duration::from_secs(60);

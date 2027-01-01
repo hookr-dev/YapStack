@@ -11,7 +11,6 @@ use rusqlite::Connection;
 use serde::Serialize;
 use uuid::Uuid;
 use yapstack_sync::conversion::heal_crr_trigger_arity;
-use yapstack_sync::crypto::ChangesetCipher;
 use yapstack_sync::transport::{HttpTransport, SyncTransport};
 use yapstack_sync::{
     cascade, outbox, schema, state, uniqueness, CrsqlDb, CRSQLITE_ENGINE_VERSION,
@@ -691,7 +690,7 @@ pub fn spawn_drain(
             let mut tip = TipCheck::default();
             let mut list_watch = ListWatch::new();
             // From the latest check of the key. `None`: it has to be checked first.
-            let mut cipher: Option<ChangesetCipher> = None;
+            let mut key: Option<KeyInUse> = None;
             // The number of the key that the relay gave, if it named another one right after.
             let mut contradicted: Option<u32> = None;
 
@@ -706,20 +705,20 @@ pub fn spawn_drain(
 
                 // CRYPTO_SPEC §16.9: nothing is sent, and nothing pulled, before this device's key
                 // is known to be the account's, or while sync is stopped for it.
-                if !key_lets_lanes_run() {
+                if !key.as_ref().is_some_and(KeyInUse::still_good) {
                     KEY_CHECKED.reset();
-                    cipher = None;
+                    key = None;
                 }
                 // Of a token that was renewed for this cycle.
                 let mut lifetime = None;
-                let just_checked = cipher.is_none();
-                let cipher = match &cipher {
-                    Some(cipher) => cipher,
+                let just_checked = key.is_none();
+                let cipher = match &key {
+                    Some(key) => &key.cipher,
                     None => match rt.block_on(check_key(app.renewal, &transport, &mut ran_out_in_a_row)) {
                         KeyCheck::Ready(checked, renewed) => {
                             lifetime = renewed;
                             KEY_CHECKED.set(true);
-                            &*cipher.insert(checked)
+                            &key.insert(checked).cipher
                         }
                         KeyCheck::Stopped => {
                             // The relay answered.

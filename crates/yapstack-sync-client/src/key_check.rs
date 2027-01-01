@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use yapstack_sync::crypto::ChangesetCipher;
 use yapstack_sync::transport::HttpTransport;
+use zeroize::Zeroizing;
 
-use crate::cache::load_session;
+use crate::cache::{cred_cache, load_session};
 use crate::key_follow::{FollowError, Followed, NoAnswer};
 use crate::key_stop::key_stop;
 use crate::removed::{check_if_removed, REMOVED};
@@ -36,13 +37,31 @@ pub(crate) fn check_key_again() {
     CHECK_AGAIN.store(true, Ordering::SeqCst);
 }
 
+/// The key the loop seals and opens with, from its latest check.
+pub(crate) struct KeyInUse {
+    pub(crate) cipher: ChangesetCipher,
+    vault_key_b64: Zeroizing<String>,
+}
+
+impl KeyInUse {
+    /// Whether the loop may go on with it. Not while sync is stopped, when something says that the
+    /// account has another key, or when a command followed a change meanwhile.
+    pub(crate) fn still_good(&self) -> bool {
+        let cache = cred_cache().read().unwrap_or_else(|e| e.into_inner());
+        let same = cache.session.as_ref().is_none_or(|s| {
+            s.epoch == self.cipher.epoch() && s.vault_key_b64 == *self.vault_key_b64
+        });
+        same && !CHECK_AGAIN.load(Ordering::SeqCst) && key_stop().is_none()
+    }
+}
+
 /// The most a relay can make the loop wait with `Retry-After`.
 const LONGEST_WAIT: Duration = Duration::from_secs(60 * 60);
 
 pub(crate) enum KeyCheck {
     /// The device has the account's key. What to seal and open with, and how long the token lasts
     /// if it was renewed for this.
-    Ready(ChangesetCipher, Option<Lifetime>),
+    Ready(KeyInUse, Option<Lifetime>),
     /// It can't go on with the account's key. [`key_stop`] says why.
     Stopped,
     /// It isn't known yet. The health to show, and how long to wait if the relay said so.
@@ -76,9 +95,9 @@ pub(crate) async fn check_key(
             Ok(None) => return KeyCheck::failed("not signed in"),
             Err(e) => return KeyCheck::failed(e),
         };
-        let cipher = match follow_with_saved_lists(&app.store).await {
+        let (cipher, vault_key_b64) = match follow_with_saved_lists(&app.store).await {
             Ok(followed) => {
-                let cipher = followed.cipher();
+                let key = (followed.cipher(), followed.session().vault_key_b64.clone());
                 if let Followed::Current(mut s, list) | Followed::Changed(mut s, list) = followed {
                     match save_followed_list(&app.store, &mut s, &list) {
                         Err(e) if e == CHANGED_MEANWHILE => return KeyCheck::failed(e),
@@ -86,12 +105,12 @@ pub(crate) async fn check_key(
                         Ok(()) => {}
                     }
                 }
-                cipher
+                key
             }
             // Stopped if the key doesn't fit. Anything else wrong with the list stops no note.
             Err(FollowError::NoChange(e)) => {
                 tracing::warn!("sync: the device list doesn't fit the account: {e:?}");
-                signed_in.cipher()
+                (signed_in.cipher(), signed_in.vault_key_b64.clone())
             }
             Err(e @ (FollowError::RelayWentBack { .. } | FollowError::Refused(_))) => {
                 tracing::warn!("sync: this device can't take the account's key: {e:?}");
@@ -140,7 +159,16 @@ pub(crate) async fn check_key(
         };
         return match cipher {
             _ if key_stop().is_some() => KeyCheck::Stopped,
-            Ok(cipher) => KeyCheck::Ready(cipher, renewed),
+            Ok(cipher) => {
+                let vault_key_b64 = Zeroizing::new(vault_key_b64);
+                KeyCheck::Ready(
+                    KeyInUse {
+                        cipher,
+                        vault_key_b64,
+                    },
+                    renewed,
+                )
+            }
             Err(e) => KeyCheck::failed(e),
         };
     }

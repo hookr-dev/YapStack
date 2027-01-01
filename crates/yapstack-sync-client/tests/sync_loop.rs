@@ -1156,8 +1156,13 @@ fn changed_to(epoch: u32, envelope: bool) -> KeyAnswer {
 /// The account's key changes while this device runs. Asked once more, the relay says that the
 /// device is on it.
 fn change_the_key(relay: &Shared) {
+    change_the_key_unnoticed(relay);
+    relay.lock().unwrap().key_epoch = 1;
+}
+
+/// The same while no push or pull names the new number yet.
+fn change_the_key_unnoticed(relay: &Shared) {
     let mut relay = relay.lock().unwrap();
-    relay.key_epoch = 1;
     let then = KeyAnswer {
         stays: true,
         ..changed(false)
@@ -1410,6 +1415,103 @@ fn a_running_loop_stops_when_the_relay_goes_back() {
     });
     assert_eq!(key_stop(), Some(KeyStopKind::RelayWentBack));
     nothing_is_sent(&relay);
+}
+
+/// A command followed the change first. Nothing but the saved sign-in tells the loop.
+#[test]
+fn the_loop_notices_that_a_command_followed() {
+    let (this, _, relay) = running(normal());
+    // Until no wake is left from before, so that the command is first.
+    std::thread::sleep(Duration::from_secs(1));
+    change_the_key_unnoticed(&relay);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    assert!(rt.block_on(follow_with_saved_lists(this.store)).is_ok());
+    assert!(is_on_the_new_key(&this));
+    let before = {
+        let mut relay = relay.lock().unwrap();
+        relay.key_epoch = 1;
+        relay.asked.len()
+    };
+    let sent = asked_to_send(&relay);
+    cycle_until("more cycles", || asked_to_send(&relay) > sent + 2);
+    assert_eq!(key_checks(&relay).len(), 3, "start, command, loop");
+    // After a push or pull under the old key, the relay's answer would have told the loop.
+    let relay = relay.lock().unwrap();
+    let mut asked = relay.asked[before..].iter().map(|a| &*a.path);
+    let first = asked.find(|path| *path == "/account/keys" || SENDING.contains(path));
+    assert_eq!(first, Some("/account/keys"));
+}
+
+/// The list read that runs every 15 minutes finds a list another key signed. No page says so.
+#[cfg(feature = "test-support")]
+#[test]
+fn a_list_read_that_meets_another_key_makes_the_loop_ask() {
+    // Older than the list of the change.
+    let (device_list, signature, _) = sign_roster_for_upload(&roster(0, 0), &KEY).unwrap();
+    let (this, _, relay) = running(Relay {
+        list: Some(json!({
+            "device_list": device_list, "signature": signature, "counter": 0,
+            "vault_key_epoch": 0, "envelopes": [],
+        })),
+        ..normal()
+    });
+    cycle_until("the first read", || !list_reads().is_empty());
+    change_the_key_unnoticed(&relay);
+    skew_clock(LIST_WATCH_INTERVAL);
+    cycle_until("followed", || is_on_the_new_key(&this));
+}
+
+/// The relay was restored and the key changed again, so another key has a lower number than this
+/// device's, or the same one. After a sign-in in place the running loop goes on under it
+/// (CRYPTO_SPEC §16.9).
+#[test]
+fn a_running_loop_goes_to_another_key_with_a_lower_or_the_same_number() {
+    const THIRD_KEY: [u8; 32] = [4; 32];
+    for epoch in [0, 1] {
+        let alone = alone();
+        let (url, relay) = serve(Relay {
+            keys: [changed(false)].into(),
+            key_epoch: 1,
+            ..normal()
+        });
+        let (renewal, mut session) = after_a_change(&url);
+        let this = start_as(alone, (renewal, session.clone()), Duration::from_secs(60));
+        cycle_until("up to date", up_to_date);
+
+        (session.vault_key_b64, session.epoch) = (B64.encode(THIRD_KEY), epoch);
+        let mut answer = list_signed_with(&THIRD_KEY, epoch);
+        if epoch > 0 {
+            let mut keyring = Keyring::new();
+            keyring.add(0, &KEY);
+            let sealed = keyring.seal(&THIRD_KEY, TENANT.as_bytes(), epoch).unwrap();
+            answer["wrapped_keyring"] = json!(B64.encode(sealed));
+        }
+        let before = {
+            let mut relay = relay.lock().unwrap();
+            relay.key_epoch = epoch;
+            relay.keys = [key_answer("200 OK", answer)].into();
+            store_session(&renewal.store, &session).unwrap();
+            relay.changes.len()
+        };
+        add_tag(&CrsqlDb::open(&this.library).unwrap(), "later", "Later");
+        // The relay takes it only under its own number.
+        cycle_until("sent", || relay.lock().unwrap().changes.len() > before);
+        assert_eq!(key_stop(), None);
+        let sent = relay.lock().unwrap().changes.last().unwrap().clone();
+        let blob = B64.decode(sent["ciphertext"].as_str().unwrap()).unwrap();
+        let third = ChangesetCipher::new(
+            THIRD_KEY,
+            epoch,
+            TENANT,
+            SYNC_SCHEMA_VERSION,
+            CRSQLITE_ENGINE_VERSION,
+        );
+        let seq = sent["client_seq"].as_i64().unwrap();
+        assert!(third.decrypt(THIS_DEVICE, seq, &blob).is_ok(), "{epoch}");
+    }
 }
 
 /// What the loop seals and opens with comes from the check, so what was sent before the change can
