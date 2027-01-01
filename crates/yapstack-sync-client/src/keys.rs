@@ -207,6 +207,9 @@ mod tests {
             open_served_keyring(&key, wrapped, tenant, epoch).map(|k| k.newest_first().count())
         };
         assert_eq!(open(None, 0), Ok(0));
+        // After a restore the number can be 0 again (CRYPTO_SPEC §16.2).
+        let at_0 = keyring.seal(&key, tenant.as_bytes(), 0).unwrap();
+        assert_eq!(open(Some(&B64.encode(&at_0)), 0), Ok(1));
         assert_eq!(open(Some(&B64.encode(&sealed)), 1), Ok(1));
         let bad = || Err(EARLIER_KEYS_UNREADABLE.to_string());
         assert_eq!(open(None, 1), bad());

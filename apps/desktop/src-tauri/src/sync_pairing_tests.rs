@@ -96,6 +96,7 @@ struct Relay {
     signed_out: Vec<String>,
     /// Changes what `pair/finish` answers.
     finish_salt: Option<[u8; 16]>,
+    finish_keyring: Option<String>,
     /// The relay serves this list at `pair/finish` instead of the one it holds.
     finish_list: Option<SignedRoster>,
     /// The relay serves a newer list at `pair/finish`, with N still on it.
@@ -387,6 +388,7 @@ impl Relay {
                     "email": self.finish_email.unwrap_or(EMAIL),
                     "salt_enc": B64.encode(self.finish_salt.unwrap_or(SALT)),
                     "device_list": list, "signature": signature,
+                    "wrapped_keyring": self.finish_keyring,
                 }),
             )
         } else if request.starts_with("POST /pair/password") {
@@ -1841,6 +1843,7 @@ fn the_sign_in_answer_must_match_the_grant() {
             salt_enc: B64.encode(SALT),
             device_list: serde_json::to_value(list).unwrap(),
             signature,
+            wrapped_keyring: None,
         };
         (grant, finished)
     };
