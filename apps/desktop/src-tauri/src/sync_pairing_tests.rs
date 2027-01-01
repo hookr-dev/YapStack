@@ -2563,8 +2563,8 @@ async fn a_token_that_runs_out_while_waiting_for_the_list_is_renewed_once() {
     clear_session().unwrap();
 }
 
-/// The person signs out, or in to another relay or account, while T waits to read the list again,
-/// and T's old token has run out by then. T stops, and the new sign-in's token is neither sent nor
+/// The person signs out, or in to another relay or account, while T reads the list again after a
+/// pause, and T's old token is refused. T stops, and the new sign-in's token is neither sent nor
 /// renewed.
 #[tokio::test]
 async fn a_sign_in_that_changes_while_waiting_for_the_list_is_left_alone() {
@@ -2575,13 +2575,14 @@ async fn a_sign_in_that_changes_while_waiting_for_the_list_is_left_alone() {
         let (at, relay, n) = added_with(|relay| {
             let dropped = drops_out(relay, 1);
             let mut drop_out = relay.hook.take().unwrap();
+            let count = dropped.clone();
             relay.hook = Some(Box::new(move |relay, request, body| {
                 let answer = drop_out(relay, request, body);
-                if relay.ran_out || !matches!(answer, Some(None)) {
+                if relay.ran_out || count.load(Ordering::SeqCst) != 2 {
                     return answer;
                 }
-                // The first read is lost, and the first pause begins. From now on every token is
-                // refused.
+                // The first read was lost. This is the one after the first pause, and from now on
+                // every token is refused.
                 relay.ran_out = true;
                 relay.t_bearer = Some("nobody has this".into());
                 if to == "nothing" {
@@ -2714,8 +2715,9 @@ async fn a_key_change_ends_the_pairing() {
         assert!(!relay.lock().unwrap().slots.contains_key(&5), "no M5");
         n.abort();
     }
-    // While T looks whether an upload without an answer arrived. It doesn't look again.
-    for change_at in [1, 2] {
+    // While T looks whether an upload without an answer arrived. It doesn't look again, also when it
+    // had just renewed its token.
+    for (change_at, refused) in [(1, None), (2, None), (3, Some(2))] {
         let reads = Arc::new(Mutex::new(0));
         let counted = reads.clone();
         let (at, relay, n) = added_with(|relay| {
@@ -2729,7 +2731,8 @@ async fn a_key_change_ends_the_pairing() {
                 if *reads == change_at {
                     take_new_key(1);
                 }
-                Some(json(503, serde_json::json!({})))
+                let status = if Some(*reads) == refused { 401 } else { 503 };
+                Some(json(status, serde_json::json!({})))
             }));
         })
         .await;
