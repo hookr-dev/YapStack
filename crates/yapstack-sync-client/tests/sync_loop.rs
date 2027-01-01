@@ -1169,6 +1169,8 @@ fn is_on_the_new_key(this: &ThisDevice) -> bool {
 #[test]
 fn a_change_while_the_loop_runs_is_followed_at_once() {
     let (this, url, relay) = running(normal());
+    // Until no wake is left from before, so that only the loop itself can hurry.
+    std::thread::sleep(Duration::from_secs(1));
     change_the_key(&relay);
     another_device_sends_under(&url, &relay, (&NEW_KEY, 1), "other", "After the change");
     drain_wake().notify_one();
