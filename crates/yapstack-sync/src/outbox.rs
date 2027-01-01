@@ -169,6 +169,12 @@ impl DrainReport {
             })
     }
 
+    /// Whether a relay recovery waits for the key to be compared.
+    #[must_use]
+    pub fn recovery_waits_for_key(&self) -> bool {
+        matches!(self.pull_error, Some(SyncError::KeyNotCompared))
+    }
+
     /// The first non-fatal transport error observed this cycle (push preferred over pull),
     /// for the caller to surface. `None` when both directions were clean.
     pub fn first_transport_error(&self) -> Option<&SyncError> {
@@ -1576,7 +1582,7 @@ async fn pull_direction<T: SyncTransport + ?Sized>(
             _ => relay_history::relay_matches(conn, transport, now).await?,
         };
         if !matches {
-            recovery_tip = Some(start_recovery(conn, transport, on_progress).await?);
+            recovery_tip = Some(start_recovery(conn, cipher, transport, on_progress).await?);
             continue;
         }
         let recovering = relay_history::recovering(conn)?;
@@ -1668,7 +1674,7 @@ async fn pull_direction<T: SyncTransport + ?Sized>(
         if recovering {
             resend_missing(conn, cipher, client_id, schema_version, engine_version)?;
         } else if relay_history::own_change_missing(conn)? {
-            recovery_tip = Some(start_recovery(conn, transport, on_progress).await?);
+            recovery_tip = Some(start_recovery(conn, cipher, transport, on_progress).await?);
             continue;
         }
         // Reported only now: the pull went on, but isn't complete without that change.
@@ -1680,9 +1686,11 @@ async fn pull_direction<T: SyncTransport + ?Sized>(
 /// newest change, which can be older than the last one this device saw.
 async fn start_recovery<T: SyncTransport + ?Sized>(
     conn: &Connection,
+    cipher: &ChangesetCipher,
     transport: &T,
     on_progress: &mut dyn FnMut(Progress),
 ) -> Result<i64, SyncError> {
+    cipher.may_recover()?;
     let tip = transport.completeness().await?.max_changeset_seq;
     relay_history::begin_recovery(conn, transport).await?;
     on_progress(Progress::Pulling {
@@ -1702,6 +1710,7 @@ fn resend_missing(
     schema_version: i32,
     engine_version: i32,
 ) -> Result<(), SyncError> {
+    cipher.may_recover()?;
     ensure_outbox_table(conn)?;
     let mut missing = relay_history::MissingRows::new(conn)?;
     let (mut total, mut first) = (0, true);

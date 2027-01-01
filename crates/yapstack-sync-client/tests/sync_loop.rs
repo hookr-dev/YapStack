@@ -1293,6 +1293,44 @@ fn the_loop_notices_that_a_command_followed() {
     assert_eq!(key_checks(&relay).len(), 3, "start, command, loop");
 }
 
+/// The relay lost changes while the loop runs. This device sends them back, but only once it knows
+/// that its key is still the account's: another one can have the same number (CRYPTO_SPEC §16.9).
+#[test]
+fn changes_the_relay_lost_go_back_only_under_the_accounts_key() {
+    for (answer, stop) in [
+        (right_key(), None),
+        (another_key(), Some(KeyStopKind::ListDoesntFit)),
+    ] {
+        let (this, _, relay) = running(normal());
+        let here = CrsqlDb::open(&this.library).unwrap();
+        add_tag(&here, "lost", "Lost");
+        let sent = || relay.lock().unwrap().changes.len();
+        cycle_until("sent", || sent() > 0 && up_to_date());
+        let (before, checks) = (sent(), key_checks(&relay).len());
+
+        {
+            let mut relay = relay.lock().unwrap();
+            relay.changes.clear();
+            relay.keys = [KeyAnswer {
+                stays: true,
+                ..answer
+            }]
+            .into();
+        }
+        add_tag(&here, "new", "New");
+        if stop.is_none() {
+            cycle_until("sent back", || sent() > before && up_to_date());
+            assert_eq!(key_checks(&relay).len(), checks + 1);
+        } else {
+            cycle_until("stopped", || key_stop().is_some());
+            nothing_is_sent(&relay);
+            assert_eq!(sent(), 1, "only the new tag, from before the check");
+        }
+        assert_eq!(key_stop(), stop);
+        assert_eq!(DRAIN_HEALTH.get(), DrainHealth::Ok);
+    }
+}
+
 /// The list read that runs every 15 minutes finds a list another key signed. No page says so.
 #[cfg(feature = "test-support")]
 #[test]

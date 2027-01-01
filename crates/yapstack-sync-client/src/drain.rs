@@ -710,8 +710,11 @@ pub fn spawn_drain(
                 // Of a token that was renewed for this cycle.
                 let mut lifetime = None;
                 let just_checked = key.is_none();
-                let cipher = match &key {
-                    Some(key) => &key.cipher,
+                let cipher = match &mut key {
+                    Some(key) => {
+                        key.cipher.set_checked_earlier();
+                        &key.cipher
+                    }
                     None => match rt.block_on(check_key(app.renewal, &transport, &mut ran_out_in_a_row)) {
                         KeyCheck::Ready(checked, renewed) => {
                             lifetime = renewed;
@@ -899,12 +902,14 @@ pub fn spawn_drain(
 
                 // CRYPTO_SPEC §16.9: the key was changed meanwhile, so this cycle ended early. Take
                 // the new one before the next cycle. That is no failure, unless the key was compared
-                // just before: then the relay contradicts itself.
+                // just before: then the relay contradicts itself. Nor is it one if the relay lost
+                // changes, and the key has to be compared before they are sent back.
                 let other_key = report.met_another_key();
-                if other_key.is_some() {
+                let recovery_waits = report.recovery_waits_for_key();
+                if other_key.is_some() || recovery_waits {
                     check_key_again();
                 }
-                let key_changed = other_key.is_some() && !just_checked;
+                let key_changed = recovery_waits || other_key.is_some() && !just_checked;
 
                 // Reinstate the stripped FK cascade + UNIQUE invariants deterministically after a
                 // merge (R4/R5). The proven-guards make maintenance safe against SYNTHETIC-DEFAULT
