@@ -2885,15 +2885,16 @@ vault keys, as housekeeping.
 
 **Learning of it.** From `vault_key_epoch` in a pull, from `key_epoch_stale`, or from a list with a
 higher epoch. The device runs §16.5 **before** it applies that page or calls that list forged.
-(Built: a cycle that meets another number, higher or lower, ends there. It applies
-nothing of that page and starts no recovery. The sync loop then asks for the account's key before
-its next cycle, without a wait and without an error. It asks as well when the list it reads every
-15 minutes is signed with another key, and when a command has followed a change meanwhile. If the
-relay keeps naming another number than the one it gives the key for, sync stops: with the sentence
-for a relay that went back if the named number is lower, and otherwise with the one for a change that
-couldn't be confirmed. "Keeps naming" means that it gave the same key twice in a row and named another
-number after each. Failed requests and a change that was followed don't count.) The
-audio lane pauses on `key_epoch_stale`, marks no upload as failed, and goes on after the adoption.
+(Built: a cycle that meets another number, higher or lower, ends there. It applies nothing of that
+page and starts no recovery. The sync loop then asks for the account's key before its next cycle,
+without an error. It asks at once, or at its next turn (up to 5 seconds later) if it had compared
+the keys right before that cycle. It asks as well when the list it reads every 15 minutes is signed
+with another key, and when a command has followed a change meanwhile. If the relay keeps naming
+another number than the one it gives the key for, sync stops: with the sentence for a relay that
+went back if the named number is lower, and otherwise with the one for a change that couldn't be
+confirmed. "Keeps naming" means that it gave the same key twice in a row and named another number
+after each. Failed requests and a change that was followed don't count.) The audio lane pauses on
+`key_epoch_stale`, marks no upload as failed, and goes on after the adoption.
 The device verifies the current list under its key when the sync lanes start, before its first push,
 **and when the relay no longer has the history it knows** (`relay_history.rs`), before the recovery
 stages or sends anything (`start_recovery` and `resend_missing` in `outbox.rs`). If the list doesn't
