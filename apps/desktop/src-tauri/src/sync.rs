@@ -5053,6 +5053,10 @@ mod tests {
                 if self.then_removed && self.made > 0 {
                     return ("401 Unauthorized", json!({ "code": "device_removed" }));
                 }
+                // So that an app that renews for ever fails its test instead of never ending it.
+                if self.made == 20 {
+                    return ("401 Unauthorized", json!({}));
+                }
                 (self.made, self.used) = (self.made + 1, 0);
                 let exp = chrono::Utc::now().timestamp() + 15 * 60;
                 let claims = json!({ "exp": exp, "n": self.made }).to_string();
