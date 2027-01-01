@@ -18,6 +18,7 @@ pub mod device_watch;
 pub mod drain;
 pub mod durable;
 pub mod identity;
+pub mod key_check;
 pub mod key_follow;
 pub mod key_stop;
 pub mod keys;

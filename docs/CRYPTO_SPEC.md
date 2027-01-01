@@ -2885,14 +2885,28 @@ vault keys, as housekeeping.
 
 **Learning of it.** From `vault_key_epoch` in a pull, from `key_epoch_stale`, or from a list with a
 higher epoch. The device runs §16.5 **before** it applies that page or calls that list forged.
-(Built in the engine: a cycle that meets another number, higher or lower, ends there. It applies
-nothing of that page and starts no recovery.) The
+(Built: a cycle that meets another number, higher or lower, ends there. It applies
+nothing of that page and starts no recovery. The sync loop then asks for the account's key before
+its next cycle, without a wait and without an error. If the relay keeps naming another number than
+the one it gives the key for, sync stops: with the sentence for a relay that went back if the named
+number is lower, and otherwise with the one for a change that couldn't be confirmed. "Keeps naming"
+means that it gave the same key twice in a row and named another number after each. Failed requests
+and a change that was followed don't count.) The
 audio lane pauses on `key_epoch_stale`, marks no upload as failed, and goes on after the adoption.
 The device verifies the current list under its key when the sync lanes start, before its first push,
 **and when the relay no longer has the history it knows** (`relay_history.rs`), before the recovery
 stages or sends anything (`start_recovery` and `resend_missing` in `outbox.rs`). If the list doesn't
 verify, it stops as in §16.5. Otherwise a device on a lost key with the same epoch would send its
 library again under that key.
+
+(Built for the start of the lanes: the sync loop asks `GET /account/keys` before its first cycle,
+and the audio lane waits for it. Until that succeeds the loop neither pushes nor pulls. A pull could
+move past changes that the device can't open yet, and the audio lane would seal under an old key. No
+answer is asked for again as after a failed pull, or as late as a 429 with `Retry-After` says. Sync
+stops only when the relay sent a list and the signature doesn't fit the key, the relay went back to
+an earlier key, or a change is refused. An account without a saved list on its first key, a relay
+without the route, and a list that is older or unreadable while the key fits are no reason to stop.
+While sync is stopped, the loop asks again every minute and as soon as a command ends the stop.)
 
 A **lower** epoch than the device's own, in a pull or in `key_epoch_stale`, is not a change to
 follow. The relay was restored from before the change (below). A sign-in in place is another matter:
@@ -2922,7 +2936,8 @@ counter, and its new numbers would be ones the relay already holds. One that doe
   removed. One entry per transaction, through the write turnstile. Schema, engine and capability
   levels stay;
 - or, if no key opens it, removed. The device decides this only after a **successful** `GET
-  /account/keys` whose keyring opened. Until then nothing is pushed, and pulls go on. In the same
+  /account/keys` whose keyring opened. Until then nothing is pushed, and nothing pulled: a pull
+  could move past changes that the device can't open yet. In the same
   transaction `relay_history::send_whole_library` is set, so the device reads the history once from
   the start and sends what the relay is missing. It MUST read the library in pieces.
   The rows are still in the database. The reseed path alone would not do: it walks only this

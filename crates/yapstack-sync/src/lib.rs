@@ -129,7 +129,8 @@ pub enum SyncError {
     CapabilityGateMissing { level: i32 },
     /// The account's vault key has another number on the relay than the one this device seals
     /// under (CRYPTO_SPEC §16.9). Nothing was uploaded, and nothing of a pulled page was used.
-    #[error("your account's encryption key was changed on another device")]
+    /// For the log only: the sync loop follows the change or shows why it stopped.
+    #[error("the relay has another key of the account, number {relay}")]
     OtherKey { relay: u32 },
     /// Unsent changes are under a key this device doesn't hold. Nothing is pushed until it has
     /// fetched the account's earlier keys (CRYPTO_SPEC §16.9).
