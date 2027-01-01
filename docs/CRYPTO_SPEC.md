@@ -2891,7 +2891,8 @@ its next cycle, without a wait and without an error. It asks as well when the li
 15 minutes is signed with another key, and when a command has followed a change meanwhile. If the
 relay keeps naming another number than the one it gives the key for, sync stops: with the sentence
 for a relay that went back if the named number is lower, and otherwise with the one for a change that
-couldn't be confirmed.) The
+couldn't be confirmed. "Keeps naming" means that it gave the same key twice in a row and named another
+number after each. Failed requests and a change that was followed don't count.) The
 audio lane pauses on `key_epoch_stale`, marks no upload as failed, and goes on after the adoption.
 (Built: it takes key and number together from the saved sign-in, before each recording. A file
 encrypted earlier under another key is encrypted again. One that the storage already has is not.)
