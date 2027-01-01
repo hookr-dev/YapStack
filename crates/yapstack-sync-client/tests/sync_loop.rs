@@ -54,8 +54,6 @@ struct Asked {
     at: Instant,
     path: String,
     token: String,
-    /// The key's number that the request named.
-    key_epoch: u32,
 }
 
 #[derive(Default)]
@@ -231,7 +229,6 @@ fn answer(sock: TcpStream, relay: &Shared) -> std::io::Result<()> {
         at: Instant::now(),
         path: path.clone(),
         token: token.clone(),
-        key_epoch,
     });
     if path == "/sync/stream" {
         return stream(sock.into_inner(), relay, &token);
@@ -1433,17 +1430,19 @@ fn the_loop_notices_that_a_command_followed() {
         .unwrap();
     assert!(rt.block_on(follow_with_saved_lists(this.store)).is_ok());
     assert!(is_on_the_new_key(&this));
-    relay.lock().unwrap().key_epoch = 1;
-    let before = relay.lock().unwrap().asked.len();
+    let before = {
+        let mut relay = relay.lock().unwrap();
+        relay.key_epoch = 1;
+        relay.asked.len()
+    };
     let sent = asked_to_send(&relay);
     cycle_until("more cycles", || asked_to_send(&relay) > sent + 2);
     assert_eq!(key_checks(&relay).len(), 3, "start, command, loop");
-    // Otherwise the relay's answer would have told the loop.
+    // After a push or pull under the old key, the relay's answer would have told the loop.
     let relay = relay.lock().unwrap();
-    let mut sending = relay.asked[before..]
-        .iter()
-        .filter(|a| SENDING.contains(&&*a.path));
-    assert!(sending.all(|a| a.key_epoch == 1), "under the old number");
+    let mut asked = relay.asked[before..].iter().map(|a| &*a.path);
+    let first = asked.find(|path| *path == "/account/keys" || SENDING.contains(path));
+    assert_eq!(first, Some("/account/keys"));
 }
 
 /// The list read that runs every 15 minutes finds a list another key signed. No page says so.
