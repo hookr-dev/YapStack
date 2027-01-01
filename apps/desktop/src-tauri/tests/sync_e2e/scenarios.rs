@@ -41,6 +41,7 @@ pub const ALL: &[(&str, Scenario)] = &[
     ("key-change-online", key_change::online),
     ("key-change-offline", key_change::offline),
     ("key-change-lost-answer", key_change::lost_answer),
+    ("key-change-recording", key_change::recording),
     ("key-change-list-fetch", key_change::list_fetch),
     ("key-change-waiting-device", key_change::waiting_device),
     ("key-change-turning-on", key_change::turning_on),

@@ -229,6 +229,9 @@ pub enum DrainStep {
         error: String,
         pause: Duration,
     },
+    /// The account has another key than the one this recording was encrypted under. Nothing was
+    /// sent, and the entry still waits. Go on once this device has the account's key.
+    OtherKey { part_id: String },
 }
 
 /// Create the durable local queue table (idempotent).
@@ -1112,6 +1115,14 @@ impl Uploader {
                 Ok(step)
             }
             Err(e @ SyncError::Sqlite(_)) if recheck => Err(e),
+            Err(SyncError::OtherKey { .. }) => {
+                if !recheck {
+                    with_busy_retry("wait_for_key", || {
+                        set_state(conn, &part_id, UploadState::Pending)
+                    })?;
+                }
+                Ok(DrainStep::OtherKey { part_id })
+            }
             Err(e) if is_passing(&e) => self.try_later(conn, part_id, recheck, temp_dir, &e),
             Err(e) => {
                 if matches!(e, SyncError::Http(_) | SyncError::UploadCut { .. }) {
@@ -1197,6 +1208,7 @@ impl Uploader {
                 Ok(None)
             }
             Err(e @ SyncError::Sqlite(_)) => Err(e),
+            Err(SyncError::OtherKey { .. }) => Ok(Some(DrainStep::OtherKey { part_id })),
             Err(e) if is_passing(&e) => self
                 .try_later(conn, part_id, true, Path::new(""), &e)
                 .map(Some),

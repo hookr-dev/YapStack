@@ -37,6 +37,13 @@ pub(crate) fn check_key_again() {
     CHECK_AGAIN.store(true, Ordering::SeqCst);
 }
 
+/// The relay refused a recording for its key's number. The sync loop compares the keys at once,
+/// and no lane sends before that.
+pub fn key_was_refused() {
+    check_key_again();
+    drain_wake().notify_one();
+}
+
 /// The key the loop seals and opens with, from its latest check.
 pub(crate) struct KeyInUse {
     pub(crate) cipher: ChangesetCipher,

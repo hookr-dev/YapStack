@@ -65,6 +65,9 @@ fn run(address: &str, wanted: &[String]) -> Result<bool, String> {
     let waiting = key_change::WAITING.iter().map(|s| (s, true));
     for ((name, scenario), waits) in all.chain(waiting) {
         if !chosen(name, waits, wanted) {
+            if waits {
+                println!("waits: {name}");
+            }
             continue;
         }
         println!("\n== {name}");

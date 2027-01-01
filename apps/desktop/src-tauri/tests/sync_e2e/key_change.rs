@@ -20,8 +20,8 @@ use crate::pairing::{add, show_number, signed_in, until, yes, N_STATUS};
 use crate::scenarios::{has, uploaded, Scenario, LATER, SOON};
 use crate::world::{ensure, text, wav, workspace, Account, Dev, Report, World, QUIET};
 
-/// Following in the audio lane, which has its own copy of the key.
-pub const WAITING: &[(&str, Scenario)] = &[("key-change-recording", recording)];
+/// Nothing at the moment.
+pub const WAITING: &[(&str, Scenario)] = &[];
 
 /// Level 2 says that the app follows a key change (CRYPTO_SPEC §16.11), so no build may claim it
 /// while a scenario still waits here. This breaks the build, which CI does.
@@ -215,7 +215,7 @@ pub fn lost_answer(w: &mut World, r: &mut Report) -> Result<(), String> {
 }
 
 /// The key changes while a recording is on its way up, and after another is there.
-fn recording(w: &mut World, r: &mut Report) -> Result<(), String> {
+pub fn recording(w: &mut World, r: &mut Report) -> Result<(), String> {
     let mut s = setup(w)?;
     let (early, late) = (wav(11, 20)?, wav(12, 20)?);
     let (_, early_part) = w.record(s.b, "before the change", &early)?;
