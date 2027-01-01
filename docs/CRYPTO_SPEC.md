@@ -2889,8 +2889,9 @@ higher epoch. The device runs §16.5 **before** it applies that page or calls th
 nothing of that page and starts no recovery. The sync loop then asks for the account's key before
 its next cycle, without a wait and without an error. It asks as well when the list it reads every
 15 minutes is signed with another key, and when a command has followed a change meanwhile. If the
-relay names another number right after giving the key, that is a failure like any other, asked about
-again at the usual pace.) The
+relay keeps naming another number than the one it gives the key for, sync stops: with the sentence
+for a relay that went back if the named number is lower, and otherwise with the one for a change that
+couldn't be confirmed.) The
 audio lane pauses on `key_epoch_stale`, marks no upload as failed, and goes on after the adoption.
 The device verifies the current list under its key when the sync lanes start, before its first push,
 **and when the relay no longer has the history it knows** (`relay_history.rs`), before the recovery

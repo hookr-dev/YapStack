@@ -967,6 +967,10 @@ fn a_relay_that_asks_for_time_gets_it() {
         ..normal()
     });
     let _this = start(alone, &url, "access");
+    wait_until("asked", || {
+        relay.lock().unwrap().times("/account/keys") == 1
+    });
+    assert!(!key_lets_lanes_run(), "nothing is known yet");
     cycle_until("asked again", || {
         relay.lock().unwrap().times("/account/keys") == 2
     });
@@ -1197,6 +1201,81 @@ fn a_change_met_after_a_renewal_is_followed_too() {
     assert_eq!(DRAIN_HEALTH.get(), DrainHealth::Ok);
 }
 
+/// A relay can name another number in every page than the one it gives the key for. After two
+/// cycles sync stops with the sentence that fits, and the relay is asked once in each recheck.
+#[test]
+fn a_relay_that_contradicts_itself_stops_sync() {
+    for (named, given, stop) in [
+        (1, 0, KeyStopKind::NotConfirmed),
+        (0, 1, KeyStopKind::RelayWentBack),
+    ] {
+        let alone = alone();
+        let (url, relay) = serve(Relay {
+            keys: [KeyAnswer {
+                stays: true,
+                ..if given == 0 {
+                    right_key()
+                } else {
+                    changed(false)
+                }
+            }]
+            .into(),
+            key_epoch: named,
+            ..normal()
+        });
+        let signed_in = if given == 0 {
+            signed_in(&url, "access")
+        } else {
+            after_a_change(&url)
+        };
+        let _this = start_as(alone, signed_in, Duration::from_secs(60));
+        wait_until("stopped", || {
+            assert_eq!(DRAIN_HEALTH.get(), DrainHealth::Ok, "the stop says it");
+            key_stop().is_some()
+        });
+        assert_eq!(key_stop(), Some(stop));
+        let asked = key_checks(&relay);
+        assert_eq!(asked.len(), 2);
+        assert!(asked[1] - asked[0] >= DRAIN_INTERVAL);
+        nothing_is_sent(&relay);
+
+        // Once the relay agrees with itself, sync goes on.
+        relay.lock().unwrap().key_epoch = given;
+        clear_key_stop();
+        cycle_until("up to date", up_to_date);
+        assert_eq!(key_stop(), None);
+    }
+}
+
+/// The relay goes back to before the change while the loop runs, so it names a lower number.
+#[test]
+fn a_running_loop_stops_when_the_relay_goes_back() {
+    let alone = alone();
+    let (url, relay) = serve(Relay {
+        keys: [changed(false)].into(),
+        key_epoch: 1,
+        ..normal()
+    });
+    let _this = start_as(alone, after_a_change(&url), Duration::from_secs(60));
+    cycle_until("up to date", up_to_date);
+    {
+        let mut relay = relay.lock().unwrap();
+        relay.key_epoch = 0;
+        let back = KeyAnswer {
+            stays: true,
+            ..right_key()
+        };
+        relay.keys = [back].into();
+    }
+    drain_wake().notify_one();
+    wait_until("stopped", || {
+        assert_eq!(DRAIN_HEALTH.get(), DrainHealth::Ok, "the stop says it");
+        key_stop().is_some()
+    });
+    assert_eq!(key_stop(), Some(KeyStopKind::RelayWentBack));
+    nothing_is_sent(&relay);
+}
+
 /// A command followed the change first. Nothing but the saved sign-in tells the loop.
 #[test]
 fn the_loop_notices_that_a_command_followed() {
@@ -1216,31 +1295,6 @@ fn the_loop_notices_that_a_command_followed() {
     assert_eq!(key_checks(&relay).len(), 3, "start, command, loop");
 }
 
-/// A relay that contradicts itself is asked at the usual pace, and after a few cycles the panel
-/// says that something is wrong.
-#[test]
-fn a_relay_that_names_another_key_than_it_gives_is_not_raced() {
-    let (_this, _, relay) = running(Relay {
-        keys: [KeyAnswer {
-            stays: true,
-            ..right_key()
-        }]
-        .into(),
-        ..normal()
-    });
-    relay.lock().unwrap().key_epoch = 1;
-    drain_wake().notify_one();
-    wait_until("said", || {
-        matches!(DRAIN_HEALTH.get(), DrainHealth::Failing(_))
-    });
-    let checks = key_checks(&relay);
-    assert!(checks.len() <= 5, "{}", checks.len());
-    let last = checks[checks.len() - 1] - checks[checks.len() - 2];
-    assert!(last >= DRAIN_INTERVAL, "{last:?}");
-    assert!(!key_lets_lanes_run());
-    assert_eq!(key_stop(), None);
-}
-
 /// The list read that runs every 15 minutes finds a list another key signed. No page says so.
 #[cfg(feature = "test-support")]
 #[test]
@@ -1254,6 +1308,56 @@ fn a_list_read_that_meets_another_key_makes_the_loop_ask() {
     relay.lock().unwrap().key_epoch = 0;
     skew_clock(LIST_WATCH_INTERVAL);
     cycle_until("followed", || is_on_the_new_key(&this));
+}
+
+/// The relay was restored and the key changed again, so another key has a lower number than this
+/// device's, or the same one. After a sign-in in place the running loop goes on under it
+/// (CRYPTO_SPEC §16.9).
+#[test]
+fn a_running_loop_goes_to_another_key_with_a_lower_or_the_same_number() {
+    const THIRD_KEY: [u8; 32] = [4; 32];
+    for epoch in [0, 1] {
+        let alone = alone();
+        let (url, relay) = serve(Relay {
+            keys: [changed(false)].into(),
+            key_epoch: 1,
+            ..normal()
+        });
+        let (renewal, mut session) = after_a_change(&url);
+        let this = start_as(alone, (renewal, session.clone()), Duration::from_secs(60));
+        cycle_until("up to date", up_to_date);
+
+        (session.vault_key_b64, session.epoch) = (B64.encode(THIRD_KEY), epoch);
+        let mut answer = list_signed_with(&THIRD_KEY, epoch);
+        if epoch > 0 {
+            let mut keyring = Keyring::new();
+            keyring.add(0, &KEY);
+            let sealed = keyring.seal(&THIRD_KEY, TENANT.as_bytes(), epoch).unwrap();
+            answer["wrapped_keyring"] = json!(B64.encode(sealed));
+        }
+        let before = {
+            let mut relay = relay.lock().unwrap();
+            relay.key_epoch = epoch;
+            relay.keys = [key_answer("200 OK", answer)].into();
+            store_session(&renewal.store, &session).unwrap();
+            relay.changes.len()
+        };
+        add_tag(&CrsqlDb::open(&this.library).unwrap(), "later", "Later");
+        // The relay takes it only under its own number.
+        cycle_until("sent", || relay.lock().unwrap().changes.len() > before);
+        assert_eq!(key_stop(), None);
+        let sent = relay.lock().unwrap().changes.last().unwrap().clone();
+        let blob = B64.decode(sent["ciphertext"].as_str().unwrap()).unwrap();
+        let third = ChangesetCipher::new(
+            THIRD_KEY,
+            epoch,
+            TENANT,
+            SYNC_SCHEMA_VERSION,
+            CRSQLITE_ENGINE_VERSION,
+        );
+        let seq = sent["client_seq"].as_i64().unwrap();
+        assert!(third.decrypt(THIS_DEVICE, seq, &blob).is_ok(), "{epoch}");
+    }
 }
 
 /// What the loop seals and opens with comes from the check, so what was sent before the change can

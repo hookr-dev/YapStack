@@ -157,13 +157,16 @@ impl DrainReport {
             .any(SyncError::is_forbidden)
     }
 
-    /// True when the relay named another key of the account than the one this cycle used.
+    /// The number the relay gave for the account's key, if it isn't the one of this cycle's key.
     #[must_use]
-    pub fn met_another_key(&self) -> bool {
-        [&self.push_error, &self.pull_error]
+    pub fn met_another_key(&self) -> Option<u32> {
+        [&self.pull_error, &self.push_error]
             .into_iter()
             .flatten()
-            .any(|e| matches!(e, SyncError::OtherKey { .. }))
+            .find_map(|e| match e {
+                SyncError::OtherKey { relay } => Some(*relay),
+                _ => None,
+            })
     }
 
     /// The first non-fatal transport error observed this cycle (push preferred over pull),

@@ -11,7 +11,6 @@ use rusqlite::Connection;
 use serde::Serialize;
 use uuid::Uuid;
 use yapstack_sync::conversion::heal_crr_trigger_arity;
-use yapstack_sync::crypto::ChangesetCipher;
 use yapstack_sync::transport::{HttpTransport, SyncTransport};
 use yapstack_sync::{
     cascade, outbox, schema, state, uniqueness, CrsqlDb, CRSQLITE_ENGINE_VERSION,
@@ -21,7 +20,7 @@ use yapstack_sync::{
 use crate::cache::load_session;
 use crate::device_watch::ListWatch;
 use crate::key_check::*;
-use crate::key_stop::key_stop;
+use crate::key_stop::note_contradiction;
 use crate::library::too_big_to_sync;
 use crate::pairing::{self, Background};
 use crate::relay::*;
@@ -900,12 +899,12 @@ pub fn spawn_drain(
 
                 // CRYPTO_SPEC §16.9: the key was changed meanwhile, so this cycle ended early. Take
                 // the new one before the next cycle. That is no failure, unless the key was compared
-                // just before: then the relay contradicts itself, and the loop must not race it.
+                // just before: then the relay contradicts itself.
                 let other_key = report.met_another_key();
-                if other_key {
+                if other_key.is_some() {
                     check_key_again();
                 }
-                let key_changed = other_key && !just_checked;
+                let key_changed = other_key.is_some() && !just_checked;
 
                 // Reinstate the stripped FK cascade + UNIQUE invariants deterministically after a
                 // merge (R4/R5). The proven-guards make maintenance safe against SYNTHETIC-DEFAULT
@@ -1002,8 +1001,13 @@ pub fn spawn_drain(
                 // F2: surface the tolerated push/pull transport errors via the existing
                 // DrainHealth channel — before this the owner had ZERO feedback while a push or
                 // pull silently failed every cycle.
+                let mut contradicts_itself = false;
                 match reportable_error(&report) {
                     _ if key_changed => {}
+                    _ if other_key.is_some() => {
+                        contradicts_itself =
+                            fail_surface_step(&mut consecutive_errors, true) == FailSurface::Surface;
+                    }
                     _ if removed || ran_out => consecutive_errors = 0,
                     // A transient relay error (push OR pull): count it, and after a
                     // short run flip the panel to a distinct state carrying the VERBATIM error.
@@ -1136,6 +1140,11 @@ pub fn spawn_drain(
                 note_first_drain_cycle_done();
 
                 if key_changed {
+                    continue;
+                }
+                if let (Some(relay), true) = (other_key, contradicts_itself) {
+                    note_contradiction(relay, cipher.epoch());
+                    rt.block_on(hold_while_stopped(app.removed_recheck, &stop));
                     continue;
                 }
 
