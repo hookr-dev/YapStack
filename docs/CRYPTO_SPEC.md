@@ -1660,8 +1660,10 @@ that is signed out, exactly as before.
   every other write of the session and anchors, **before** N copies the identity or moves the
   anchor, so that it compares with the anchor as it was and not with its own write. The tenant
   and salt must equal those of a saved anchor for this address and email, if there is one,
-  the vault key must be its key, or on Yes one whose keyring proves the change (§16.2), and the
-  list must not be older than it or different from it at the same counter. An
+  the vault key must be its key, or one whose keyring proves the change (§16.2), and the
+  list must not be older than it or different from it at the same counter. When N stages, that is the
+  keyring of the sign-in answer (§15.7). On Yes it is that one with the keys from `GET /account/keys`
+  added. An
   older app can have moved the anchor forward in between, for example by signing in and out
   after "Not now". If a check fails, N drops the record and ends its sign-in. A saved anchor
   for another tenant also stops it: "This device knows another account at this address." It
@@ -1928,8 +1930,14 @@ sign-in answer against it, and stops if any of these is false:
   newer list is normal if another device changed it in those seconds. Accepting one would let
   a relay lead N to a separate history.
 - The list names the grant's tenant and epoch, and N's `client_id` with N's own public key.
+- Above epoch 0, the answer has a `wrapped_keyring`, and it opens under the grant's vault key for the
+  grant's tenant and epoch (§16.3). This holds for an N without an anchor too, because Yes would stop
+  there anyway. N then says what a sign-in says: "Your account's earlier keys on the Relay can't be
+  opened. Nothing was changed. Ask whoever runs the Relay." A new code wouldn't help. N stages the
+  earlier keys with the session.
 - If N has a saved anchor for this address and email, its tenant and salt are the grant's,
-  its vault key is the grant's if the anchor names one (§16.2), the list is not older than it, and
+  the anchor's key, if it names one, is the grant's or is in that keyring (§16.2), the list is not
+  older than it, and
   at the same counter it is the same list. This is
   checked again before the session is published (§15.4).
 
@@ -2487,12 +2495,28 @@ signed-out one has no key to compare, and neither has an install with **no ancho
 they accept becomes the anchor's (§7.4 C2). The counter and removed-device rules of §7.4 still apply
 wherever there is an anchor.
 
-**As built up to step 6.** Pairing compares keys twice (§15.4). When it stages, it uses no keyring,
-so a key other than the anchor's stops it. On Yes it has the keyring from `GET /account/keys`, which
-can prove a change since then as above. *Limit:* a computer that signed out before a key change
-can't be paired, also not with a new code, because its anchor has the earlier key. The password
-sign-in works there. Before step 7, staging MUST take the `wrapped_keyring` of the sign-in answer as
-proof. The record with `hold` comes with step 7, and until then §16.12 says what a sign-in does in
+**At pairing** the new key comes from T, in the grant, and the keyring from the relay (§15.7).
+
+- *What the proof shows:* whoever made the keyring had both the grant's key and the anchor's. So the
+  key was changed by someone who had the account's earlier key, and the relay can't have made it up.
+- *What it doesn't show:* who that was, that it is the account's latest key, or that T is the user's
+  device. A removed device that has the anchor's key can make a keyring like this under a key of its
+  own. No wrap stops it here, but it gains nothing: with a code of its own and the relay's help it can
+  hand over the anchor's key itself, and then there is nothing to prove. What stops both is the
+  question in step 14, and the list rules of §7.4, which the proof doesn't replace.
+
+| The keyring of the sign-in answer | N |
+|---|---|
+| Opens and has the anchor's key | Goes on |
+| Opens and doesn't have it | Stops if the anchor names another key than the grant's, as without a proof. This is also the case after a relay was restored from before the anchor's key |
+| Is an older one | It is sealed under an earlier key, so it doesn't open |
+| Doesn't open, or is missing above epoch 0 | Stops, with or without an anchor |
+| Is missing at epoch 0 | There are no earlier keys. Another key in the anchor stops it |
+
+Every stop comes before N stages anything. N ends its sign-in, and its anchors stay as they were.
+
+**As built up to step 6.** When another key isn't proven, pairing stops and the password sign-in is the
+way on. The record with `hold` comes with step 7, and until then §16.12 says what a sign-in does in
 the last case. A list under the anchor's key that names another epoch is refused without a prompt,
 because no backup explains it. A key that is known from another account at the same address and
 email, forgotten or not, is refused too: every account has keys of its own.
