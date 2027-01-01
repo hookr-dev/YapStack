@@ -1082,6 +1082,9 @@ impl Uploader {
         temp_dir: &Path,
         open_recording: &OpenRecording<'_>,
     ) -> Result<DrainStep, SyncError> {
+        // True of every file sent below: one kept from an earlier try is used only under the same
+        // key, and is otherwise encrypted again.
+        transport.set_key_epoch(ctx.epoch);
         let Some((entry, recheck)) = self.next(conn)? else {
             return Ok(DrainStep::Idle);
         };

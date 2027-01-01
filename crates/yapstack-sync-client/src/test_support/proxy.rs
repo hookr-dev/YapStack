@@ -123,6 +123,12 @@ impl Proxy {
         rules.headers.push((name.into(), value.into()));
     }
 
+    /// Send `name` as the client says it again.
+    pub fn clear_header(&self, name: &str) {
+        let mut rules = self.rules();
+        rules.headers.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+    }
+
     /// While `away`, no request reaches the relay.
     pub fn set_away(&self, away: bool) {
         self.rules().away = away;

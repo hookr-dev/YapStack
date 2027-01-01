@@ -516,6 +516,7 @@ async fn retry_quarantine_with_new_keys(
     conn: &Connection,
     cipher: &ChangesetCipher,
     report: &mut DrainReport,
+    on_progress: &mut dyn FnMut(Progress),
 ) -> Result<Option<SyncError>, SyncError> {
     let Some(keys) = cipher.key_names() else {
         return Ok(None);
@@ -546,6 +547,7 @@ async fn retry_quarantine_with_new_keys(
         match tried {
             Tried::Merged => {
                 report.applied += 1;
+                on_progress(Progress::Applied(report.applied as u64));
                 merged_since_pause += 1;
             }
             Tried::Unreadable => {}
@@ -1275,6 +1277,7 @@ pub async fn drain_once_with_progress<T: SyncTransport + ?Sized>(
     on_progress: &mut dyn FnMut(Progress),
 ) -> Result<DrainReport, SyncError> {
     let mut report = DrainReport::default();
+    transport.set_key_epoch(cipher.epoch());
 
     // PUSH direction: capture fresh local writes, then upload the outbox. A failure in EITHER
     // step rides on `push_error` and MUST NOT prevent the pull below (F1).
@@ -1532,13 +1535,20 @@ async fn pull_direction<T: SyncTransport + ?Sized>(
     on_progress: &mut dyn FnMut(Progress),
 ) -> Result<(), SyncError> {
     // Before a recovery can finish: it sends back what is in the library by then.
-    let refused = retry_quarantine_with_new_keys(conn, cipher, report).await?;
+    let refused = retry_quarantine_with_new_keys(conn, cipher, report, on_progress).await?;
     let mut merged_since_pause = 0usize;
     let mut recovery_tip = None;
     loop {
         let since = state::pull_watermark(conn)?;
         let resp = transport.pull(since, PULL_LIMIT).await?;
         relay_reply::check_page(since, &resp)?;
+        // The device follows the change first (CRYPTO_SPEC §16.9): it may be unable to open this
+        // page, and a recovery would send the library under the old key.
+        if resp.vault_key_epoch != cipher.epoch() {
+            return Err(SyncError::OtherKey {
+                relay: resp.vault_key_epoch,
+            });
+        }
         report.relay_capability = Some(SyncCapabilityLevels {
             required_sync_capability: resp.required_sync_capability,
             requested_sync_capability: resp.requested_sync_capability,

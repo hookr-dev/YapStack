@@ -276,8 +276,8 @@ async fn an_unreadable_change_comes_back_once_its_key_is_there_and_before_the_ne
     .unwrap();
     assert_eq!(
         order,
-        [true],
-        "it is back when the page's one change is applied"
+        [true, true],
+        "shown at once when it is back, and then the page's one change"
     );
     assert_eq!(report.applied, 2, "so the app shows both");
     assert_eq!(crypto_quarantine_pending(db.conn()).unwrap(), 0);
