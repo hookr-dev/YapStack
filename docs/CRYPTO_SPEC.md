@@ -2907,7 +2907,16 @@ verify, it stops as in §16.5. Otherwise a device on a lost key with the same ep
 library again under that key. (Built: a recovery begins and ends only in a cycle that directly
 follows a check of the key. In any other cycle it ends the cycle, and the loop checks at once. What
 was written on this device since the relay went back can go up under the lost key before that: a
-cycle sends first, and only the pull after it shows what the relay lost.)
+cycle sends first, and only the pull after it shows what the relay lost. Once the device has signed
+in again, it sends that change once more under the account's key, so nothing is lost. But the first
+copy stays, and every device without the lost key counts it as a change it can't read.)
+
+That a device sends it again depends on §16.2: a sign-in in place needs the proof that the account's
+keyring has the device's key, and signing out drops that key. A device that kept a key the keyring
+doesn't have could open its own copy, would take it for delivered and never send it again, and the
+other devices would miss the change. One way in lacks that proof: a signed-in device at epoch 0
+without earlier keys gets the restore prompt (§16.12) and keeps its key if the user accepts. `hold`
+(§16.2) covers that from step 7.
 
 (Built for the start of the lanes: the sync loop asks `GET /account/keys` before its first cycle,
 and the audio lane waits for it. Until that succeeds the loop neither pushes nor pulls. A pull could
