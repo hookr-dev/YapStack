@@ -1488,7 +1488,8 @@ fn changes_the_relay_lost_go_back_only_under_the_accounts_key() {
 #[test]
 fn waiting_to_send_back_what_the_relay_lost_is_short_and_no_error() {
     let (this, _, relay) = running(normal());
-    add_tag(&CrsqlDb::open(&this.library).unwrap(), "lost", "Lost");
+    let here = CrsqlDb::open(&this.library).unwrap();
+    add_tag(&here, "lost", "Lost");
     let sent = || relay.lock().unwrap().changes.len();
     cycle_until("sent", || sent() > 0 && up_to_date());
     // Until no wake is left from before, so that only the loop itself can hurry.
@@ -1499,9 +1500,10 @@ fn waiting_to_send_back_what_the_relay_lost_is_short_and_no_error() {
         relay.changes.clear();
         relay.keys = [key_answer("503 Service Unavailable", ""), right_key()].into();
     }
+    add_tag(&here, "new", "New");
     wait_until("sent back", || {
         assert_eq!(DRAIN_HEALTH.get(), DrainHealth::Ok);
-        sent() >= before && up_to_date()
+        sent() > before && up_to_date()
     });
     let asked = key_checks(&relay);
     assert_eq!(asked.len(), checks + 2);
