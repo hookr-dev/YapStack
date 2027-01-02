@@ -1760,7 +1760,7 @@ impl FetchProgress {
     }
     /// Whether a cancel has been requested.
     #[must_use]
-    fn is_cancelled(&self) -> bool {
+    pub fn is_cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
     }
 }

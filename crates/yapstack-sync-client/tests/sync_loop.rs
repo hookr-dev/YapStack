@@ -1283,9 +1283,13 @@ fn nobody_waits_for_a_key_while_sync_is_stopped_or_offline() {
     REMOVED.set(true);
     assert!(wait_for_a_key() < AT_ONCE);
     REMOVED.set(false);
-    find_the_stop(this.store);
-    assert!(wait_for_a_key() < AT_ONCE);
     assert_eq!(key_checks(&relay).len(), 1);
+
+    relay.lock().unwrap().keys = [another_key()].into();
+    find_the_stop(this.store);
+    cycle_until("held", || key_checks(&relay).len() == 3);
+    assert!(wait_for_a_key() < AT_ONCE);
+    assert_eq!(key_checks(&relay).len(), 3);
 }
 
 /// The relay's word counts here too, and nobody waits longer than a failed pull would take.

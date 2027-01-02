@@ -63,6 +63,7 @@ use uuid::Uuid;
 use yapstack_common::auth::{DevicesResponse, RosterUploadRequest};
 use yapstack_crypto::audio_stream::{AudioIdentity, AudioKeys};
 use yapstack_crypto::roster::{self, RosterDeviceEntry, SignedRoster};
+use yapstack_crypto::CryptoError;
 use yapstack_sync::conversion::live_is_crr_prepared;
 use yapstack_sync::transport::SyncTransport;
 use yapstack_sync::{outbox, transport::HttpTransport, CrsqlDb};
@@ -5970,7 +5971,7 @@ mod tests {
                 ("verification", VerificationFailed),
             ] {
                 let part = format!("stays-{code}");
-                let slot = fetch_registry().submit_with_priority(&part, Box::new(|_| {}), false);
+                let slot = fetch_registry().submit_with_priority(&part, Box::new(|| {}), false);
                 slot.finish(Err(code.into()));
                 for _ in 0..2 {
                     let shown = slot_to_dto(&part, &slot, Path::new("unused"));
