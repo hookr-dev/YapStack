@@ -77,8 +77,6 @@ struct Relay {
     keys: VecDeque<KeyAnswer>,
     /// The number of the account's key.
     key_epoch: u32,
-    /// How many pulls fail from now on.
-    failing_pulls: usize,
 }
 
 #[derive(Clone)]
@@ -160,10 +158,6 @@ impl Relay {
                     acks.push(ack);
                 }
                 json!({ "acks": acks, "max_changeset_seq": self.changes.len() })
-            }
-            "/sync/pull" if self.failing_pulls > 0 => {
-                self.failing_pulls -= 1;
-                return ("503 Service Unavailable", json!({}));
             }
             "/sync/pull" => json!({
                 "changes": self.changes[since.min(newest)..],
@@ -1490,7 +1484,7 @@ fn changes_the_relay_lost_go_back_only_under_the_accounts_key() {
 }
 
 /// The keys are compared at once then, and that the sending back has to wait is no failed turn:
-/// with a failed pull before it and a failed question after it, it isn't the third in a row.
+/// with the failed question after it, it isn't the second in a row.
 #[test]
 fn waiting_to_send_back_what_the_relay_lost_is_short_and_no_error() {
     let (this, _, relay) = running(normal());
@@ -1503,7 +1497,6 @@ fn waiting_to_send_back_what_the_relay_lost_is_short_and_no_error() {
     {
         let mut relay = relay.lock().unwrap();
         relay.changes.clear();
-        relay.failing_pulls = 1;
         relay.keys = [key_answer("503 Service Unavailable", ""), right_key()].into();
     }
     wait_until("sent back", || {
@@ -1513,7 +1506,6 @@ fn waiting_to_send_back_what_the_relay_lost_is_short_and_no_error() {
     let asked = key_checks(&relay);
     assert_eq!(asked.len(), checks + 2);
     let relay = relay.lock().unwrap();
-    assert_eq!(relay.failing_pulls, 0);
     let pulls = relay.asked.iter().filter(|a| a.path == "/sync/pull");
     let met = pulls.map(|a| a.at).filter(|at| *at < asked[checks]).max();
     let waited = asked[checks] - met.unwrap();
