@@ -28,6 +28,7 @@ import {
   nextPollDelayMs,
   syncCommands,
   AUDIO_MISSING,
+  AUDIO_KEY_MISSING,
   AUDIO_MISSING_WHY,
   AUDIO_NOT_HERE,
   AUDIO_PARTLY_MISSING,
@@ -476,13 +477,15 @@ function AudioFetchBar({
   // ready shouldn't reach here (the player renders instead) — guard for exhaustiveness.
   if (track.kind === "ready") return null;
 
-  // no_space / unreachable / error → surface verbatim + offer retry.
+  // no_space / unreachable / key_missing / error → surface verbatim + offer retry.
   const message =
     track.kind === "unreachable"
       ? "Can't reach Relay"
       : track.kind === "no_space"
         ? formatNoSpace(track.needed)
-        : track.message;
+        : track.kind === "key_missing"
+          ? AUDIO_KEY_MISSING
+          : track.message;
   return (
     <div className={barCls}>
       <AlertTriangle className="h-4 w-4 text-foreground" />

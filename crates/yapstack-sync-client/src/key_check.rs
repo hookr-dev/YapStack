@@ -3,8 +3,10 @@
 //! (CRYPTO_SPEC §16.9).
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
+use tokio::sync::watch;
 use yapstack_sync::crypto::ChangesetCipher;
 use yapstack_sync::transport::HttpTransport;
 use zeroize::Zeroizing;
@@ -16,7 +18,7 @@ use crate::removed::{check_if_removed, REMOVED};
 use crate::renewal::{token_instead_of, Lifetime, RanOutInARow, RenewalHost};
 use crate::saved_list::{follow_with_saved_lists, save_followed_list, CHANGED_MEANWHILE};
 use crate::secrets::SessionStore;
-use crate::status::{retryable_refresh_health, DrainHealth, PubCell};
+use crate::status::{retryable_refresh_health, DrainHealth, PubCell, DRAIN_HEALTH};
 use crate::types::Session;
 use crate::wake::{drain_wake, DRAIN_INTERVAL};
 
@@ -42,6 +44,46 @@ pub(crate) fn check_key_again() {
 pub fn key_was_refused() {
     check_key_again();
     drain_wake().notify_one();
+}
+
+/// How many checks of the key the sync loop has finished.
+static CHECKS: LazyLock<watch::Sender<u64>> = LazyLock::new(Default::default);
+
+/// When [`keys_compared_again`] last asked, and how many checks were finished then.
+static ASKED_AGAIN: Mutex<Option<(Instant, u64)>> = Mutex::new(None);
+
+/// How soon [`keys_compared_again`] asks the relay once more. The loop itself notices most changes.
+const ASK_AGAIN_AFTER: Duration = Duration::from_secs(60);
+
+pub(crate) fn forget_last_question() {
+    *ASKED_AGAIN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// A recording was sealed with a key this device doesn't have. Have the sync loop compare the
+/// keys, and return once it has, or after the time in which it asks again after a failed pull.
+/// Recordings that miss a key together wait for one comparison. Returns at once while sync is
+/// stopped for its key or the relay can't be reached.
+pub async fn keys_compared_again() {
+    let health = DRAIN_HEALTH.get();
+    let no_answer = matches!(
+        health,
+        DrainHealth::Unreachable(_) | DrainHealth::AuthExpired
+    );
+    if key_stop().is_some() || REMOVED.get() || no_answer {
+        return;
+    }
+    let mut checks = CHECKS.subscribe();
+    let (asked, before) = {
+        let mut last = ASKED_AGAIN.lock().unwrap_or_else(|e| e.into_inner());
+        let recent = last.filter(|(asked, _)| asked.elapsed() < ASK_AGAIN_AFTER);
+        *last.insert(recent.unwrap_or_else(|| {
+            let now = (Instant::now(), *checks.borrow());
+            key_was_refused();
+            now
+        }))
+    };
+    let limit = DRAIN_INTERVAL.saturating_sub(asked.elapsed());
+    let _ = tokio::time::timeout(limit, checks.wait_for(|n| *n > before)).await;
 }
 
 /// The key the loop seals and opens with, from its latest check.
@@ -90,6 +132,16 @@ impl KeyCheck {
 /// Only a key that isn't the account's stops sync. If the key is right and the relay's list is
 /// older than the saved one, as after a restored backup, sync goes on and repairs the relay.
 pub(crate) async fn check_key(
+    app: &RenewalHost<impl SessionStore, impl Fn(&Session, &str)>,
+    transport: &HttpTransport,
+    ran_out_in_a_row: &mut RanOutInARow,
+) -> KeyCheck {
+    let checked = compare_keys(app, transport, ran_out_in_a_row).await;
+    CHECKS.send_modify(|n| *n += 1);
+    checked
+}
+
+async fn compare_keys(
     app: &RenewalHost<impl SessionStore, impl Fn(&Session, &str)>,
     transport: &HttpTransport,
     ran_out_in_a_row: &mut RanOutInARow,

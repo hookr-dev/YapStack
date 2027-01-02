@@ -16,6 +16,7 @@ import {
   deriveTrackFetch,
   syncCommands,
   AUDIO_MISSING,
+  AUDIO_KEY_MISSING,
   AUDIO_MISSING_WHY,
   AUDIO_NOT_HERE,
   AUTH_EXPIRED_FETCH_COPY,
@@ -163,9 +164,11 @@ export function useDictationEntry(entry: DbDictationHistory) {
                     ? AUTH_EXPIRED_FETCH_COPY
                     : track.kind === "verification_failed"
                       ? "Audio failed verification"
-                      : track.kind === "no_space"
-                        ? "Not enough disk space to fetch audio"
-                        : "Couldn't fetch audio from sync",
+                      : track.kind === "key_missing"
+                        ? AUDIO_KEY_MISSING
+                        : track.kind === "no_space"
+                          ? "Not enough disk space to fetch audio"
+                          : "Couldn't fetch audio from sync",
           );
         }
         return;

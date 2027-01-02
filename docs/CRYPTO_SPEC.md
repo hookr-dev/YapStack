@@ -2622,8 +2622,11 @@ deletes them all, and the next sign-in gets back what the relay's keyring holds.
 others, newest first, each with its own epoch in the wrap AAD (§4.2). Code MUST try keys and MUST
 NOT look one up by epoch number, for changesets, unsent changes, audio and keyring entries alike,
 because two keys can share a number. A wrong key fails at the data-key wrap, before any content is
-opened. For audio that wrap is at the start of the blob, so nothing is downloaded twice. **Writing**
-uses the current key only. **Snapshots** are written and accepted only under the current key.
+opened. For audio that wrap is at the start of the blob, so nothing is downloaded twice. If the
+commitment of that wrap (§1.3) fits none of the device's keys, the app has the keys compared (§16.9),
+tries the same blob once more and then says that the key is missing, while every other failure is
+reported as damage. **Writing** uses the current key only. **Snapshots** are written and accepted
+only under the current key.
 
 ### 16.4 The envelope for each device
 

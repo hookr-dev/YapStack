@@ -1543,6 +1543,11 @@ export type AudioPreparePartDto =
  */
 { state: "verification_failed" } |
 /**
+ * The recording was sealed with a key this device doesn't have, also after the keys were
+ * compared again. Sticky like `VerificationFailed`.
+ */
+{ state: "key_missing" } |
+/**
  * Any other fetch/IO fault, surfaced verbatim (never auto-routed).
  */
 { state: "error"; message: string }

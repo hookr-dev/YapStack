@@ -6,6 +6,7 @@ use serde::Serialize;
 use yapstack_crypto::rotation::RotationError;
 
 use crate::device_list::LIST_DOESNT_FIT_KEY;
+use crate::key_check::forget_last_question;
 use crate::key_follow::FollowError;
 use crate::keys::EARLIER_KEYS_UNREADABLE;
 use crate::saved_list::{OTHER_KEY_IN_PLACE, REMOVED_DEVICE_BACK_IN_PLACE};
@@ -119,6 +120,7 @@ pub(crate) fn note_key_confirmed() {
 /// This device is signed out.
 pub fn forget_key_state() {
     KEY_CONFIRMED.reset();
+    forget_last_question();
     clear_key_stop();
 }
 

@@ -1100,8 +1100,8 @@ becomes playable through the same protocol as locally recorded audio.
 Terminal states are distinct and honest: `not_on_server` (re-probed every 30 s, the
 fetch self-starts when the source device uploads), `missing` (this device's upload queue
 says so, §7.2; no fetch and no re-probe), `unreachable`, `auth_expired`
-(self-healing via the drain's refresh), `no_space`, `verification_failed` (sticky
-until explicit retry), `error`. `audio_release_part` drops a still-queued part on
+(self-healing via the drain's refresh), `no_space`, `verification_failed` and
+`key_missing` (CRYPTO_SPEC §16.3; both sticky until explicit retry), `error`. `audio_release_part` drops a still-queued part on
 navigate-away; an in-flight download completes into the cache. The cache is
 keep-until-manual-clear (`audio_cache_clear`, skips in-flight parts).
 

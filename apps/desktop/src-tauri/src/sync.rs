@@ -73,7 +73,7 @@ use yapstack_sync_client::device_list::*;
 pub use yapstack_sync_client::drain::SyncRuntimeState;
 use yapstack_sync_client::drain::*;
 use yapstack_sync_client::identity::*;
-use yapstack_sync_client::key_check::{key_lets_lanes_run, key_was_refused};
+use yapstack_sync_client::key_check::{key_lets_lanes_run, key_was_refused, keys_compared_again};
 use yapstack_sync_client::key_stop::*;
 use yapstack_sync_client::keys::*;
 use yapstack_sync_client::library::{ad_hoc_conn, fetch_cache_dir};
@@ -2659,6 +2659,9 @@ pub enum AudioPreparePartDto {
     /// explicitly retries (the bar's Retry clears the slot via `audio_cancel_part`) — a
     /// tamper signal must never auto-retry.
     VerificationFailed,
+    /// The recording was sealed with a key this device doesn't have, also after the keys were
+    /// compared again. Sticky like `VerificationFailed`.
+    KeyMissing,
     /// Any other fetch/IO fault, surfaced verbatim (never auto-routed).
     Error { message: String },
 }
@@ -2705,8 +2708,8 @@ fn resolve_part_identity(conn: &rusqlite::Connection, part_id: &str) -> Option<(
 /// Build the player-facing DTO from a slot's live progress + terminal outcome. On a retryable
 /// terminal (unreachable / auth-expired / not-on-server / no-space / other error) the slot is
 /// cleared so the NEXT poll (a user retry, or the player's automatic 30s re-probe for
-/// not-on-server and auth-expired) starts fresh; `Ready` and `VerificationFailed` are the only
-/// stable terminals here — `VerificationFailed` because a re-download of a tampered blob would
+/// not-on-server and auth-expired) starts fresh; `Ready`, `VerificationFailed` and `KeyMissing`
+/// are the only stable terminals here — the last two because a re-download would
 /// fail identically (recoverable ONLY via the bar's explicit Retry → `audio_cancel_part`),
 /// and `Fetched` slots are cleaned up by the WORKER at finish (see the worker in
 /// `audio_prepare_part`), so this arm only serves the brief window before that removal.
@@ -2747,13 +2750,17 @@ fn slot_to_dto(
                 "unreachable" => AudioPreparePartDto::Unreachable,
                 "auth_expired" => AudioPreparePartDto::AuthExpired,
                 "verification" => AudioPreparePartDto::VerificationFailed,
+                "key_missing" => AudioPreparePartDto::KeyMissing,
                 other => AudioPreparePartDto::Error {
                     message: other.strip_prefix("error:").unwrap_or(other).to_string(),
                 },
             };
-            // Verification is a stable terminal (re-download would fail identically); the
-            // transient errors clear so a manual retry re-attempts.
-            if !matches!(dto, AudioPreparePartDto::VerificationFailed) {
+            // Verification and a missing key are stable terminals (re-download would fail
+            // identically); the transient errors clear so a manual retry re-attempts.
+            if !matches!(
+                dto,
+                AudioPreparePartDto::VerificationFailed | AudioPreparePartDto::KeyMissing
+            ) {
                 fetch_registry().remove(part_id);
             }
             dto
@@ -2840,6 +2847,88 @@ fn known_without_fetching(
     Ok(missing.then_some(AudioPreparePartDto::Missing))
 }
 
+/// Fetch one recording to the local cache. If it was sealed with a key this device doesn't have,
+/// the keys are compared again and the downloaded file is tried once more (CRYPTO_SPEC §16.3).
+/// `before_waiting` lets other downloads go on meanwhile.
+#[allow(clippy::too_many_arguments)]
+async fn fetch_recording<T: SyncTransport + ?Sized>(
+    transport: &T,
+    session: &Session,
+    session_id: [u8; 16],
+    part_id: &str,
+    temp_dir: &Path,
+    cache_path: &Path,
+    progress: &yapstack_sync::audio::FetchProgress,
+    free_space: Option<&yapstack_sync::audio::FreeSpaceFn>,
+    before_waiting: impl FnOnce(),
+) -> Result<yapstack_sync::audio::FetchResult, yapstack_sync::SyncError> {
+    use yapstack_sync::audio::{download_blob, open_to_cache, Download, FetchResult};
+    use yapstack_sync::SyncError;
+    let part = uuid16(part_id).map_err(SyncError::Transport)?;
+    let download = download_blob(
+        transport, part_id, temp_dir, cache_path, progress, free_space,
+    );
+    let blob = match download.await? {
+        Download::Blob(blob) => blob,
+        Download::Ended(result) => return Ok(result),
+    };
+    // The keys can change during the download, so they are read for each try.
+    let open = || {
+        let saved = load_session().ok().flatten();
+        let session = saved
+            .as_ref()
+            .filter(|s| s.tenant_id == session.tenant_id)
+            .unwrap_or(session);
+        let current = session.vault_key().map_err(SyncError::Transport)?;
+        let older = session.keyring().map_err(SyncError::Transport)?;
+        let id = AudioIdentity {
+            tenant_id: *session.tenant_id.as_bytes(),
+            session_id,
+            part_id: part,
+            epoch: session.epoch,
+        };
+        let keys = AudioKeys {
+            current: &current,
+            older: Some(&older),
+        };
+        open_to_cache(keys, &id, blob.path(), cache_path)
+    };
+    match open() {
+        Err(SyncError::Crypto(CryptoError::Commitment)) => {}
+        opened => return opened.map(|()| FetchResult::Fetched),
+    }
+    before_waiting();
+    keys_compared_again().await;
+    if progress.is_cancelled() {
+        return Ok(FetchResult::Cancelled);
+    }
+    open().map(|()| FetchResult::Fetched)
+}
+
+/// What [`slot_to_dto`] goes by after a failed fetch.
+fn fetch_failure(part_id: &str, e: yapstack_sync::SyncError) -> String {
+    use yapstack_sync::SyncError;
+    match e {
+        e if e.is_network() => "unreachable".into(),
+        // 401 mid-fetch: the bearer expired. Its own terminal (not a generic
+        // error) so the player can show "reconnecting…" and re-probe — the
+        // drain refreshes the token; the cleared slot makes the next probe a
+        // real re-attempt with the reloaded bearer (self-healing).
+        SyncError::Unauthorized => "auth_expired".into(),
+        SyncError::Crypto(CryptoError::Commitment) => {
+            tracing::warn!("audio fetch: no key of this device opens part {part_id}");
+            "key_missing".into()
+        }
+        SyncError::Crypto(_) => {
+            tracing::warn!(
+                "audio fetch: decrypt/verification failed for part {part_id} (tamper signal)"
+            );
+            "verification".into()
+        }
+        e => format!("error:{e}"),
+    }
+}
+
 /// S3 fetch-on-demand entry point (polled per missing part). Resolves D2 order, joins the
 /// single in-flight fetch (starting it on the first call), and returns the current state.
 /// `high_priority` (default false) puts the part in the queue's HIGH class — the session
@@ -2880,15 +2969,7 @@ pub fn audio_prepare_part(
     // permit is free, else FIFO after a running fetch finishes) it spawns the ONE download
     // worker thread (a 599 MB download must not block the command runtime). Every started
     // worker calls `task_finished` exactly once so the global cap (2) frees correctly.
-    let (vault_key, older) = (session.vault_key()?, session.keyring()?);
-    let id = AudioIdentity {
-        tenant_id: *session.tenant_id.as_bytes(),
-        session_id: uuid16(&session_id)?,
-        part_id: uuid16(&part_id)?,
-        epoch: session.epoch,
-    };
-    let server_url = session.server_url.clone();
-    let bearer = session.bearer.clone();
+    let session_id = uuid16(&session_id)?;
     let temp_dir = fetch_temp_dir(&db_path);
     let cache_for_worker = cache_path.clone();
     let part_for_worker = part_id.clone();
@@ -2917,39 +2998,26 @@ pub fn audio_prepare_part(
                         return;
                     }
                 };
-                let transport = HttpTransport::new(server_url, bearer);
+                let transport =
+                    HttpTransport::new(session.server_url.clone(), session.bearer.clone());
                 // Disk precheck probe (S3 auto-fetch): platform free-space, fail-open.
                 let probe = |p: &Path| volume_free_space(p);
-                let result = rt.block_on(yapstack_sync::audio::fetch_blob_to_cache(
+                let mut permit_freed = false;
+                let result = rt.block_on(fetch_recording(
                     &transport,
-                    AudioKeys {
-                        current: &vault_key,
-                        older: Some(&older),
-                    },
-                    &id,
+                    &session,
+                    session_id,
                     &part_for_worker,
                     &temp_dir,
                     &cache_for_worker,
                     &slot_for_worker.progress,
                     Some(&probe),
+                    || {
+                        permit_freed = true;
+                        fetch_registry().task_finished();
+                    },
                 ));
-                let terminal = match result {
-                    Ok(r) => Ok(r),
-                    Err(e) if e.is_network() => Err("unreachable".to_string()),
-                    // 401 mid-fetch: the bearer expired. Its own terminal (not a generic
-                    // error) so the player can show "reconnecting…" and re-probe — the
-                    // drain refreshes the token; the cleared slot makes the next probe a
-                    // real re-attempt with the reloaded bearer (self-healing).
-                    Err(yapstack_sync::SyncError::Unauthorized) => Err("auth_expired".to_string()),
-                    Err(yapstack_sync::SyncError::Crypto(_)) => {
-                        tracing::warn!(
-                            "audio fetch: decrypt/verification failed for part {part_for_worker} \
-                             (tamper signal)"
-                        );
-                        Err("verification".to_string())
-                    }
-                    Err(e) => Err(format!("error:{e}")),
-                };
+                let terminal = result.map_err(|e| fetch_failure(&part_for_worker, e));
                 let fetched = matches!(terminal, Ok(yapstack_sync::audio::FetchResult::Fetched));
                 if fetched {
                     crate::register_trusted_audio_dir(&app_for_worker, &cache_dir_for_worker);
@@ -2963,12 +3031,14 @@ pub fn audio_prepare_part(
                     // after finish, before task_finished — is the race-free point: the slot
                     // stays `is_active` through the whole download+decrypt window (so
                     // cache_clear can never touch a partial), and the permit accounting is
-                    // untouched (task_finished still runs exactly once below). A concurrent
+                    // untouched (task_finished still runs exactly once). A concurrent
                     // cache_clear after this removal deletes only the COMPLETE file — a
                     // legitimate clear outcome, never corruption.
                     fetch_registry().remove(&part_for_worker);
                 }
-                fetch_registry().task_finished();
+                if !permit_freed {
+                    fetch_registry().task_finished();
+                }
             });
         if let Err(e) = spawn {
             // Can't run: record the honest error terminal on the slot and free the permit
@@ -5767,6 +5837,152 @@ mod tests {
             yapstack_crypto::audio_stream::open_blob(&NEW_KEY, &id, &sent[..], &mut sound).unwrap();
             assert_eq!(sound, [0; 64]);
             this.drain.stop();
+        }
+
+        /// What comes of playing a recording sealed with `key`, whose byte `damaged` from the
+        /// start changed on the way, and how often the download was given up to wait for a key.
+        async fn played(
+            key: (u32, [u8; 32]),
+            damaged: Option<usize>,
+            before_waiting: impl FnOnce(),
+        ) -> (Result<Vec<u8>, String>, usize) {
+            use yapstack_sync::audio::{FetchProgress, FetchResult};
+            const PART: &str = "11111111111111111111111111111111";
+            const OF: &str = "22222222222222222222222222222222";
+            let dir = tempfile::tempdir().unwrap();
+            let relay = yapstack_sync::transport::MockRelay::new();
+            let session = load_session().unwrap().unwrap();
+            let id = AudioIdentity {
+                tenant_id: *session.tenant_id.as_bytes(),
+                session_id: uuid16(OF).unwrap(),
+                part_id: uuid16(PART).unwrap(),
+                epoch: key.0,
+            };
+            let mut blob = Vec::new();
+            yapstack_crypto::audio_stream::seal_blob(&key.1, &id, &b"sound"[..], &mut blob)
+                .unwrap();
+            if let Some(at) = damaged {
+                blob[at] ^= 1;
+            }
+            let (sealed, size) = (dir.path().join("sealed"), blob.len() as u64);
+            std::fs::write(&sealed, &blob).unwrap();
+            let hash = "0".repeat(64);
+            let link = relay.presign_audio(&hash, size, PART, OF).await.unwrap();
+            let link = link.upload_url.unwrap();
+            relay.put_audio(&link, &sealed, size).await.unwrap();
+
+            let (cache, mut waits) = (dir.path().join("cache").join("part.wav"), 0);
+            let fetched = fetch_recording(
+                &relay,
+                &session,
+                id.session_id,
+                PART,
+                &dir.path().join("tmp"),
+                &cache,
+                &FetchProgress::default(),
+                None,
+                || {
+                    waits += 1;
+                    before_waiting();
+                },
+            )
+            .await;
+            let sound = fetched.map_err(|e| fetch_failure(PART, e)).map(|result| {
+                assert_eq!(result, FetchResult::Fetched);
+                std::fs::read(&cache).unwrap()
+            });
+            assert!(sound.is_ok() || !cache.exists());
+            (sound, waits)
+        }
+
+        const FIRST: (u32, [u8; 32]) = (0, [1; 32]);
+        const SECOND: (u32, [u8; 32]) = (1, [2; 32]);
+
+        /// Signed in on the second key, with the first one kept.
+        fn on_the_second_key() -> Session {
+            let mut session = session_with(String::new());
+            (session.epoch, session.vault_key_b64) = (SECOND.0, B64.encode(SECOND.1));
+            let mut keyring = yapstack_crypto::rotation::Keyring::new();
+            keyring.add(FIRST.0, &FIRST.1);
+            session.set_keyring(&keyring);
+            session
+        }
+
+        /// The note is here and its recording too, and the key comes a moment later. Nobody sees
+        /// more than a longer download.
+        #[tokio::test]
+        async fn a_recording_plays_when_its_key_comes_a_moment_later() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            forget_key_state();
+            DRAIN_HEALTH.set(DrainHealth::Ok);
+            let mut before = session_with(String::new());
+            (before.epoch, before.vault_key_b64) = (FIRST.0, B64.encode(FIRST.1));
+            store_session(&before).unwrap();
+            let key_comes = || {
+                std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_millis(500));
+                    store_session(&on_the_second_key()).unwrap();
+                });
+            };
+            let (sound, waits) = played(SECOND, None, key_comes).await;
+            assert_eq!((sound.as_deref(), waits), (Ok(&b"sound"[..]), 1));
+            clear_session().unwrap();
+        }
+
+        /// A key that isn't here is no damage, and damage is no missing key, whichever of this
+        /// device's keys the recording has.
+        #[tokio::test]
+        async fn a_missing_key_is_told_from_damage() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            forget_key_state();
+            store_session(&on_the_second_key()).unwrap();
+            // Offline, so there is nothing to wait for.
+            DRAIN_HEALTH.set(DrainHealth::Unreachable(String::new()));
+            let started = std::time::Instant::now();
+            let (sound, waits) = played((2, [3; 32]), None, || {}).await;
+            assert_eq!((sound, waits), (Err("key_missing".into()), 1));
+            assert!(started.elapsed() < Duration::from_secs(2), "it waited");
+            DRAIN_HEALTH.set(DrainHealth::Ok);
+
+            for key in [FIRST, SECOND] {
+                assert_eq!(played(key, None, || {}).await, (Ok(b"sound".into()), 0));
+                // In the wrapped key after its commitment and nonce, and in the sound.
+                for at in [4 + 1 + 32 + 24, 4 + 105 + 24] {
+                    let (sound, waits) = played(key, Some(at), || {}).await;
+                    assert_eq!(
+                        (sound, waits),
+                        (Err("verification".into()), 0),
+                        "{key:?} {at}"
+                    );
+                }
+            }
+            clear_session().unwrap();
+        }
+
+        /// Both stay until Retry, each as itself.
+        #[test]
+        fn a_missing_key_and_damage_stay_until_retry() {
+            use AudioPreparePartDto::{KeyMissing, VerificationFailed};
+            for (code, dto) in [
+                ("key_missing", KeyMissing),
+                ("verification", VerificationFailed),
+            ] {
+                let part = format!("stays-{code}");
+                let slot = fetch_registry().submit_with_priority(&part, Box::new(|_| {}), false);
+                slot.finish(Err(code.into()));
+                for _ in 0..2 {
+                    let shown = slot_to_dto(&part, &slot, Path::new("unused"));
+                    assert_eq!(
+                        serde_json::to_value(shown).unwrap(),
+                        serde_json::to_value(&dto).unwrap()
+                    );
+                    assert!(fetch_registry().get(&part).is_some(), "{code}");
+                }
+                fetch_registry().remove(&part);
+                fetch_registry().task_finished();
+            }
         }
 
         /// "Retry" also tries the keys from before a change.

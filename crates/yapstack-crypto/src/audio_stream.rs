@@ -133,20 +133,23 @@ impl<'a> From<&'a [u8; 32]> for AudioKeys<'a> {
 
 impl AudioKeys<'_> {
     /// Unwrap a data key with the current key, else with the older ones, newest first.
+    /// [`CryptoError::Commitment`] only if the blob was sealed with none of them. If one of them
+    /// fits and something else is wrong, the error says that instead.
     fn unwrap(
         self,
         wrapped: &[u8],
         id: &AudioIdentity,
     ) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
-        unwrap_audio_key(self.current, wrapped, id).or_else(|e| {
-            self.older
-                .and_then(|older| {
-                    older.newest_first().find_map(|(epoch, key)| {
-                        unwrap_audio_key(key, wrapped, &AudioIdentity { epoch, ..*id }).ok()
-                    })
-                })
-                .ok_or(e)
-        })
+        let older = self.older.into_iter().flat_map(Keyring::newest_first);
+        let mut failed = CryptoError::Commitment;
+        for (epoch, key) in std::iter::once((id.epoch, self.current)).chain(older) {
+            match unwrap_audio_key(key, wrapped, &AudioIdentity { epoch, ..*id }) {
+                Ok(data_key) => return Ok(data_key),
+                Err(e) if matches!(failed, CryptoError::Commitment) => failed = e,
+                Err(_) => {}
+            }
+        }
+        Err(failed)
     }
 }
 
@@ -533,8 +536,14 @@ mod tests {
                 ..now
             };
             assert!(open_blob(keys, &other, &blob[..], &mut Vec::new()).is_err());
-            *blob.last_mut().unwrap() ^= 1;
-            assert!(open_blob(keys, &now, &blob[..], &mut Vec::new()).is_err());
+            // In the last segment, and in the wrapped key after its commitment and nonce. Its key
+            // is there, so the error isn't the one for a missing key.
+            for at in [blob.len() - 1, 4 + 1 + 32 + 24] {
+                let mut damaged = blob.clone();
+                damaged[at] ^= 1;
+                let err = open_blob(keys, &now, &damaged[..], &mut Vec::new()).unwrap_err();
+                assert!(matches!(err, CryptoError::Open), "epoch {epoch}: {err:?}");
+            }
         }
         let mut unknown = Vec::new();
         seal_blob(&[0x66; 32], &now, &b"hello"[..], &mut unknown).unwrap();
