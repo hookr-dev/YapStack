@@ -193,6 +193,50 @@ describe("useDictationEntry auto-fetch (S3.5 mount trigger)", () => {
     useAppStore.setState({ syncStatus: null });
   });
 
+  // Like the app, the backend keeps these answers until the part is cancelled.
+  it.each(["key_missing", "verification_failed"] as const)(
+    "tries again on Play after %s, once for each answer",
+    async (kept) => {
+      const ready = { state: "ready", path: "/cache/dict-1.wav" };
+      const fetching = { state: "fetching", received: 0, total: 1 };
+      let answer: object = { state: kept };
+      let next: object = { state: kept };
+      const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+      vi.mocked(commands.audioFilesExist).mockResolvedValue([false]);
+      vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+        if (cmd === "audio_cancel_part") answer = next;
+        return cmd === "audio_prepare_part" ? answer : null;
+      });
+      const cancels = () =>
+        vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "audio_cancel_part").length;
+      const { result, unmount } = renderHook(() => useDictationEntry(makeEntry()));
+      await waitFor(() => expect(result.current.fetchState).toEqual({ kind: kept }));
+      expect(cancels()).toBe(0);
+
+      // Still the same: it says so again.
+      await act(() => result.current.handlePlayAudio());
+      expect(cancels()).toBe(1);
+      expect(vi.mocked(toast.error)).toHaveBeenCalledTimes(1);
+
+      // Pressed again and again, one download starts, and the others join it.
+      next = fetching;
+      let presses: Promise<void>[] = [];
+      await act(async () => {
+        presses = [1, 2, 3].map(() => result.current.handlePlayAudio());
+        await vi.waitFor(() => expect(answer).toBe(fetching));
+      });
+      expect(cancels()).toBe(2);
+
+      answer = ready;
+      await act(() => Promise.all(presses));
+      expect(result.current.fetchState).toBeNull();
+      expect(result.current.playing).toBe(true);
+      expect(vi.mocked(toast.error)).toHaveBeenCalledTimes(1);
+      unmount();
+      play.mockRestore();
+    },
+  );
+
   it("publishes NO fetch state before the first probe resolves", async () => {
     // The optimistic 0% opening frame made every entry blink "fetching" on mount,
     // including the ones whose audio is cached or simply not on the server.

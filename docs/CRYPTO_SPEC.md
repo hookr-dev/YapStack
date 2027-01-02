@@ -2622,8 +2622,11 @@ deletes them all, and the next sign-in gets back what the relay's keyring holds.
 others, newest first, each with its own epoch in the wrap AAD (§4.2). Code MUST try keys and MUST
 NOT look one up by epoch number, for changesets, unsent changes, audio and keyring entries alike,
 because two keys can share a number. A wrong key fails at the data-key wrap, before any content is
-opened. For audio that wrap is at the start of the blob, so nothing is downloaded twice. **Writing**
-uses the current key only. **Snapshots** are written and accepted only under the current key.
+opened. For audio that wrap is at the start of the blob, so nothing is downloaded twice. If the
+commitment of that wrap (§1.3) fits none of the device's keys, the app has the keys compared (§16.9),
+tries the same blob once more and then says that the key is missing, while every other failure is
+reported as damage. **Writing** uses the current key only. **Snapshots** are written and accepted
+only under the current key.
 
 ### 16.4 The envelope for each device
 
@@ -2904,7 +2907,16 @@ verify, it stops as in §16.5. Otherwise a device on a lost key with the same ep
 library again under that key. (Built: a recovery begins and ends only in a cycle that directly
 follows a check of the key. In any other cycle it ends the cycle, and the loop checks at once. What
 was written on this device since the relay went back can go up under the lost key before that: a
-cycle sends first, and only the pull after it shows what the relay lost.)
+cycle sends first, and only the pull after it shows what the relay lost. Once the device has signed
+in again, it sends that change once more under the account's key, so nothing is lost. But the first
+copy stays, and every device without the lost key counts it as a change it can't read.)
+
+That a device sends it again depends on §16.2: a sign-in in place needs the proof that the account's
+keyring has the device's key, and signing out drops that key. A device that kept a key the keyring
+doesn't have could open its own copy, would take it for delivered and never send it again, and the
+other devices would miss the change. One way in lacks that proof: a signed-in device at epoch 0
+without earlier keys gets the restore prompt (§16.12) and keeps its key if the user accepts. `hold`
+(§16.2) covers that from step 7.
 
 (Built for the start of the lanes: the sync loop asks `GET /account/keys` before its first cycle,
 and the audio lane waits for it. Until that succeeds the loop neither pushes nor pulls. A pull could
@@ -2960,7 +2972,9 @@ whose keys are others than at the last try, before it pulls, so no caller has to
 **A relay restored from before a rotation** has the old wraps, the old code and the removed device
 again. The device stops and asks for the password **in place**. The app MUST NOT ask the user to
 sign out there, because signing out deletes the only copy
-of the newer keys. After the prompt of §16.2 it holds the restored key and all its earlier ones, and
+of the newer keys. (Built: Sign out and Change Relay warn about it while sync is stopped. On a
+device whose account changed its key they also warn until the relay has confirmed the device's key
+since the app started.) After the prompt of §16.2 it holds the restored key and all its earlier ones, and
 the key change, which the app offers at once with the removal, puts them all in the next keyring. It
 then uploads the recordings it has on disk again (`audio::upload_everything_again`), because the
 relay may have lost them. If a device that isn't updated holds up the key change, sync waits for it.

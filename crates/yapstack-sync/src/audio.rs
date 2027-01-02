@@ -1760,7 +1760,7 @@ impl FetchProgress {
     }
     /// Whether a cancel has been requested.
     #[must_use]
-    fn is_cancelled(&self) -> bool {
+    pub fn is_cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
     }
 }
@@ -1844,8 +1844,7 @@ fn space_shortfall(
 ///
 /// # Errors
 /// - [`SyncError::Network`] — relay unreachable (desktop → "can't reach sync server").
-/// - [`SyncError::Crypto`] — decrypt/verification failure (desktop → "audio failed
-///   verification"; a tamper signal, logged at warn per the spec posture).
+/// - [`SyncError::Crypto`] — decrypt/verification failure, see [`open_to_cache`].
 /// - other [`SyncError`] — transport/IO faults, surfaced verbatim.
 #[allow(clippy::too_many_arguments)] // the fetch context is irreducible: transport+key+identity+paths+progress+probe
 pub async fn fetch_blob_to_cache<'a, T: SyncTransport + ?Sized>(
@@ -1858,12 +1857,45 @@ pub async fn fetch_blob_to_cache<'a, T: SyncTransport + ?Sized>(
     progress: &FetchProgress,
     free_space: Option<&FreeSpaceFn>,
 ) -> Result<FetchResult, SyncError> {
+    match download_blob(
+        transport, part_id, temp_dir, cache_path, progress, free_space,
+    )
+    .await?
+    {
+        Download::Ended(result) => Ok(result),
+        Download::Blob(blob) => {
+            open_to_cache(keys, id, blob.path(), cache_path)?;
+            Ok(FetchResult::Fetched)
+        }
+    }
+}
+
+/// What came of [`download_blob`].
+pub enum Download {
+    /// The encrypted blob. Dropping it deletes the file.
+    Blob(tempfile::NamedTempFile),
+    /// There is nothing to open.
+    Ended(FetchResult),
+}
+
+/// The first half of [`fetch_blob_to_cache`]: everything but the opening.
+///
+/// # Errors
+/// [`SyncError::Network`], or another [`SyncError`] for a transport or IO fault.
+pub async fn download_blob<T: SyncTransport + ?Sized>(
+    transport: &T,
+    part_id: &str,
+    temp_dir: &Path,
+    cache_path: &Path,
+    progress: &FetchProgress,
+    free_space: Option<&FreeSpaceFn>,
+) -> Result<Download, SyncError> {
     // D2 step 1: a present cache file wins outright — no network, no re-decrypt.
     if cache_hit(cache_path) {
-        return Ok(FetchResult::Fetched);
+        return Ok(Download::Ended(FetchResult::Fetched));
     }
     if progress.is_cancelled() {
-        return Ok(FetchResult::Cancelled);
+        return Ok(Download::Ended(FetchResult::Cancelled));
     }
     std::fs::create_dir_all(temp_dir)
         .map_err(|e| SyncError::Transport(format!("audio fetch temp dir: {e}")))?;
@@ -1885,23 +1917,25 @@ pub async fn fetch_blob_to_cache<'a, T: SyncTransport + ?Sized>(
         .tempfile_in(temp_dir)
         .map_err(|e| SyncError::Transport(format!("audio fetch temp file: {e}")))?;
     let mut no_space_needed: Option<u64> = None;
-    let download = transport.get_audio_streaming(part_id, enc_tmp.path(), progress);
-    tokio::pin!(download);
-    let downloaded = loop {
-        if free_space.is_none() || no_space_needed.is_some() {
-            break download.await;
-        }
-        tokio::select! {
-            res = &mut download => break res,
-            () = tokio::time::sleep(Duration::from_millis(100)) => {
-                let (_, total) = progress.snapshot();
-                if total > 0 {
-                    if let Some(needed) = space_shortfall(free_space, cache_dir, total, 0) {
-                        no_space_needed = Some(needed);
-                        progress.request_cancel();
-                    } else {
-                        // Checked once with a known total and it fit — stop polling.
-                        break download.await;
+    let downloaded = {
+        let download = transport.get_audio_streaming(part_id, enc_tmp.path(), progress);
+        tokio::pin!(download);
+        loop {
+            if free_space.is_none() || no_space_needed.is_some() {
+                break download.await;
+            }
+            tokio::select! {
+                res = &mut download => break res,
+                () = tokio::time::sleep(Duration::from_millis(100)) => {
+                    let (_, total) = progress.snapshot();
+                    if total > 0 {
+                        if let Some(needed) = space_shortfall(free_space, cache_dir, total, 0) {
+                            no_space_needed = Some(needed);
+                            progress.request_cancel();
+                        } else {
+                            // Checked once with a known total and it fit — stop polling.
+                            break download.await;
+                        }
                     }
                 }
             }
@@ -1910,16 +1944,16 @@ pub async fn fetch_blob_to_cache<'a, T: SyncTransport + ?Sized>(
     let available = match downloaded {
         Ok(a) => a,
         Err(SyncError::Transport(m)) if m == crate::transport::FETCH_CANCELLED => {
-            return Ok(match no_space_needed {
+            return Ok(Download::Ended(match no_space_needed {
                 // The WATCHER aborted the stream: an honest NoSpace, not a user cancel.
                 Some(needed) => FetchResult::NoSpace { needed },
                 None => FetchResult::Cancelled,
-            });
+            }));
         }
         Err(e) => return Err(e),
     };
     if !available {
-        return Ok(FetchResult::NotOnServer);
+        return Ok(Download::Ended(FetchResult::NotOnServer));
     }
 
     // Pre-decrypt backstop: the encrypted temp is on disk (its size = the true blob
@@ -1929,18 +1963,34 @@ pub async fn fetch_blob_to_cache<'a, T: SyncTransport + ?Sized>(
         .map(|m| m.len())
         .unwrap_or_else(|_| progress.snapshot().1);
     if let Some(needed) = space_shortfall(free_space, cache_dir, enc_len, enc_len) {
-        return Ok(FetchResult::NoSpace { needed });
+        return Ok(Download::Ended(FetchResult::NoSpace { needed }));
     }
+    Ok(Download::Blob(enc_tmp))
+}
 
-    // 2. Streaming-decrypt (identity-verified) → a temp in the cache dir → atomic rename. A
-    //    decrypt/verification failure leaves NO cache file (the temp is dropped), so a tamper
-    //    never poisons the cache and a retry re-downloads cleanly.
+/// The second half of [`fetch_blob_to_cache`]: streaming-decrypt `blob` (identity-verified) → a
+/// temp in the cache dir → atomic rename. A decrypt/verification failure leaves NO cache file (the
+/// temp is dropped), so a tamper never poisons the cache and a retry re-downloads cleanly.
+///
+/// # Errors
+/// [`SyncError::Crypto`] with [`CryptoError::Commitment`] if the blob was sealed with none of
+/// `keys`. That is also what damage in the commitment itself or its nonce looks like. With any
+/// other [`CryptoError`] the blob is damaged or another recording's. Otherwise an IO fault.
+pub fn open_to_cache<'a>(
+    keys: impl Into<AudioKeys<'a>>,
+    id: &AudioIdentity,
+    blob: &Path,
+    cache_path: &Path,
+) -> Result<(), SyncError> {
+    let cache_dir = cache_path
+        .parent()
+        .ok_or_else(|| SyncError::Transport("audio cache path has no parent".into()))?;
     let dec_tmp = tempfile::Builder::new()
         .prefix(FETCH_TEMP_PREFIX)
         .tempfile_in(cache_dir)
         .map_err(|e| SyncError::Transport(format!("audio cache temp: {e}")))?;
     {
-        let src = std::fs::File::open(enc_tmp.path())
+        let src = std::fs::File::open(blob)
             .map_err(|e| SyncError::Transport(format!("open fetched blob: {e}")))?;
         let mut w = std::io::BufWriter::new(
             std::fs::File::create(dec_tmp.path())
@@ -1955,13 +2005,13 @@ pub async fn fetch_blob_to_cache<'a, T: SyncTransport + ?Sized>(
     dec_tmp
         .persist(cache_path)
         .map_err(|e| SyncError::Transport(format!("promote cache file: {e}")))?;
-    Ok(FetchResult::Fetched)
+    Ok(())
 }
 
 /// A single-flight fetch slot: the shared [`FetchProgress`] every subscriber polls, plus the
 /// terminal outcome once the one download finishes. `Ok(FetchResult)` on a clean terminal;
 /// `Err(code)` for the error terminals, where `code` is a stable classifier
-/// (`"unreachable"` / `"verification"` / `"error:<detail>"`) the desktop maps to a player
+/// (`"unreachable"` / `"verification"` / `"key_missing"` / `"error:<detail>"`) the desktop maps to a player
 /// state — kept a `String` so this engine type needs no desktop-specific error enum.
 #[derive(Debug, Default)]
 pub struct FetchSlot {

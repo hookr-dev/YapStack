@@ -16,7 +16,7 @@ use base64::Engine as _;
 use crate::cache::{cred_cache, load_session, STORAGE_UNREADABLE};
 use crate::device_list::*;
 use crate::key_follow::{follow_key_change, FollowError, Followed, RemovedDevices, SavedLists};
-use crate::key_stop::{clear_key_stop, key_stop, note_not_followed, KeyStopKind};
+use crate::key_stop::{key_stop, note_key_confirmed, note_not_followed, KeyStopKind};
 use crate::recovery_record::note_joined;
 use crate::relay::{http_get_roster, refusal_code};
 use crate::remembered::*;
@@ -775,7 +775,7 @@ pub fn save_followed_list(
     let (now, result) = save_list(store, session, roster, &fingerprint, ListSource::Served)?;
     *session = now;
     result.map_err(NotSaved::while_signed_in)?;
-    clear_key_stop();
+    note_key_confirmed();
     Ok(())
 }
 
@@ -1002,9 +1002,7 @@ pub fn store_signed_in(
     if has_key_of_another_account(&anchors, live.as_ref(), session, &served) {
         return Err(LIST_OF_ANOTHER_ACCOUNT.to_string());
     }
-    let holds_newer_keys = live
-        .as_ref()
-        .is_some_and(|s| s.epoch > 0 || s.keyring_b64.is_some());
+    let holds_newer_keys = live.as_ref().is_some_and(Session::holds_newer_keys);
     if let Some(s) = live.as_ref().filter(|_| holds_newer_keys) {
         // Compared with the sign-in itself, because the person can have forgotten its anchor.
         let known = list_key(s);
@@ -1049,7 +1047,7 @@ pub fn store_signed_in(
         note_added(store, &stored, before.as_deref(), &members_of(roster))?;
         after();
         clear_refusals(store, &stored.server_url, &stored.email)?;
-        clear_key_stop();
+        note_key_confirmed();
         return Ok(stored);
     }
     let settled: Vec<Uuid> = anchors
@@ -1130,7 +1128,7 @@ pub fn store_signed_in(
     after();
     // A new sign-in is a new request to join (CRYPTO_SPEC §15.10).
     clear_refusals(store, &stored.server_url, &stored.email)?;
-    clear_key_stop();
+    note_key_confirmed();
     Ok(stored)
 }
 

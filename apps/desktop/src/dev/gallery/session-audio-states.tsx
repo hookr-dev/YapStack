@@ -67,14 +67,14 @@ function state(
       };
     },
     render: appWindow(undefined, <NoteDetailView />),
-    drive: rowIsFilled,
+    drive: () => shows("[aria-label='Audio unavailable']"),
     ...over,
   };
 }
 
 /** The row stays empty for a moment, so that a quick answer doesn't flash. */
-async function rowIsFilled() {
-  while (!document.querySelector("[aria-label='Audio unavailable']")) {
+async function shows(selector: string) {
+  while (!document.querySelector(selector)) {
     await new Promise((r) => setTimeout(r, 20));
   }
 }
@@ -82,6 +82,8 @@ async function rowIsFilled() {
 const narrow = { width: 800, height: 600 };
 const partly = { here: [true, false] };
 const waiting: AudioPartPrepare = { state: "not_on_server" };
+const keyMissing: AudioPartPrepare = { state: "key_missing" };
+const retry = { drive: () => shows("[aria-label='Retry fetch']") };
 
 export const SESSION_AUDIO_STATES: GalleryState[] = [
   state("missing", "Missing", SELF, { state: "missing" }),
@@ -93,4 +95,6 @@ export const SESSION_AUDIO_STATES: GalleryState[] = [
   state("other", "Recorded on another device", OTHER, waiting),
   state("other-narrow", "Recorded on another device, narrowest window", OTHER, waiting, narrow),
   state("sync-off", "Recorded on another device, sync off", OTHER, waiting, { sync: { syncEnabled: false } }),
+  state("key-missing", "Its key isn't on this computer", OTHER, keyMissing, retry),
+  state("key-missing-narrow", "Its key isn't on this computer, narrowest window", OTHER, keyMissing, { ...retry, ...narrow }),
 ];

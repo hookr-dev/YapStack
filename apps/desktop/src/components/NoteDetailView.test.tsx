@@ -766,18 +766,21 @@ describe("NoteDetailView audio auto-fetch (S3.5, honest player rendering)", () =
     });
   });
 
-  it("verification_failed offers a Retry that clears the slot and re-prepares", async () => {
+  it.each([
+    ["verification_failed", "Audio failed verification"],
+    ["key_missing", "This computer doesn't have the key for this recording."],
+  ] as const)("%s offers a Retry that clears the slot and re-prepares", async (state, text) => {
     vi.mocked(commands.audioFilesExist).mockResolvedValue([false]);
-    mockSyncInvoke({ p0: { state: "verification_failed" } });
+    mockSyncInvoke({ p0: { state } });
     openCompleted([makePart()]);
     render(
       <TooltipProvider>
         <NoteDetailView />
       </TooltipProvider>,
     );
-    expect(await screen.findByText("Audio failed verification")).toBeInTheDocument();
+    expect(await screen.findByText(text)).toBeInTheDocument();
     const callsBefore = prepareCalls().length;
-    // Retry clears the sticky tamper terminal (cancel → slot removed) and re-prepares.
+    // Retry clears the sticky terminal (cancel → slot removed) and re-prepares.
     fireEvent.click(screen.getByRole("button", { name: "Retry fetch" }));
     await waitFor(() =>
       expect(vi.mocked(invoke)).toHaveBeenCalledWith("audio_cancel_part", {

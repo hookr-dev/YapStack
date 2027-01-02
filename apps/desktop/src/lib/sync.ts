@@ -257,6 +257,9 @@ export interface SyncStatus {
   /** Why sync stopped, when this device can't go on with the account's key. Optional so older
    *  status snapshots read as none. */
   keyStop?: KeyStopDto | null;
+  /** Signing out may delete keys of the account that are nowhere else. Optional so older status
+   *  snapshots read as false. */
+  signingOutMayDeleteKeys?: boolean;
   /** ADR 0006 §5: a sync capability notice for lane status. Optional so older status
    *  snapshots read as none. */
   capabilityNotice?: SyncCapabilityNotice | null;
@@ -664,6 +667,8 @@ export type AudioPartPrepare =
   // The cache volume positively reported insufficient space; `needed` = clean-disk budget.
   | { state: "no_space"; needed: number }
   | { state: "verification_failed" }
+  // Sealed with a key this device doesn't have.
+  | { state: "key_missing" }
   | { state: "error"; message: string };
 
 /**
@@ -703,12 +708,13 @@ export type TrackFetch =
   | { kind: "auth_expired" } // bearer rejected mid-fetch; re-probed until the drain refreshes it
   | { kind: "no_space"; needed: number } // disk precheck: not enough space on the cache volume
   | { kind: "verification_failed" } // a part failed to decrypt/verify (tamper signal)
+  | { kind: "key_missing" } // a part was sealed with a key this device doesn't have
   | { kind: "error"; message: string };
 
 /**
  * Reduce the per-part prepare states (of the MISSING parts only, in part_index order —
  * locally-present parts are excluded by the caller) into one track state. Precedence puts
- * the states that BLOCK assembly first: missing (nothing can complete the track) → verification failure → unreachable → auth_expired →
+ * the states that BLOCK assembly first: missing (nothing can complete the track) → verification failure → missing key → unreachable → auth_expired →
  * no_space → generic error → still fetching → queued → any part with no server copy
  * (`on_device`). `auth_expired` sits below unreachable (connectivity outranks a stale
  * credential) and above the generic error (it has its own self-healing copy). `on_device`
@@ -730,6 +736,7 @@ export function deriveTrackFetch(parts: AudioPartPrepare[], presentParts = 0): T
   if (parts.some((p) => p.state === "verification_failed")) {
     return { kind: "verification_failed" };
   }
+  if (parts.some((p) => p.state === "key_missing")) return { kind: "key_missing" };
   if (parts.some((p) => p.state === "unreachable")) return { kind: "unreachable" };
   if (parts.some((p) => p.state === "auth_expired")) return { kind: "auth_expired" };
   const noSpace = parts.find((p) => p.state === "no_space");
@@ -843,6 +850,8 @@ export function deriveFetchGlyph(track: TrackFetch | null): FetchGlyph {
       return { kind: "blocked", label: formatNoSpace(track.needed) };
     case "verification_failed":
       return { kind: "blocked", label: "Audio failed verification" };
+    case "key_missing":
+      return { kind: "blocked", label: AUDIO_KEY_MISSING };
     case "error":
       return { kind: "blocked", label: track.message };
   }
@@ -902,6 +911,7 @@ export const ON_DEVICE_REPROBE_MS = 30_000;
 export const AUDIO_NOT_HERE = "Audio is not on this device";
 export const AUDIO_MISSING = "Audio is missing";
 export const AUDIO_MISSING_WHY = "It isn't on this device or your Relay.";
+export const AUDIO_KEY_MISSING = "This computer doesn't have the key for this recording.";
 export const AUDIO_PARTLY_MISSING = "Part of the audio is missing";
 export const AUDIO_PARTLY_MISSING_WHY = "Some of it isn't on this device or your Relay.";
 

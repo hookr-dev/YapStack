@@ -26,9 +26,11 @@ use yapstack_sync_client::device_list::sign_roster_for_upload;
 #[cfg(feature = "test-support")]
 use yapstack_sync_client::device_watch::{ListWatch, LIST_WATCH_INTERVAL};
 use yapstack_sync_client::drain::{spawn_drain, DrainHandle, DrainHost, SyncAppliedEvent};
-use yapstack_sync_client::key_check::key_lets_lanes_run;
+use yapstack_sync_client::key_check::{key_lets_lanes_run, keys_compared_again};
 use yapstack_sync_client::key_follow::FollowError;
-use yapstack_sync_client::key_stop::{clear_key_stop, key_stop, KeyStopKind};
+use yapstack_sync_client::key_stop::{
+    clear_key_stop, forget_key_state, key_stop, signing_out_may_delete_keys, KeyStopKind,
+};
 #[cfg(feature = "test-support")]
 use yapstack_sync_client::pairing::skew_clock;
 use yapstack_sync_client::pairing::Background;
@@ -455,7 +457,7 @@ fn nothing_from_before() {
     #[cfg(feature = "test-support")]
     skew_clock(Duration::ZERO);
     reset_published_lane_state(None);
-    clear_key_stop();
+    forget_key_state();
     *cred_cache().write().unwrap() = Default::default();
 }
 
@@ -1223,6 +1225,95 @@ fn a_change_while_the_loop_runs_is_followed_at_once() {
     cycle_until("sent", || relay.lock().unwrap().changes.len() > before);
 }
 
+/// Waits as a recording does whose key this device doesn't have. Returns how long.
+fn wait_for_a_key() -> Duration {
+    let started = Instant::now();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(keys_compared_again());
+    started.elapsed()
+}
+
+const AT_ONCE: Duration = Duration::from_millis(500);
+
+/// Several recordings that miss a key together are one question, and the next ones none.
+#[test]
+fn recordings_without_their_key_have_the_keys_compared_once() {
+    let (this, _, relay) = running(normal());
+    // Until no wake is left from before.
+    std::thread::sleep(Duration::from_secs(1));
+    change_the_key(&relay);
+    let waiting = [(); 3].map(|()| {
+        std::thread::spawn(|| {
+            let waited = wait_for_a_key();
+            (waited, load_key_number())
+        })
+    });
+    for one in waiting {
+        let (waited, key) = one.join().unwrap();
+        assert!(waited < Duration::from_secs(2), "{waited:?}");
+        assert_eq!(key, 1, "it went on before the key was here");
+    }
+    assert!(is_on_the_new_key(&this));
+    assert!(wait_for_a_key() < AT_ONCE);
+    assert_eq!(key_checks(&relay).len(), 2);
+}
+
+/// The number of the key that a part of the app reads now.
+fn load_key_number() -> u32 {
+    let cache = cred_cache().read().unwrap();
+    cache.session.as_ref().unwrap().epoch
+}
+
+/// No answer can come then, so the app says at once that the key isn't here.
+#[test]
+fn nobody_waits_for_a_key_while_sync_is_stopped_or_offline() {
+    let (this, _, relay) = running(normal());
+    std::thread::sleep(Duration::from_secs(1));
+    for health in [
+        DrainHealth::Unreachable(String::new()),
+        DrainHealth::AuthExpired,
+    ] {
+        DRAIN_HEALTH.set(health);
+        assert!(wait_for_a_key() < AT_ONCE);
+    }
+    DRAIN_HEALTH.set(DrainHealth::Ok);
+    REMOVED.set(true);
+    assert!(wait_for_a_key() < AT_ONCE);
+    REMOVED.set(false);
+    assert_eq!(key_checks(&relay).len(), 1);
+
+    relay.lock().unwrap().keys = [another_key()].into();
+    find_the_stop(this.store);
+    cycle_until("held", || key_checks(&relay).len() == 3);
+    assert!(wait_for_a_key() < AT_ONCE);
+    assert_eq!(key_checks(&relay).len(), 3);
+}
+
+/// The relay's word counts here too, and nobody waits longer than a failed pull would take.
+#[test]
+fn waiting_for_a_key_ends_while_the_relay_asks_for_time() {
+    let alone = alone();
+    let (url, relay) = serve(Relay {
+        keys: [KeyAnswer {
+            header: "retry-after: 30\r\n",
+            ..key_answer("429 Too Many Requests", "{}")
+        }]
+        .into(),
+        ..normal()
+    });
+    let _this = start(alone, &url, "access");
+    wait_until("asked", || key_checks(&relay).len() == 1);
+    std::thread::sleep(Duration::from_millis(500));
+    let waited = wait_for_a_key();
+    let limit = DRAIN_INTERVAL - AT_ONCE..DRAIN_INTERVAL + AT_ONCE;
+    assert!(limit.contains(&waited), "{waited:?}");
+    assert!(wait_for_a_key() < AT_ONCE, "once for all of them");
+    assert_eq!(key_checks(&relay).len(), 1);
+}
+
 /// The same when the change is met after a renewal of the sign-in, in the second try of a cycle.
 #[test]
 fn a_change_met_after_a_renewal_is_followed_too() {
@@ -1584,6 +1675,42 @@ fn a_running_loop_goes_to_another_key_with_a_lower_or_the_same_number() {
         let seq = sent["client_seq"].as_i64().unwrap();
         assert!(third.decrypt(THIS_DEVICE, seq, &blob).is_ok(), "{epoch}");
     }
+}
+
+/// Signing out deletes this device's keys, and a relay that went back doesn't have the newer ones.
+/// So the app has to warn before it could ask the relay, and whenever it was told so.
+#[test]
+fn signing_out_warns_until_the_relay_has_confirmed_a_changed_key() {
+    let alone = alone();
+    let (url, relay) = serve(Relay {
+        keys: [key_answer("503 Service Unavailable", ""), changed(false)].into(),
+        key_epoch: 1,
+        ..normal()
+    });
+    let (renewal, session) = after_a_change(&url);
+    let first_key = Session {
+        epoch: 0,
+        keyring_b64: None,
+        ..session.clone()
+    };
+    assert!(signing_out_may_delete_keys(&session));
+    assert!(!signing_out_may_delete_keys(&first_key));
+    let _this = start_as(alone, (renewal, session.clone()), Duration::from_secs(60));
+    wait_until("no answer", || key_checks(&relay).len() == 1);
+    assert!(signing_out_may_delete_keys(&session));
+    cycle_until("up to date", up_to_date);
+    assert!(!signing_out_may_delete_keys(&session));
+
+    relay.lock().unwrap().keys = [right_key()].into();
+    relay.lock().unwrap().key_epoch = 0;
+    cycle_until("stopped", || key_stop().is_some());
+    assert!(signing_out_may_delete_keys(&session));
+
+    forget_key_state();
+    assert!(
+        signing_out_may_delete_keys(&session),
+        "after another sign-in"
+    );
 }
 
 /// What the loop seals and opens with comes from the check, so what was sent before the change can

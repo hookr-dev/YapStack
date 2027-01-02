@@ -1543,6 +1543,11 @@ export type AudioPreparePartDto =
  */
 { state: "verification_failed" } |
 /**
+ * The recording was sealed with a key this device doesn't have, also after the keys were
+ * compared again. Sticky like `VerificationFailed`.
+ */
+{ state: "key_missing" } |
+/**
  * Any other fetch/IO fault, surfaced verbatim (never auto-routed).
  */
 { state: "error"; message: string }
@@ -1728,7 +1733,7 @@ export type KeyStopKind =
  */
 "earlierKeysUnreadable" |
 /**
- * Signing in again found a list that the account's key doesn't fit.
+ * The account's key doesn't fit the list: found by signing in again, or on the first key.
  */
 "listDoesntFit"
 export type LastRecoveryCode =
@@ -2495,6 +2500,10 @@ addedDevices: AddedDevice[];
  * Sync stopped because this device can't go on with the account's key.
  */
 keyStop: KeyStopDto | null;
+/**
+ * Signing out may delete keys of the account that are nowhere else.
+ */
+signingOutMayDeleteKeys: boolean;
 /**
  * ADR 0006 §5: a sync capability notice for lane status, or `None`.
  */
