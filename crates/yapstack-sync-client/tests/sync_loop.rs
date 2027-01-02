@@ -1445,6 +1445,78 @@ fn the_loop_notices_that_a_command_followed() {
     assert_eq!(first, Some("/account/keys"));
 }
 
+/// The relay lost changes while the loop runs. This device sends them back, but only once it knows
+/// that its key is still the account's: another one can have the same number (CRYPTO_SPEC §16.9).
+#[test]
+fn changes_the_relay_lost_go_back_only_under_the_accounts_key() {
+    for (answer, stop) in [
+        (right_key(), None),
+        (another_key(), Some(KeyStopKind::ListDoesntFit)),
+    ] {
+        let (this, _, relay) = running(normal());
+        let here = CrsqlDb::open(&this.library).unwrap();
+        let sent = || relay.lock().unwrap().changes.len();
+        let before = sent();
+        add_tag(&here, "lost", "Lost");
+        cycle_until("sent", || sent() > before && up_to_date());
+        let checks = key_checks(&relay).len();
+
+        {
+            let mut relay = relay.lock().unwrap();
+            relay.changes.clear();
+            relay.keys = [KeyAnswer {
+                stays: true,
+                ..answer
+            }]
+            .into();
+        }
+        add_tag(&here, "new", "New");
+        if stop.is_none() {
+            // The new tag, and what was lost.
+            cycle_until("sent back", || sent() > 1 && up_to_date());
+            assert_eq!(key_checks(&relay).len(), checks + 1);
+        } else {
+            cycle_until("stopped", || key_stop().is_some());
+            nothing_is_sent(&relay);
+            assert_eq!(sent(), 1, "only the new tag, from before the check");
+        }
+        assert_eq!(key_stop(), stop);
+        assert_eq!(DRAIN_HEALTH.get(), DrainHealth::Ok);
+    }
+}
+
+/// The keys are compared at once then, and that the sending back has to wait is no failed turn:
+/// with the failed question after it, it isn't the second in a row.
+#[test]
+fn waiting_to_send_back_what_the_relay_lost_is_short_and_no_error() {
+    let (this, _, relay) = running(normal());
+    let here = CrsqlDb::open(&this.library).unwrap();
+    let sent = || relay.lock().unwrap().changes.len();
+    let before = sent();
+    add_tag(&here, "lost", "Lost");
+    cycle_until("sent", || sent() > before && up_to_date());
+    // Until no wake is left from before, so that only the loop itself can hurry.
+    std::thread::sleep(Duration::from_secs(1));
+    let checks = key_checks(&relay).len();
+    {
+        let mut relay = relay.lock().unwrap();
+        relay.changes.clear();
+        relay.keys = [key_answer("503 Service Unavailable", ""), right_key()].into();
+    }
+    add_tag(&here, "new", "New");
+    wait_until("sent back", || {
+        assert_eq!(DRAIN_HEALTH.get(), DrainHealth::Ok);
+        sent() > 1 && up_to_date()
+    });
+    let asked = key_checks(&relay);
+    assert_eq!(asked.len(), checks + 2);
+    let relay = relay.lock().unwrap();
+    let pulls = relay.asked.iter().filter(|a| a.path == "/sync/pull");
+    let met = pulls.map(|a| a.at).filter(|at| *at < asked[checks]).max();
+    let waited = asked[checks] - met.unwrap();
+    assert!(waited < Duration::from_secs(2), "{waited:?}");
+}
+
 /// The list read that runs every 15 minutes finds a list another key signed. No page says so.
 #[cfg(feature = "test-support")]
 #[test]

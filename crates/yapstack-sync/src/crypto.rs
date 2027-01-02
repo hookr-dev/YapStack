@@ -105,6 +105,7 @@ pub struct ChangesetCipher {
     epoch: u32,
     older: Keyring,
     has_every_key: bool,
+    checked_earlier: bool,
     tenant_id: Uuid,
     schema_version: u32,
     engine_version: u32,
@@ -123,6 +124,7 @@ impl ChangesetCipher {
             epoch,
             older: Keyring::new(),
             has_every_key: false,
+            checked_earlier: false,
             tenant_id,
             schema_version,
             engine_version,
@@ -142,6 +144,20 @@ impl ChangesetCipher {
     pub fn with_every_key(mut self) -> Self {
         self.has_every_key = true;
         self
+    }
+
+    /// The key was compared with the account's before an earlier cycle, not before this one. The
+    /// account can have another key with the same number by now, if the relay was restored. So no
+    /// relay recovery begins or ends under it ([`SyncError::KeyNotCompared`], §16.9).
+    pub fn set_checked_earlier(&mut self) {
+        self.checked_earlier = true;
+    }
+
+    pub(crate) fn may_recover(&self) -> Result<(), SyncError> {
+        if self.checked_earlier {
+            return Err(SyncError::KeyNotCompared);
+        }
+        Ok(())
     }
 
     /// Names the keys this opens with and gives none away: for each one its epoch and the public

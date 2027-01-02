@@ -132,6 +132,10 @@ pub enum SyncError {
     /// For the log only: the sync loop follows the change or shows why it stopped.
     #[error("the relay has another key of the account, number {relay}")]
     OtherKey { relay: u32 },
+    /// The relay lost changes. Before this device sends them back, its key has to be compared with
+    /// the account's (CRYPTO_SPEC §16.9). For the log only, like [`SyncError::OtherKey`].
+    #[error("the relay lost changes, and the account's key has to be compared first")]
+    KeyNotCompared,
     /// Unsent changes are under a key this device doesn't hold. Nothing is pushed until it has
     /// fetched the account's earlier keys (CRYPTO_SPEC §16.9).
     #[error("Some changes on this device can't be sent until it has your account's earlier keys.")]

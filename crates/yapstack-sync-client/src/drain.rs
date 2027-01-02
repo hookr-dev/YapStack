@@ -712,8 +712,11 @@ pub fn spawn_drain(
                 // Of a token that was renewed for this cycle.
                 let mut lifetime = None;
                 let just_checked = key.is_none();
-                let cipher = match &key {
-                    Some(key) => &key.cipher,
+                let cipher = match &mut key {
+                    Some(key) => {
+                        key.cipher.set_checked_earlier();
+                        &key.cipher
+                    }
                     None => match rt.block_on(check_key(app.renewal, &transport, &mut ran_out_in_a_row)) {
                         KeyCheck::Ready(checked, renewed) => {
                             lifetime = renewed;
@@ -902,12 +905,14 @@ pub fn spawn_drain(
                 // CRYPTO_SPEC §16.9: the key was changed meanwhile, so this cycle ended early. Take
                 // the new one before the next cycle. Even right after a check that is no failure,
                 // because the key can change in between. But a relay that gives the same key again
-                // and names another number again contradicts itself.
+                // and names another number again contradicts itself. Nor is it a failure if the relay
+                // lost changes, and the key has to be compared before they are sent back.
                 let other_key = report.met_another_key();
-                if other_key.is_some() {
+                let recovery_waits = report.recovery_waits_for_key();
+                if other_key.is_some() || recovery_waits {
                     check_key_again();
                 }
-                let key_changed = other_key.is_some() && !just_checked;
+                let key_changed = recovery_waits || other_key.is_some() && !just_checked;
                 let contradicts_itself = other_key.is_some()
                     && just_checked
                     && contradicted.replace(cipher.epoch()) == Some(cipher.epoch());
@@ -1008,7 +1013,7 @@ pub fn spawn_drain(
                 // DrainHealth channel — before this the owner had ZERO feedback while a push or
                 // pull silently failed every cycle.
                 match reportable_error(&report) {
-                    _ if other_key.is_some() => {}
+                    _ if recovery_waits || other_key.is_some() => {}
                     _ if removed || ran_out => consecutive_errors = 0,
                     // A transient relay error (push OR pull): count it, and after a
                     // short run flip the panel to a distinct state carrying the VERBATIM error.

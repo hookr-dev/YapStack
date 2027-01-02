@@ -2901,7 +2901,10 @@ The device verifies the current list under its key when the sync lanes start, be
 **and when the relay no longer has the history it knows** (`relay_history.rs`), before the recovery
 stages or sends anything (`start_recovery` and `resend_missing` in `outbox.rs`). If the list doesn't
 verify, it stops as in §16.5. Otherwise a device on a lost key with the same epoch would send its
-library again under that key.
+library again under that key. (Built: a recovery begins and ends only in a cycle that directly
+follows a check of the key. In any other cycle it ends the cycle, and the loop checks at once. What
+was written on this device since the relay went back can go up under the lost key before that: a
+cycle sends first, and only the pull after it shows what the relay lost.)
 
 (Built for the start of the lanes: the sync loop asks `GET /account/keys` before its first cycle,
 and the audio lane waits for it. Until that succeeds the loop neither pushes nor pulls. A pull could
