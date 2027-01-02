@@ -1733,7 +1733,7 @@ export type KeyStopKind =
  */
 "earlierKeysUnreadable" |
 /**
- * Signing in again found a list that the account's key doesn't fit.
+ * The account's key doesn't fit the list: found by signing in again, or on the first key.
  */
 "listDoesntFit"
 export type LastRecoveryCode =
