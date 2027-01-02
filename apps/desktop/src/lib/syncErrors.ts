@@ -5,9 +5,10 @@
 /** What a failure calls for:
  *  - `expired`: the sign-in is over and can't be renewed; only signing in again helps.
  *  - `auth`: the Relay turned the sign-in down, which a renewal may still fix.
+ *  - `sign-in`: the text says that signing in again is the way on.
  *  - `unreachable`: no answer, and nothing more is known.
  *  - `other`: everything else. */
-export type SyncErrorKind = "expired" | "auth" | "unreachable" | "other";
+export type SyncErrorKind = "expired" | "auth" | "sign-in" | "unreachable" | "other";
 
 export interface SyncErrorInfo {
   kind: SyncErrorKind;
@@ -97,5 +98,6 @@ export function describeSyncError(raw: string): SyncErrorInfo {
   if (technical) return replaced(technical);
 
   const expired = /^Your (sign-in|session) expired\b|^no refresh token on this session/.test(text);
-  return { kind: expired ? "expired" : "other", reason: text || "Something went wrong.", details: null };
+  const signIn = /(^|\. )Sign in again( first| to go on)?\.$|( from a backup,| and the Relay, then) sign in again\.$/.test(text);
+  return { kind: expired ? "expired" : signIn ? "sign-in" : "other", reason: text || "Something went wrong.", details: null };
 }

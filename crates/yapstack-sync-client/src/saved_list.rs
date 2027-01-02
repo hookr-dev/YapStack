@@ -8,15 +8,19 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 use uuid::Uuid;
-use yapstack_crypto::roster::SignedRoster;
+use yapstack_crypto::roster::{canonical_bytes, SignedRoster};
+use yapstack_crypto::rotation::Keyring;
 
 use base64::Engine as _;
 
 use crate::cache::{cred_cache, load_session, STORAGE_UNREADABLE};
 use crate::device_list::*;
+use crate::key_follow::{follow_key_change, FollowError, Followed, RemovedDevices, SavedLists};
+use crate::key_stop::{clear_key_stop, key_stop, note_not_followed, KeyStopKind};
 use crate::recovery_record::note_joined;
-use crate::relay::http_get_roster;
+use crate::relay::{http_get_roster, refusal_code};
 use crate::remembered::*;
+use crate::renewal::UNREACHABLE;
 use crate::secrets::*;
 use crate::session_file::session_store_lock;
 use crate::types::{same_account, Session};
@@ -59,10 +63,7 @@ impl ListRefused {
                 "The account on your Relay has a different key from the one this device last \
                  used."
             }
-            Self::OtherEpoch => {
-                "The device list on your Relay doesn't fit this account's key. Nothing was \
-                 changed. Ask whoever runs the Relay."
-            }
+            Self::OtherEpoch => LIST_DOESNT_FIT_KEY,
         }
     }
 
@@ -72,12 +73,20 @@ impl ListRefused {
             return self.sentence().to_string();
         }
         format!(
-            "{} Nothing was changed. If you restored the Relay from a backup, sign out and \
-             sign in again.",
+            "{} Nothing was changed. If you restored the Relay from a backup, sign in again.",
             self.sentence()
         )
     }
 }
+
+/// Signing in over a sign-in that holds newer keys: the account's key isn't this device's, and the
+/// relay's earlier keys don't contain it either (CRYPTO_SPEC §16.2, step 6 of §16.12).
+pub const OTHER_KEY_IN_PLACE: &str = "The account on your Relay has a different key from this \
+     computer's. Nothing was changed. Update YapStack to go on.";
+
+/// There too: only step 7 of §16.12 lets the person accept such a list.
+pub const REMOVED_DEVICE_BACK_IN_PLACE: &str = "The device list on your Relay brings back a \
+     device that was removed. Nothing was changed. Update YapStack to go on.";
 
 /// The furthest list known from every place it may be saved in.
 #[derive(Debug, PartialEq, Eq)]
@@ -125,15 +134,34 @@ fn list_key(s: &Session) -> Option<String> {
     Some(B64.encode(roster_verifying_pub(&key)))
 }
 
-/// CRYPTO_SPEC §16.2, for one anchor. Without a `list_key` there is nothing to compare.
-fn check_key(a: &AccountAnchor, s: &Session) -> Result<(), ListRefused> {
-    check_saved_key(a.list_key.as_deref(), a.epoch, s)
+/// Whether one of `keys` signed the lists that `list_key` stands for.
+fn holds(keys: &Keyring, list_key: &str) -> bool {
+    let key: Option<[u8; 32]> = B64.decode(list_key).ok().and_then(|k| k.try_into().ok());
+    key.is_some_and(|key| keys.has_key_of_list(&key))
 }
 
-fn check_saved_key(saved: Option<&str>, epoch: u32, s: &Session) -> Result<(), ListRefused> {
+/// CRYPTO_SPEC §16.2, for one anchor. Without a `list_key` there is nothing to compare.
+/// `served` is what the relay's keyring holds: an earlier key in it proves the new one, whatever
+/// their numbers are.
+fn check_key(a: &AccountAnchor, s: &Session, served: &Keyring) -> Result<(), ListRefused> {
+    check_saved_key(a.list_key.as_deref(), a.epoch, s, served)
+}
+
+fn check_saved_key(
+    saved: Option<&str>,
+    epoch: u32,
+    s: &Session,
+    served: &Keyring,
+) -> Result<(), ListRefused> {
     match saved {
-        Some(key) if Some(key) != list_key(s).as_deref() => Err(ListRefused::OtherKey),
-        Some(_) if epoch != s.epoch => Err(ListRefused::OtherEpoch),
+        Some(key) if Some(key) == list_key(s).as_deref() => {
+            if epoch == s.epoch {
+                Ok(())
+            } else {
+                Err(ListRefused::OtherEpoch)
+            }
+        }
+        Some(key) if !holds(served, key) => Err(ListRefused::OtherKey),
         _ => Ok(()),
     }
 }
@@ -261,6 +289,53 @@ fn without(list: Vec<AnchorMember>, members: &[AnchorMember]) -> Vec<AnchorMembe
         .collect()
 }
 
+/// Every device a saved list lost, in any account at this address and email, forgotten or not.
+fn removed_devices(anchors: &[AccountAnchor]) -> Vec<AnchorMember> {
+    let mut removed: Vec<AnchorMember> = Vec::new();
+    for d in anchors.iter().flat_map(|a| &a.removed) {
+        if !removed.iter().any(|r| r.fingerprint == d.fingerprint) {
+            removed.push(d.clone());
+        }
+    }
+    removed
+}
+
+/// The same for the device that is signed in with `s`, where nobody can accept such a list
+/// (CRYPTO_SPEC §7.4): without those on the furthest list it saved for the account, because it has
+/// already taken that list.
+fn still_removed(anchors: &[AccountAnchor], s: &Session) -> Result<Vec<AnchorMember>, String> {
+    let removed = removed_devices(anchors);
+    Ok(match furthest_taken(anchors, s)? {
+        Some(members) => without(removed, members),
+        None => removed,
+    })
+}
+
+/// The devices on the furthest list saved for the account of `s`. `None` if they aren't known for
+/// certain: only the sign-in has that counter, two lists contradict each other there, or the list
+/// was saved without its devices, or without a key that `s` holds.
+fn furthest_taken<'a>(
+    anchors: &'a [AccountAnchor],
+    s: &Session,
+) -> Result<Option<&'a [AnchorMember]>, String> {
+    let saved = saved_of_account(anchors, s);
+    if saved.fingerprints.len() > 1 {
+        return Ok(None);
+    }
+    let (own, earlier) = (list_key(s), s.keyring()?);
+    let verified = |a: &&AccountAnchor| {
+        a.roster_fingerprint.is_some()
+            && a.list_key
+                .as_ref()
+                .is_some_and(|key| own.as_ref() == Some(key) || holds(&earlier, key))
+    };
+    Ok(anchors
+        .iter()
+        .filter(|a| a.tenant_id == s.tenant_id && a.roster_counter == saved.counter)
+        .filter(verified)
+        .find_map(|a| a.members.as_deref()))
+}
+
 /// Write the canonical anchor from `s`. With the list it saves, the members are kept and a
 /// device that left them is remembered as removed. Without, both stay as they were.
 pub fn store_anchor(
@@ -268,8 +343,19 @@ pub fn store_anchor(
     s: &Session,
     roster: Option<&SignedRoster>,
 ) -> Result<(), String> {
-    let (old_members, old_removed) =
+    store_anchor_with(store, s, roster, &[])
+}
+
+/// `also_removed` were on lists saved for other accounts or under other spellings.
+fn store_anchor_with(
+    store: &impl SecretStore,
+    s: &Session,
+    roster: Option<&SignedRoster>,
+    also_removed: &[AnchorMember],
+) -> Result<(), String> {
+    let (old_members, mut old_removed) =
         saved_members(store, &s.server_url, &s.email, Some(s.tenant_id))?;
+    old_removed.extend(without(also_removed.to_vec(), &old_removed));
     let (members, removed) = match roster {
         Some(roster) => {
             let members = members_of(roster);
@@ -306,7 +392,17 @@ pub fn replace_account_anchor(
     s: &Session,
     roster: &SignedRoster,
 ) -> Result<(), String> {
-    store_anchor(store, s, Some(roster))?;
+    replace_anchor_keeping(store, s, roster, &[])
+}
+
+/// `removed` stay remembered, though the anchors they were in go.
+fn replace_anchor_keeping(
+    store: &impl SecretStore,
+    s: &Session,
+    roster: &SignedRoster,
+    removed: &[AnchorMember],
+) -> Result<(), String> {
+    store_anchor_with(store, s, Some(roster), removed)?;
     for name in anchor_names(&s.server_url, &s.email).iter().skip(1) {
         store.delete(name, DELETE_REASON_OVERWRITE)?;
     }
@@ -357,14 +453,53 @@ pub fn store_session_and_cache_locked(
 /// Everything saved about the account `s` is signed in to. The session names its account, so
 /// an anchor of another one, from before the relay was set up again, says nothing about it.
 fn saved_for_session(store: &impl SecretStore, s: &Session) -> Result<SavedList, String> {
+    let anchors = load_anchors(store, &s.server_url, &s.email)?;
+    Ok(saved_of_account(&anchors, s))
+}
+
+fn saved_of_account(anchors: &[AccountAnchor], s: &Session) -> SavedList {
     let mut saved = SavedList::none();
     saved.include(s.roster_counter, s.roster_fingerprint.as_deref());
-    for a in load_anchors(store, &s.server_url, &s.email)? {
-        if a.tenant_id == s.tenant_id {
-            saved.include(a.roster_counter, a.roster_fingerprint.as_deref());
-        }
+    for a in anchors.iter().filter(|a| a.tenant_id == s.tenant_id) {
+        saved.include(a.roster_counter, a.roster_fingerprint.as_deref());
     }
-    Ok(saved)
+    saved
+}
+
+/// What following a key change compares the new list with (CRYPTO_SPEC §16.5).
+///
+/// # Errors
+/// If an anchor can't be read, if a device in one can't, or if there is no anchor: then the record
+/// of removed devices is lost, which doesn't mean that nobody was removed.
+pub fn saved_lists(store: &impl SecretStore, s: &Session) -> Result<SavedLists, String> {
+    let anchors = load_anchors(store, &s.server_url, &s.email)?;
+    if anchors.is_empty() {
+        return Err("nothing is saved about the account's device lists".to_string());
+    }
+    let removed = still_removed(&anchors, s)?
+        .iter()
+        .map(|d| d.fingerprint.parse())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "a saved removed device can't be read".to_string())?;
+    Ok(SavedLists {
+        counter: saved_of_account(&anchors, s).counter,
+        removed: if removed.is_empty() {
+            RemovedDevices::Nobody
+        } else {
+            RemovedDevices::These(removed)
+        },
+    })
+}
+
+/// [`follow_key_change`] with what this device saved. The list it returns still has to be saved:
+/// [`save_followed_list`], which also ends a stop. Why it failed is kept for the status
+/// ([`crate::key_stop`]).
+pub async fn follow_with_saved_lists(store: &impl SessionStore) -> Result<Followed, FollowError> {
+    let followed = follow_key_change(store, |s| saved_lists(store, s)).await;
+    if let Err(e) = &followed {
+        note_not_followed(e);
+    }
+    followed
 }
 
 enum ListSource {
@@ -374,16 +509,41 @@ enum ListSource {
     Uploaded,
 }
 
+/// Why [`save_list`] didn't save a list.
+#[derive(Debug, PartialEq, Eq)]
+enum NotSaved {
+    Refused(ListRefused),
+    /// The device took a new account key since the list was checked with the one before.
+    KeyChanged,
+}
+
+impl From<ListRefused> for NotSaved {
+    fn from(refused: ListRefused) -> Self {
+        Self::Refused(refused)
+    }
+}
+
+impl NotSaved {
+    fn while_signed_in(self) -> String {
+        match self {
+            Self::Refused(refused) => refused.while_signed_in(),
+            Self::KeyChanged => CHANGED_MEANWHILE.to_string(),
+        }
+    }
+}
+
+const CHANGED_MEANWHILE: &str = "The sign-in changed meanwhile. Try again.";
+
 /// Compare a verified list with what is saved at this moment and save it, in one step under
-/// the session lock. `account` is the session the command started with. Returns the session
-/// as it is now, and why the list was refused if it was.
+/// the session lock. `account` is the session whose key the list was checked with. Returns the
+/// session as it is now, and why the list wasn't saved if it wasn't.
 fn save_list(
     store: &impl SessionStore,
     account: &Session,
     roster: &SignedRoster,
     fingerprint: &str,
     source: ListSource,
-) -> Result<(Session, Result<(), ListRefused>), String> {
+) -> Result<(Session, Result<(), NotSaved>), String> {
     let counter = roster.counter as i64;
     let _guard = session_store_lock()
         .lock()
@@ -391,9 +551,12 @@ fn save_list(
     let mut s = store
         .load_session_from_store()?
         .filter(|s| same_account(s, account))
-        .ok_or_else(|| "The sign-in changed meanwhile. Try again.".to_string())?;
+        .ok_or_else(|| CHANGED_MEANWHILE.to_string())?;
+    if s.vault_key_b64 != account.vault_key_b64 {
+        return Ok((s, Err(NotSaved::KeyChanged)));
+    }
     if roster.vault_key_epoch != s.epoch {
-        return Ok((s, Err(ListRefused::OtherEpoch)));
+        return Ok((s, Err(ListRefused::OtherEpoch.into())));
     }
     match (
         saved_for_session(store, &s)?.check(counter, fingerprint),
@@ -414,19 +577,21 @@ fn save_list(
         }
         // Another command has already saved a newer one.
         (Err(ListRefused::Older), ListSource::Uploaded) => Ok((s, Ok(()))),
-        (Err(refused), _) => Ok((s, Err(refused))),
+        (Err(refused), _) => Ok((s, Err(refused.into()))),
     }
 }
 
 /// GET the current list, verify it, and move what is saved forward before anything is signed
 /// on top of it (§5.4 approval, §5.7 removal; CRYPTO_SPEC §7.5 step 2 and §7.4). Fails if the
 /// relay's plain counter disagrees with the signed one. The returned counter is the signed one.
+///
+/// `session` is then the sign-in as it is now. Its key signed the list, and may be another one
+/// than before.
 pub async fn reanchor_roster(
     store: &impl SessionStore,
     session: &mut Session,
-    vault_key: &[u8; 32],
 ) -> Result<SignedRoster, String> {
-    read_and_save_list(store, session, vault_key)
+    read_and_save_list(store, session)
         .await
         .map_err(|e| match e {
             ListNotRead::NoAnswer(e) | ListNotRead::Refused(e) => e,
@@ -451,18 +616,18 @@ impl From<String> for ListNotRead {
 pub async fn read_and_save_list(
     store: &impl SessionStore,
     session: &mut Session,
-    vault_key: &[u8; 32],
 ) -> Result<SignedRoster, ListNotRead> {
-    let mut retried = false;
+    let (mut overtaken, mut key_changed) = (false, false);
     loop {
         let before = saved_for_session(store, session)?.counter;
         let fetched = http_get_roster(session)
             .await
             .map_err(ListNotRead::NoAnswer)?;
+        let vault_key = zeroize::Zeroizing::new(session.vault_key()?);
         let (roster, fingerprint) = verify_roster_signed(
             Some(&fetched.device_list),
             Some(&fetched.signature),
-            vault_key,
+            &vault_key,
         )?;
         check_relay_counter_matches_signed(fetched.counter, roster.counter)?;
         let counter = roster.counter as i64;
@@ -471,10 +636,107 @@ pub async fn read_and_save_list(
         match result {
             Ok(()) => return Ok(roster),
             // Another command saved a newer list while this answer was on its way.
-            Err(ListRefused::Older) if !retried && counter >= before => retried = true,
+            Err(NotSaved::Refused(ListRefused::Older)) if !overtaken && counter >= before => {
+                overtaken = true;
+            }
+            Err(NotSaved::KeyChanged) if !key_changed => key_changed = true,
             Err(refused) => return Err(refused.while_signed_in().into()),
         }
     }
+}
+
+/// [`reanchor_roster`] for a command that signs with the account's key: if another device changed
+/// that key, this one follows first (CRYPTO_SPEC §16.5). Where it can't, the error says why sync
+/// stopped. If the key wasn't changed, it is the one about the list.
+///
+/// While stopped, a list that fits this device's key isn't enough to go on: the relay's answer
+/// about the keys has to pass its checks too, which ends the stop. The command doesn't wait for it.
+pub async fn reanchor_following(
+    store: &impl SessionStore,
+    session: &mut Session,
+) -> Result<SignedRoster, String> {
+    let read = reanchor_roster(store, session).await;
+    if read.is_ok() && key_stop().is_some() {
+        return match follow_for_command(store, session).await {
+            Ok(true) => reanchor_roster(store, session).await,
+            Ok(false) => read,
+            Err(e) => {
+                tracing::warn!("sync: still stopped: {e}");
+                read
+            }
+        };
+    }
+    // Another key signed it: only then can the account's key be another one.
+    if !matches!(&read, Err(e) if e == LIST_NOT_SIGNED_BY_KEY) {
+        return read;
+    }
+    if follow_for_command(store, session).await? {
+        return reanchor_roster(store, session).await;
+    }
+    read
+}
+
+/// Whether the relay refused a request because it was made for another account key.
+pub(crate) fn is_key_epoch_stale(status: reqwest::StatusCode, body: &str) -> bool {
+    status == reqwest::StatusCode::CONFLICT
+        && refusal_code(body).as_deref() == Some("key_epoch_stale")
+}
+
+/// Follow a key change in the middle of a command. `session` is then the sign-in as it is now.
+/// `false` if there was no change this device can follow: nothing changed.
+///
+/// # Errors
+/// What to say if that isn't known, or the command can't go on for another reason.
+pub(crate) async fn follow_for_command(
+    store: &impl SessionStore,
+    session: &mut Session,
+) -> Result<bool, String> {
+    let (mut now, list) = match follow_with_saved_lists(store).await {
+        Ok(Followed::Changed(s, list) | Followed::Current(s, list)) => (s, list),
+        Ok(Followed::Unsupported(_)) => return Ok(false),
+        Err(FollowError::TryLater(e)) => {
+            tracing::warn!("sync: couldn't ask for the account's key: {e}");
+            return Err(UNREACHABLE.to_string());
+        }
+        // As the relay's other refusals reach the callers.
+        Err(FollowError::Unauthorized) => return Err("relay error 401: unauthorized".to_string()),
+        Err(FollowError::NotAllowed) => return Err("relay error 403: forbidden".to_string()),
+        Err(FollowError::NotSignedIn) => return Err("Sign in first.".to_string()),
+        Err(FollowError::Storage(e)) => return Err(e),
+        Err(FollowError::NoChange(e)) => {
+            tracing::warn!("sync: the device list doesn't fit the account's key: {e:?}");
+            return Ok(false);
+        }
+        Err(e @ (FollowError::RelayWentBack { .. } | FollowError::Refused(_))) => {
+            tracing::warn!("sync: this device can't take the account's key: {e:?}");
+            let stop = note_not_followed(&e).unwrap_or(KeyStopKind::NotConfirmed);
+            return Err(stop.sentence().to_string());
+        }
+    };
+    if !same_account(&now, session) {
+        return Err(CHANGED_MEANWHILE.to_string());
+    }
+    save_followed_list(store, &mut now, &list)?;
+    // Another command may have followed the same change just before.
+    let changed = now.vault_key_b64 != session.vault_key_b64;
+    *session = now;
+    Ok(changed)
+}
+
+/// Save the list that came with [`Followed`], and note the devices that were added
+/// (CRYPTO_SPEC §15.9). `session` is the sign-in that came with it. Key and list are both confirmed
+/// then, so it ends a stop ([`crate::key_stop`]).
+pub fn save_followed_list(
+    store: &impl SessionStore,
+    session: &mut Session,
+    roster: &SignedRoster,
+) -> Result<(), String> {
+    let fingerprint = sha256_fingerprint(&canonical_bytes(roster)?);
+    let (now, result) = save_list(store, session, roster, &fingerprint, ListSource::Served)?;
+    *session = now;
+    result.map_err(NotSaved::while_signed_in)?;
+    clear_key_stop();
+    Ok(())
 }
 
 /// Save the list this device signed, once the relay has accepted it.
@@ -486,15 +748,30 @@ pub fn save_uploaded_list(
 ) -> Result<(), String> {
     let (now, result) = save_list(store, session, roster, fingerprint, ListSource::Uploaded)?;
     *session = now;
-    result.map_err(ListRefused::while_signed_in)
+    match result {
+        // The new key came with a newer list, which is saved.
+        Err(NotSaved::KeyChanged) => Ok(()),
+        result => result.map_err(NotSaved::while_signed_in),
+    }
 }
 
-/// Write the anchor from a session, without moving it back.
+/// Write the anchor from a session, without moving it back. An anchor that knows the devices of
+/// its list keeps that list: with the counter of one that only the sign-in got, its devices would
+/// pass for those of the newer list. The next list check saves that one whole.
 pub fn persist_account_anchor(store: &impl SecretStore, s: &Session) -> Result<(), String> {
     let _guard = session_store_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let saved = saved_for_session(store, s)?;
+    let anchors = load_anchors(store, &s.server_url, &s.email)?;
+    let of_account = || anchors.iter().filter(|a| a.tenant_id == s.tenant_id);
+    let mut saved = saved_of_account(&anchors, s);
+    let behind = of_account().all(|a| a.roster_counter < saved.counter);
+    if behind && of_account().any(|a| a.members.is_some()) {
+        saved = SavedList::none();
+        for a in of_account() {
+            saved.include(a.roster_counter, a.roster_fingerprint.as_deref());
+        }
+    }
     let mut s = s.clone();
     s.roster_counter = saved.counter;
     let mut fingerprints = saved.fingerprints.into_iter();
@@ -636,6 +913,14 @@ pub fn accept_refused_list(bring_back_removed: bool) -> Result<(), String> {
 /// list. Its key does, until the person forgets that account. The first list of an account
 /// names no tenant (`first_list`), so then every anchor counts.
 ///
+/// `session` holds the account's key and, as its earlier keys, exactly what the relay's keyring
+/// holds. A saved key that is among them proves the new one (CRYPTO_SPEC §16.2). Over a sign-in of
+/// the same account the keys of both are kept, and the result is what was stored.
+///
+/// Over a sign-in that holds newer keys than that of epoch 0, the prompt is only about the list:
+/// another key without that proof, or a removed device that is back, leaves everything as it is
+/// (step 6 of §16.12).
+///
 /// `after` is what the app itself does once the sign-in is stored. It runs with
 /// `session_store_lock` and the lock on the refused list held, so it must not take the first or
 /// call `accept_refused_list`, `refused_device_list` or `store_signed_in`.
@@ -645,7 +930,7 @@ pub fn store_signed_in(
     roster: &SignedRoster,
     first_list: bool,
     after: impl FnOnce(),
-) -> Result<(), String> {
+) -> Result<Session, String> {
     let account = anchor_account_name(&session.server_url, &session.email);
     let fingerprint = session.roster_fingerprint.clone().unwrap_or_default();
     let mut refused_list = REFUSED_LIST.lock().unwrap_or_else(|e| e.into_inner());
@@ -669,29 +954,72 @@ pub fn store_signed_in(
     )?;
     // Remembered before anything is stored: whether this device ever knew the account.
     let knew_account = knows_account(store, session)?;
-    if accepted {
-        store_session_and_cache_locked(store, session)?;
-        replace_account_anchor(store, session, roster)?;
-        if !knew_account {
-            note_joined(store, session);
-        }
-        note_added(store, session, before.as_deref(), &members_of(roster))?;
-        after();
-        return clear_refusals(store, &session.server_url, &session.email);
-    }
     let anchors = load_anchors(store, &session.server_url, &session.email)?;
-    // Every device a saved list lost, in any account at this address and email, forgotten or
-    // not. This device's own key coming back is a recovery, not a threat.
-    let mut removed: Vec<AnchorMember> = Vec::new();
-    for d in anchors.iter().flat_map(|a| a.removed.iter()) {
-        let own = session.device_fingerprint.as_deref() == Some(d.fingerprint.as_str());
-        if !own && !removed.iter().any(|r| r.fingerprint == d.fingerprint) {
-            removed.push(d.clone());
+    let live = store
+        .load_session_from_store()?
+        .filter(|s| is_account(s, &session.server_url, &session.email));
+    let served = session.keyring()?;
+    // Each account has keys of its own, so one that is known from another account is never right.
+    let known_keys = anchors
+        .iter()
+        .map(|a| (a.tenant_id, a.list_key.clone()))
+        .chain(live.iter().map(|s| (s.tenant_id, list_key(s))));
+    for (tenant, key) in known_keys {
+        let taken = |key: String| Some(&key) == list_key(session).as_ref() || holds(&served, &key);
+        if tenant != session.tenant_id && key.is_some_and(taken) {
+            return Err(LIST_OF_ANOTHER_ACCOUNT.to_string());
         }
     }
+    let holds_newer_keys = live
+        .as_ref()
+        .is_some_and(|s| s.epoch > 0 || s.keyring_b64.is_some());
+    if let Some(s) = live.as_ref().filter(|_| holds_newer_keys) {
+        // Compared with the sign-in itself, because the person can have forgotten its anchor.
+        let known = list_key(s);
+        match check_saved_key(known.as_deref(), s.epoch, session, &served) {
+            Err(ListRefused::OtherEpoch) => {
+                return Err(ListRefused::OtherEpoch.sentence().to_string())
+            }
+            Ok(()) if known.is_some() => {}
+            _ => return Err(OTHER_KEY_IN_PLACE.to_string()),
+        }
+    }
+    let live_here = live.as_ref().filter(|s| s.tenant_id == session.tenant_id);
+    // Above epoch 0 and with the key proven, as §7.4 has it.
+    let proven = |s: &Session| {
+        let known = list_key(s);
+        known.is_some() && check_saved_key(known.as_deref(), s.epoch, session, &served).is_ok()
+    };
+    let mut removed = match live_here {
+        Some(s) if (holds_newer_keys || session.epoch > 0) && proven(s) => {
+            still_removed(&anchors, s)?
+        }
+        _ => removed_devices(&anchors),
+    };
+    // This device's own key coming back is a recovery, not a threat.
+    removed.retain(|d| session.device_fingerprint.as_ref() != Some(&d.fingerprint));
     let brings_back_removed = members_of(roster)
         .iter()
         .any(|d| removed.iter().any(|r| r.fingerprint == d.fingerprint));
+    if brings_back_removed && holds_newer_keys {
+        return Err(REMOVED_DEVICE_BACK_IN_PLACE.to_string());
+    }
+    let mut stored = session.clone();
+    if let Some(s) = live_here {
+        keep_keys_of(&mut stored, s)?;
+    }
+    if accepted {
+        store_session_and_cache_locked(store, &stored)?;
+        replace_anchor_keeping(store, &stored, roster, &removed_devices(&anchors))?;
+        if !knew_account {
+            note_joined(store, &stored);
+        }
+        note_added(store, &stored, before.as_deref(), &members_of(roster))?;
+        after();
+        clear_refusals(store, &stored.server_url, &stored.email)?;
+        clear_key_stop();
+        return Ok(stored);
+    }
     let settled: Vec<Uuid> = anchors
         .iter()
         .filter(|a| a.forgotten || a.list_key.is_some())
@@ -715,9 +1043,6 @@ pub fn store_signed_in(
     for a in &counting {
         saved.include(a.roster_counter, a.roster_fingerprint.as_deref());
     }
-    let live = store
-        .load_session_from_store()?
-        .filter(|s| is_account(s, &session.server_url, &session.email));
     if let Some(s) = live
         .as_ref()
         .filter(|s| first_list || s.tenant_id == session.tenant_id)
@@ -727,16 +1052,19 @@ pub fn store_signed_in(
     let mut keys: Vec<ListRefused> = counting
         .iter()
         .chain(&others)
-        .filter_map(|a| check_key(a, session).err())
+        .filter_map(|a| check_key(a, session, &served).err())
         .collect();
     // An anchor that couldn't be completed at start has no key. The session it belongs to does.
     if let Some(s) = live.filter(|s| !settled.contains(&s.tenant_id)) {
-        keys.extend(check_saved_key(list_key(&s).as_deref(), s.epoch, session).err());
+        keys.extend(check_saved_key(list_key(&s).as_deref(), s.epoch, session, &served).err());
     }
     if keys.contains(&ListRefused::OtherEpoch) {
         return Err(ListRefused::OtherEpoch.sentence().to_string());
     }
     let other_key = !keys.is_empty();
+    if other_key && holds_newer_keys {
+        return Err(OTHER_KEY_IN_PLACE.to_string());
+    }
     let checked = saved.check(session.roster_counter, &fingerprint);
     let refused = match checked {
         _ if other_key => Some(ListRefused::OtherKey),
@@ -761,15 +1089,33 @@ pub fn store_signed_in(
         });
         return Err(refused.sentence().to_string());
     }
-    store_session_and_cache_locked(store, session)?;
-    store_anchor(store, session, Some(roster))?;
+    store_session_and_cache_locked(store, &stored)?;
+    store_anchor(store, &stored, Some(roster))?;
     if !knew_account {
-        note_joined(store, session);
+        note_joined(store, &stored);
     }
-    note_added(store, session, before.as_deref(), &members_of(roster))?;
+    note_added(store, &stored, before.as_deref(), &members_of(roster))?;
     after();
     // A new sign-in is a new request to join (CRYPTO_SPEC §15.10).
-    clear_refusals(store, &session.server_url, &session.email)
+    clear_refusals(store, &stored.server_url, &stored.email)?;
+    clear_key_stop();
+    Ok(stored)
+}
+
+/// Add every key of `live` to the earlier keys of `new` (CRYPTO_SPEC §16.3).
+fn keep_keys_of(new: &mut Session, live: &Session) -> Result<(), String> {
+    let current = zeroize::Zeroizing::new(new.vault_key()?);
+    let mut held = live.keyring()?;
+    // One that can't be read opens nothing, and signing in again is the way out of that.
+    if let Ok(key) = live.vault_key().map(zeroize::Zeroizing::new) {
+        held.add(live.epoch, &key);
+    }
+    let mut keyring = new.keyring()?;
+    for (epoch, key) in held.newest_first().filter(|(_, key)| **key != *current) {
+        keyring.add(epoch, key);
+    }
+    new.set_keyring(&keyring);
+    Ok(())
 }
 
 // ----- Pairing -----
@@ -813,7 +1159,7 @@ pub fn check_paired_account_locked(
     for a in anchors.iter().filter(|a| a.tenant_id == session.tenant_id) {
         let salt_differs =
             a.salt_enc_b64.is_some() && salt(&a.salt_enc_b64) != salt(&session.salt_enc_b64);
-        if salt_differs || check_key(a, session).is_err() {
+        if salt_differs || check_key(a, session, &Keyring::new()).is_err() {
             return Err(PairedAccountRefused::Mismatch);
         }
         saved.include(a.roster_counter, a.roster_fingerprint.as_deref());
@@ -865,9 +1211,26 @@ mod tests {
     use crate::test_support::sample_session;
     use yapstack_crypto::roster::RosterDeviceEntry;
 
-    /// A sign-in with a list of `devices` at `counter`. This device is the first of them.
+    /// A sign-in at epoch 0 with a list of `devices` at `counter`. This device is the first.
     fn signed(counter: u64, devices: &[u8]) -> (Session, SignedRoster) {
+        signed_with([9; 32], 0, &[], counter, devices)
+    }
+
+    /// The same with `key` at `epoch`, and a relay whose keyring holds `earlier`.
+    fn signed_with(
+        key: [u8; 32],
+        epoch: u32,
+        earlier: &[(u32, u8)],
+        counter: u64,
+        devices: &[u8],
+    ) -> (Session, SignedRoster) {
         let mut s = sample_session();
+        (s.vault_key_b64, s.epoch) = (B64.encode(key), epoch);
+        let mut keyring = Keyring::new();
+        for (epoch, key) in earlier {
+            keyring.add(*epoch, &[*key; 32]);
+        }
+        s.set_keyring(&keyring);
         let devices = devices.iter().map(|&n| RosterDeviceEntry {
             client_id: Uuid::from_u128(n.into()),
             ed25519_pub: B64.encode([n; 32]),
@@ -886,6 +1249,316 @@ mod tests {
         s.roster_counter = counter as i64;
         s.roster_fingerprint = Some(fingerprint);
         (s, list)
+    }
+
+    /// Epoch and first byte of every earlier key, newest first.
+    fn earlier(s: &Session) -> Vec<(u32, u8)> {
+        let keyring = s.keyring().unwrap();
+        keyring.newest_first().map(|(e, k)| (e, k[0])).collect()
+    }
+
+    type NewSignIn = (Session, SignedRoster);
+
+    fn takes(store: &Flaky, (s, list): &NewSignIn) -> Result<Session, String> {
+        let stored = store_signed_in(store, s, list, false, || ())?;
+        let saved = store.load_session_from_store().unwrap().unwrap();
+        assert_eq!(saved.keyring_b64, stored.keyring_b64);
+        assert_eq!(saved.vault_key_b64, stored.vault_key_b64);
+        Ok(stored)
+    }
+
+    /// The sign-in is refused with `why`, everything saved stays, and `asks` says whether the
+    /// person can accept the list.
+    fn stops(store: &Flaky, new: &NewSignIn, why: &str, asks: bool) {
+        let everything = || {
+            let names = anchor_names(&new.0.server_url, &new.0.email);
+            let anchors: Vec<_> = names.iter().map(|n| store.get(n).unwrap()).collect();
+            (store.get("session").unwrap(), anchors)
+        };
+        let before = everything();
+        let told = store_signed_in(store, &new.0, &new.1, false, || panic!("it was refused"));
+        assert_eq!(told.err().unwrap(), why);
+        assert_eq!(refused_device_list().is_some(), asks, "{why}");
+        assert!(everything() == before, "{why}");
+    }
+
+    const K5: [u8; 32] = [5; 32];
+    /// The keys before [`K5`].
+    const BEFORE: [(u32, u8); 2] = [(1, 1), (0, 9)];
+
+    #[test]
+    fn a_new_key_is_taken_in_place_only_if_the_keyring_proves_the_old_one() {
+        let _turn = empty_cache();
+        // The number of the new key is lower than, the same as or higher than the old one's.
+        for epoch in [4, 5, 6] {
+            let store = Flaky::default();
+            let own = [(1, 1), (1, 77), (0, 9)];
+            takes(&store, &signed_with(K5, 5, &own, 7, &[1, 2])).unwrap();
+
+            let new = |earlier: &[(u32, u8)]| signed_with([6; 32], epoch, earlier, 8, &[1, 2]);
+            // Without a keyring entry for the key, and with one that only has its number.
+            stops(&store, &new(&BEFORE), OTHER_KEY_IN_PLACE, false);
+            stops(&store, &new(&[(5, 55), (1, 1)]), OTHER_KEY_IN_PLACE, false);
+            // Forgetting the account doesn't let the newer key go either.
+            let s = sample_session();
+            forget_account_anchor(&store, &s.server_url, &s.email).unwrap();
+            stops(&store, &new(&BEFORE), OTHER_KEY_IN_PLACE, false);
+            // Nor does another account at the same address.
+            let mut another = new(&BEFORE);
+            another.0.tenant_id = Uuid::from_u128(1);
+            another.0.salt_enc_b64 = Some(B64.encode([1; 16]));
+            stops(&store, &another, OTHER_KEY_IN_PLACE, false);
+
+            let stored = takes(&store, &new(&[(5, 5), (1, 1), (0, 9)])).unwrap();
+            assert_eq!(stored.epoch, epoch);
+            assert_eq!(earlier(&stored), [(5, 5), (1, 77), (1, 1), (0, 9)]);
+            let anchors = load_anchors(&store, &s.server_url, &s.email).unwrap();
+            assert_eq!(
+                (anchors[0].epoch, &anchors[0].list_key),
+                (epoch, &list_key(&stored))
+            );
+        }
+    }
+
+    #[test]
+    fn a_signed_out_device_asks_about_another_key_unless_it_is_proven() {
+        let _turn = empty_cache();
+        let store = Flaky::default();
+        takes(&store, &signed_with(K5, 5, &BEFORE, 7, &[1])).unwrap();
+        store.clear_session_from_store().unwrap();
+        *cred_cache().write().unwrap() = Default::default();
+        let new = |earlier: &[(u32, u8)]| signed_with([6; 32], 6, earlier, 8, &[1]);
+        stops(
+            &store,
+            &new(&BEFORE),
+            ListRefused::OtherKey.sentence(),
+            true,
+        );
+        let stored = takes(&store, &new(&[(5, 5), (0, 9)])).unwrap();
+        // Signing out deleted its own earlier keys.
+        assert_eq!(earlier(&stored), [(5, 5), (0, 9)]);
+    }
+
+    /// The relay was restored from a backup that is younger than the last key change.
+    #[test]
+    fn under_the_same_key_the_person_can_take_an_older_list_in_place() {
+        let _turn = empty_cache();
+        let store = Flaky::default();
+        for (counter, devices) in [(5, &[1, 2, 3][..]), (6, &[1, 2])] {
+            takes(&store, &signed_with(K5, 5, &BEFORE, counter, devices)).unwrap();
+        }
+        // Another account at this address lost device 4.
+        let s = sample_session();
+        let names = anchor_names(&s.server_url, &s.email);
+        let mut other = load_anchors(&store, &s.server_url, &s.email)
+            .unwrap()
+            .remove(0);
+        (other.tenant_id, other.forgotten) = (Uuid::from_u128(1), true);
+        other.list_key = Some(B64.encode([1; 32]));
+        other.salt_enc_b64 = Some(B64.encode([1; 16]));
+        other.removed = members_of(&signed(1, &[4]).1);
+        store
+            .set(&names[1], &serde_json::to_string(&other).unwrap())
+            .unwrap();
+
+        // The relay lost its keyring's newest entries too, but not the key.
+        let restored = |devices: &[u8]| signed_with(K5, 5, &[(0, 9)], 4, devices);
+        for devices in [&[1, 2, 3][..], &[1, 4]] {
+            stops(
+                &store,
+                &restored(devices),
+                REMOVED_DEVICE_BACK_IN_PLACE,
+                false,
+            );
+            assert!(accept_refused_list(true).is_err());
+        }
+        let mut other_number = restored(&[1]);
+        other_number.0.epoch = 4;
+        stops(
+            &store,
+            &other_number,
+            ListRefused::OtherEpoch.sentence(),
+            false,
+        );
+
+        stops(&store, &restored(&[1]), ListRefused::Older.sentence(), true);
+        stops(&store, &restored(&[1]), ListRefused::Older.sentence(), true);
+        accept_refused_list(false).unwrap();
+        let stored = takes(&store, &restored(&[1])).unwrap();
+        assert_eq!((stored.roster_counter, stored.epoch), (4, 5));
+        assert_eq!(earlier(&stored), BEFORE);
+
+        // Every removed device is still known, and the one that isn't on the taken list.
+        for back in [2, 3, 4] {
+            let list = signed_with(K5, 5, &BEFORE, 9, &[1, back]);
+            stops(&store, &list, REMOVED_DEVICE_BACK_IN_PLACE, false);
+        }
+    }
+
+    #[test]
+    fn a_proven_key_with_an_older_list_is_asked_about() {
+        let _turn = empty_cache();
+        let store = Flaky::default();
+        takes(&store, &signed_with(K5, 5, &BEFORE, 7, &[1, 2])).unwrap();
+        let new = signed_with([6; 32], 4, &[(5, 5), (0, 9)], 6, &[1]);
+        stops(&store, &new, ListRefused::Older.sentence(), true);
+        accept_refused_list(false).unwrap();
+        let stored = takes(&store, &new).unwrap();
+        assert_eq!(earlier(&stored), [(5, 5), (1, 1), (0, 9)]);
+    }
+
+    /// Removed, and later approved again: the sign-in in place goes by the furthest list. Signed
+    /// out, the person is asked, as ever.
+    #[test]
+    fn a_device_this_one_has_taken_back_does_not_stop_a_sign_in_in_place() {
+        let _turn = empty_cache();
+        let store = Flaky::default();
+        for (counter, devices) in [(5, &[1, 2][..]), (6, &[1])] {
+            takes(&store, &signed_with(K5, 5, &BEFORE, counter, devices)).unwrap();
+        }
+        let s = sample_session();
+        let names = anchor_names(&s.server_url, &s.email);
+        store
+            .set(&names[1], &store.get(&names[0]).unwrap().unwrap())
+            .unwrap();
+        let (mut live, back) = signed_with(K5, 5, &BEFORE, 7, &[1, 2]);
+        stops(
+            &store,
+            &(live.clone(), back.clone()),
+            REMOVED_DEVICE_BACK_IN_PLACE,
+            false,
+        );
+        save_followed_list(&store, &mut live, &back).unwrap();
+
+        let new = signed_with([6; 32], 6, &[(5, 5)], 8, &[1, 2]);
+        let session = store.get("session").unwrap().unwrap();
+        store.clear_session_from_store().unwrap();
+        *cred_cache().write().unwrap() = Default::default();
+        stops(
+            &store,
+            &new,
+            ListRefused::BringsBackRemoved.sentence(),
+            true,
+        );
+        store.set("session", &session).unwrap();
+        takes(&store, &new).unwrap();
+    }
+
+    /// A saved list under another spelling, as an earlier version left it.
+    fn saved_under_another_spelling(
+        store: &Flaky,
+        counter: i64,
+        change: impl FnOnce(&mut AccountAnchor),
+    ) {
+        let s = sample_session();
+        let names = anchor_names(&s.server_url, &s.email);
+        let mut a: AccountAnchor =
+            serde_json::from_str(&store.get(&names[0]).unwrap().unwrap()).unwrap();
+        (a.roster_counter, a.roster_fingerprint) = (counter, Some("another".into()));
+        change(&mut a);
+        store
+            .set(&names[1], &serde_json::to_string(&a).unwrap())
+            .unwrap();
+    }
+
+    fn sign_out(store: &Flaky) {
+        store.clear_session_from_store().unwrap();
+        *cred_cache().write().unwrap() = Default::default();
+    }
+
+    /// Accepting a list deletes the other spellings, and what they knew as removed stays known.
+    #[test]
+    fn an_accepted_list_forgets_no_removal() {
+        let _turn = empty_cache();
+        for signed_out in [false, true] {
+            let store = Flaky::default();
+            takes(&store, &signed(9, &[1, 3])).unwrap();
+            saved_under_another_spelling(&store, 5, |a| {
+                a.removed = members_of(&signed(1, &[2]).1);
+            });
+            if signed_out {
+                sign_out(&store);
+            }
+            let restored = signed(7, &[1, 3]);
+            stops(&store, &restored, ListRefused::Older.sentence(), true);
+            accept_refused_list(false).unwrap();
+            takes(&store, &restored).unwrap();
+
+            let back = signed(8, &[1, 2, 3]);
+            stops(
+                &store,
+                &back,
+                ListRefused::BringsBackRemoved.sentence(),
+                true,
+            );
+            assert!(accept_refused_list(false).is_err(), "asks separately");
+        }
+    }
+
+    /// The device is on the furthest list this install took, so it doesn't count as removed there.
+    /// That holds for a proven key only: with another one the person sees it marked.
+    #[test]
+    fn a_device_taken_back_is_marked_as_removed_under_an_unproven_key() {
+        let _turn = empty_cache();
+        let store = Flaky::default();
+        takes(&store, &signed(9, &[1, 2])).unwrap();
+        saved_under_another_spelling(&store, 5, |a| {
+            a.removed = members_of(&signed(1, &[2]).1);
+        });
+        let new = |earlier: &[(u32, u8)]| signed_with([6; 32], 1, earlier, 10, &[1, 2]);
+        stops(&store, &new(&[]), ListRefused::OtherKey.sentence(), true);
+        let shown = refused_device_list().unwrap().devices;
+        let marks: Vec<_> = shown.iter().map(|d| d.mark).collect();
+        assert_eq!(marks, [ServedDeviceMark::Known, ServedDeviceMark::Removed]);
+        takes(&store, &new(&[(0, 9)])).unwrap();
+    }
+
+    /// After a restore the relay's number can be 0 again, while this device still has other keys.
+    #[test]
+    fn earlier_keys_count_as_newer_ones_at_epoch_0_too() {
+        let _turn = empty_cache();
+        let store = Flaky::default();
+        takes(&store, &signed_with([9; 32], 0, &[(1, 1)], 7, &[1, 2])).unwrap();
+        let other = signed_with([6; 32], 0, &[], 8, &[1, 2]);
+        stops(&store, &other, OTHER_KEY_IN_PLACE, false);
+        // Without them the person is asked.
+        let store = Flaky::default();
+        takes(&store, &signed(7, &[1, 2])).unwrap();
+        stops(&store, &other, ListRefused::OtherKey.sentence(), true);
+    }
+
+    /// Every account makes a key of its own.
+    #[test]
+    fn a_key_known_from_another_account_is_never_taken() {
+        let _turn = empty_cache();
+        for signed_out in [false, true] {
+            let store = Flaky::default();
+            takes(&store, &signed(5, &[1])).unwrap();
+            if signed_out {
+                store.clear_session_from_store().unwrap();
+                *cred_cache().write().unwrap() = Default::default();
+            }
+            for mut new in [signed(6, &[1]), signed_with([6; 32], 1, &[(0, 9)], 6, &[1])] {
+                new.0.tenant_id = Uuid::from_u128(1);
+                stops(&store, &new, LIST_OF_ANOTHER_ACCOUNT, false);
+            }
+        }
+    }
+
+    #[test]
+    fn a_list_checked_under_the_key_before_is_not_saved_under_the_new_one() {
+        let _turn = empty_cache();
+        let store = Flaky::default();
+        let (mut before, list) = signed_with(K5, 5, &BEFORE, 7, &[1, 2]);
+        takes(&store, &(before.clone(), list.clone())).unwrap();
+        takes(&store, &signed_with([6; 32], 6, &[(5, 5)], 9, &[1, 2])).unwrap();
+
+        let (now, result) = save_list(&store, &before, &list, "8", ListSource::Served).unwrap();
+        assert_eq!((now.epoch, result), (6, Err(NotSaved::KeyChanged)));
+        // One that this device had uploaded just before the change is behind it.
+        save_uploaded_list(&store, &mut before, &list, "8").unwrap();
+        assert_eq!((before.epoch, before.roster_counter), (6, 9));
+        assert_eq!(saved(&store), (Some(9), Some(9)));
     }
 
     /// The counter of the saved sign-in, and of the account's anchor.
@@ -929,7 +1602,7 @@ mod tests {
         let refuse = |counter, devices: &[u8], why: ListRefused| {
             let (s, list) = signed(counter, devices);
             let told = store_signed_in(&store, &s, &list, false, || panic!("it was refused"));
-            assert_eq!(told, Err(why.sentence().to_string()));
+            assert_eq!(told.err(), Some(why.sentence().to_string()));
             assert_eq!(saved(&store), (Some(5), Some(5)));
         };
         refuse(5, &[1, 3], ListRefused::Different);
@@ -967,7 +1640,7 @@ mod tests {
             (&other_key, &other_list, ListRefused::OtherKey),
         ] {
             let told = store_signed_in(&store, s, list, false, || panic!("it was refused"));
-            assert_eq!(told, Err(why.sentence().to_string()));
+            assert_eq!(told.err(), Some(why.sentence().to_string()));
             assert!(accept_refused_list(false).is_err());
             assert_eq!(saved(&store), (Some(6), Some(6)));
         }
@@ -992,7 +1665,7 @@ mod tests {
             for damaged in [true, false] {
                 let (s, list) = signed(counter, &[1, 2]);
                 if accept {
-                    store_signed_in(&store, &s, &list, false, || ()).unwrap_err();
+                    assert!(store_signed_in(&store, &s, &list, false, || ()).is_err());
                     accept_refused_list(false).unwrap();
                 }
                 if damaged {
@@ -1001,7 +1674,7 @@ mod tests {
                     *store.fails_for.lock().unwrap() = Some(other.clone());
                 }
                 let told = store_signed_in(&store, &s, &list, false, || panic!("not stored"));
-                let told = told.unwrap_err();
+                let told = told.err().unwrap();
                 assert!(damaged || told == STORAGE_UNREADABLE, "{told}");
 
                 store.delete(other, "test").unwrap();
@@ -1032,7 +1705,7 @@ mod tests {
         // An upload that another command overtook is fine; the same from the relay isn't.
         for (source, expected) in [
             (ListSource::Uploaded, Ok(())),
-            (ListSource::Served, Err(ListRefused::Older)),
+            (ListSource::Served, Err(ListRefused::Older.into())),
         ] {
             let (now, result) = save_list(&store, &s, &list, "older", source).unwrap();
             assert_eq!((now.roster_counter, result), (6, expected));

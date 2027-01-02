@@ -34,6 +34,7 @@ import { describeSyncError } from "@/lib/syncErrors";
 import { ActionError, ConfirmAction, InlineError } from "./ConfirmAction";
 import { RecoveryCodeNoticeCard, RecoveryCodeRow } from "./RecoveryCode";
 import { SelfHostingLink } from "./SelfHostingLink";
+import { SignInAgain } from "./sign-in-again";
 import { SETUP_QUESTION, SetupChoices } from "./SetupChoices";
 import { AddedDevices, SyncDevices } from "./SyncDevices";
 import { SyncSetupWizard, type WizardStart } from "./SyncSetupWizard";
@@ -187,13 +188,14 @@ export function SyncTab() {
 
   const wizardEl = (
     // Keyed so it keeps its place when sync turning on or off swaps the page around it.
-    <SyncSetupWizard
-      key="sync-setup"
-      open={wizard.open}
-      start={wizard.start}
-      onOpenChange={(open) => setWizard((w) => ({ ...w, open }))}
-      onClosed={focusAfterWizard}
-    />
+    <SignInAgain.Provider key="sync-setup" value={null}>
+      <SyncSetupWizard
+        open={wizard.open}
+        start={wizard.start}
+        onOpenChange={(open) => setWizard((w) => ({ ...w, open }))}
+        onClosed={focusAfterWizard}
+      />
+    </SignInAgain.Provider>
   );
 
   // Signed in on an earlier launch, and the first status hasn't arrived.
@@ -239,21 +241,27 @@ export function SyncTab() {
   const health = deriveSyncHealth({ conn: relayConn, status: syncStatus, signedIn, syncEnabled });
   // Only an approved device may approve or remove others.
   const onRemoveDevice = approved ? removeDevice : undefined;
+  // Signing out can delete keys that are nowhere else.
+  const keysAtRisk = syncStatus?.keyStop
+    ? "Your notes stay here, but this may delete keys your Relay no longer has. Changes that need them couldn't be read again."
+    : null;
   const signOutButton = (
     <SignOut
       label="Sign out"
       title="Sign out of sync on this device?"
       description={
-        onRemoveDevice
+        keysAtRisk ??
+        (onRemoveDevice
           ? "Your notes stay here, and signing back in won't need a new approval."
-          : "Your notes stay here."
+          : "Your notes stay here.")
       }
       onSignOut={signOut}
     />
   );
 
+  const signInAgain = () => openWizard("sign-in");
   return (
-    <>
+    <SignInAgain.Provider value={signInAgain}>
       <SyncStatusCard
         stage={stage}
         status={syncStatus}
@@ -268,7 +276,9 @@ export function SyncTab() {
         <AddedDevices status={syncStatus} onDismiss={dismissAdded} onRemove={onRemoveDevice} />
       )}
 
-      {syncStatus && approved && <RecoveryCodeNoticeCard recovery={recovery} />}
+      {syncStatus && approved && (
+        <RecoveryCodeNoticeCard recovery={recovery} stopped={!!syncStatus.keyStop} />
+      )}
 
       {syncStatus && (
         <SyncDevices
@@ -290,7 +300,7 @@ export function SyncTab() {
           <SettingRow
             label="Email"
             description={<span className="break-words">{syncStatus.email}</span>}
-            control={approved && <ChangePasswordDialog />}
+            control={approved && <ChangePasswordDialog stopped={!!syncStatus.keyStop} />}
           />
           {approved && <RecoveryCodeRow recovery={recovery} />}
           <SettingRow
@@ -302,7 +312,10 @@ export function SyncTab() {
                 accessibleLabel="Change Relay"
                 confirmLabel="Sign out"
                 title="Change Relay?"
-                description="You'll be signed out here, and your notes stay. Then set up sync with the new Relay."
+                description={
+                  keysAtRisk ??
+                  "You'll be signed out here, and your notes stay. Then set up sync with the new Relay."
+                }
                 onSignOut={signOut}
               />
             }
@@ -337,7 +350,7 @@ export function SyncTab() {
       )}
 
       {wizardEl}
-    </>
+    </SignInAgain.Provider>
   );
 }
 
@@ -529,7 +542,7 @@ function useDownloadedAudio() {
  * encryption key and this device's sign-in are unchanged; every other device is signed
  * out by the relay and asks for the new password (its local data is untouched).
  */
-function ChangePasswordDialog() {
+function ChangePasswordDialog({ stopped }: { stopped: boolean }) {
   const [open, setOpen] = useState(false);
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
@@ -595,8 +608,9 @@ function ChangePasswordDialog() {
         <DialogHeader>
           <DialogTitle>Change password</DialogTitle>
           <DialogDescription>
-            Your other devices will ask for the new password. Forgot the current one?
-            Sign out and use your recovery code.
+            Your other devices will ask for the new password.
+            {/* Not while signing out would delete keys. */}
+            {!stopped && " Forgot the current one? Sign out and use your recovery code."}
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">

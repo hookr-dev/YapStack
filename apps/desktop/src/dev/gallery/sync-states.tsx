@@ -3,6 +3,8 @@ import { SettingsPanel } from "@/components/SettingsPanel";
 import { sidebarRowClass } from "@/components/sidebar-row";
 import { SyncStatusGlyph } from "@/components/SyncStatusGlyph";
 import type { DeviceRosterEntry, SyncStatus } from "@/lib/sync";
+import type { KeyStopKind } from "@/lib/types";
+import { button, click, type, until } from "./drive";
 import type { GalleryState } from "./states";
 
 const SERVER_URL = "https://relay.example.com";
@@ -157,6 +159,141 @@ export function syncPage({ id, label, sync, email = EMAIL }: SyncFixture): Galle
   };
 }
 
+// What `key_stop.rs` says.
+const STOPS: Record<KeyStopKind, string> = {
+  relayWentBack:
+    "Your Relay went back to an earlier encryption key, so nothing is being sent. Update YapStack to go on. Don't sign out: that deletes this computer's newer keys.",
+  notConfirmed:
+    "Your account's encryption key was changed, but this computer couldn't confirm it. Sign in again to go on.",
+  removedDeviceBack:
+    "The device list on your Relay brings back a device that was removed. Nothing was changed. Update YapStack to go on.",
+  otherKey:
+    "The account on your Relay has a different key from this computer's. Nothing was changed. Update YapStack to go on.",
+  earlierKeysUnreadable:
+    "Your account's earlier keys on the Relay can't be opened. Nothing was changed. Ask whoever runs the Relay.",
+  listDoesntFit:
+    "The device list on your Relay doesn't fit this account's key. Nothing was changed. Ask whoever runs the Relay.",
+};
+const RESTORED =
+  "The device list on your Relay is older than the one this device last checked. Nothing was changed. If you restored the Relay from a backup, sign in again.";
+
+const stopped = (kind: KeyStopKind, rest: Partial<SyncStatus> = {}) =>
+  status({ keyStop: { kind, message: STOPS[kind] }, ...rest });
+const dialogError = () => until(() => document.querySelector("[role$=dialog] [role=alert]"));
+
+interface StopFixture extends SyncFixture {
+  commands?: Record<string, unknown>;
+  drive?: () => Promise<void>;
+}
+
+const signInTo = async () => {
+  await click("Sign in again");
+  await click("Continue");
+  await type("#wizard-password", "the password");
+  await click("Sign in");
+};
+
+const STOP_FIXTURES: StopFixture[] = [
+  { id: "went-back", label: "Relay on an earlier key", sync: stopped("relayWentBack") },
+  { id: "not-confirmed", label: "Key change not confirmed", sync: stopped("notConfirmed") },
+  { id: "removed-back", label: "List brings back a removed device", sync: stopped("removedDeviceBack") },
+  { id: "other-key", label: "After signing in again: different key", sync: stopped("otherKey") },
+  { id: "earlier-keys", label: "After signing in again: earlier keys don't open", sync: stopped("earlierKeysUnreadable") },
+  { id: "list", label: "After signing in again: list doesn't fit", sync: stopped("listDoesntFit") },
+  { id: "expired-off", label: "Stopped, sync off and sign-in expired", sync: stopped("otherKey", { syncEnabled: false, phase: "auth_expired", roster: [], lastError: CANT_RENEW }) },
+  { id: "off", label: "Stopped, sync off", sync: stopped("relayWentBack", { syncEnabled: false, phase: "connecting" }) },
+  { id: "expired", label: "Stopped, sign-in expired", sync: stopped("relayWentBack", { phase: "auth_expired", roster: [], lastError: EXPIRED }) },
+  { id: "recordings", label: "Stopped with recordings left", sync: stopped("relayWentBack", { audioUploadOutstanding: 3 }) },
+  {
+    id: "add-device",
+    label: "Add device: the account details can't be read",
+    sync: status(),
+    commands: {
+      sync_pairing_offered: "offered",
+      sync_pair_start: () => Promise.reject("This device's account details couldn't be read. Sign in again."),
+    },
+    drive: async () => { await click("Add device"); await click("Make a code"); await dialogError(); },
+  },
+  {
+    id: "sign-in-refused",
+    label: "Signing in again finds a different key",
+    sync: stopped("notConfirmed"),
+    commands: { sync_login_begin: { saltMismatch: false }, sync_login_finish: () => Promise.reject(STOPS.otherKey) },
+    drive: async () => { await signInTo(); await dialogError(); },
+  },
+  {
+    id: "sign-out",
+    label: "Signing out while stopped",
+    sync: stopped("relayWentBack"),
+    drive: async () => { await click("Sign out"); await until(() => document.querySelector("[role=alertdialog]")); },
+  },
+  {
+    id: "change-relay",
+    label: "Changing the Relay while stopped",
+    sync: stopped("relayWentBack"),
+    drive: async () => { await click("Change Relay"); await until(() => document.querySelector("[role=alertdialog]")); },
+  },
+  {
+    id: "password",
+    label: "Changing the password while stopped",
+    sync: stopped("relayWentBack"),
+    drive: async () => { await click("Change password"); await until(() => document.querySelector("#pw-current")); },
+  },
+  {
+    id: "restored",
+    label: "Not stopped: removing a device after a restore",
+    sync: status(),
+    commands: { sync_remove_device: () => Promise.reject(RESTORED) },
+    drive: async () => {
+      await click("Details for Old laptop");
+      await click("Remove Old laptop");
+      await type("[role=alertdialog] input", "the password");
+      await until(() => document.querySelector<HTMLButtonElement>("[role=alertdialog] button[type=submit]:enabled")).then((b) => b.click());
+      await dialogError();
+      await button("Sign in again");
+    },
+  },
+  {
+    id: "not-listed",
+    label: "Setup: the Relay doesn't list this device",
+    sync: status({ syncEnabled: false, phase: "connecting", roster: [office] }),
+    drive: async () => { await click("Turn on sync"); await button("Sign in again"); },
+  },
+  {
+    id: "not-listed-turn-on",
+    label: "Turning on: the Relay doesn't list this device",
+    sync: status({ syncEnabled: false, phase: "connecting" }),
+    commands: {
+      sync_account_switch: null,
+      sync_enable: () => Promise.reject("Your Relay doesn't list this device, so it can't sync yet. Update YapStack and the Relay, then sign in again."),
+    },
+    drive: async () => {
+      await click("Turn on sync");
+      await until(() => document.querySelector<HTMLButtonElement>("[role=dialog] button:enabled.w-full")).then((b) => b.click());
+      await dialogError();
+    },
+  },
+];
+
+const stopState = ({ commands, drive, ...page }: StopFixture): GalleryState => {
+  const base = syncPage(page);
+  return { ...base, id: `sync-stop-${page.id}`, commands: () => ({ ...base.commands?.(), ...commands }), drive };
+};
+// The narrowest window the app allows.
+const narrow = (state: GalleryState): GalleryState => ({
+  ...state,
+  id: state.id.replace("stop-", "stop-narrow-"),
+  label: `Narrowest window: ${state.label}`,
+  width: 800,
+  height: 600,
+});
+
+/** Settings › Sync when this device can't go on with the account's key, and what is near it. */
+export const KEY_STOP_STATES: GalleryState[] = STOP_FIXTURES.flatMap((f) => [
+  stopState(f),
+  narrow(stopState(f)),
+]);
+
 /** The sidebar footer's Settings row and its sync glyph. */
 export const SIDEBAR_SYNC_STATES: GalleryState[] = (
   [
@@ -165,9 +302,10 @@ export const SIDEBAR_SYNC_STATES: GalleryState[] = (
     ["recordings", "Backing up recordings"],
     ["up-to-date", "Up to date"],
     ["blocked", "Waiting for other devices to update"],
+    ["stop-went-back", "Sync stopped"],
   ] as const
 ).map(([id, label]) => {
-  const page = SYNC_STATES.find((s) => s.id === `sync-${id}`)!;
+  const page = [...SYNC_STATES, ...KEY_STOP_STATES].find((s) => s.id === `sync-${id}`)!;
   return {
     id: `sidebar-sync-${id}`,
     label,

@@ -23,6 +23,10 @@ use yapstack_sync_client::device_list::sign_roster_for_upload;
 use yapstack_sync_client::key_follow::{
     follow_key_change, FollowError, Followed, RemovedDevices, SavedLists,
 };
+use yapstack_sync_client::remembered::{anchor_names, AccountAnchor};
+use yapstack_sync_client::saved_list::{
+    follow_with_saved_lists, persist_account_anchor, reanchor_following, save_followed_list,
+};
 use yapstack_sync_client::secrets::{SecretStore, SessionStore, KEYCHAIN_ACCOUNT_SESSION_KEY};
 use yapstack_sync_client::session_file::*;
 use yapstack_sync_client::status::expire_session_terminally;
@@ -409,6 +413,18 @@ fn a_relay_without_the_route_is_fine_only_at_epoch_0() {
     assert!(matches!(follow(&setup.store), Ok(Followed::Unsupported(_))));
     assert!(seen.lock().unwrap()[1].starts_with("GET /sync/info "));
     drop(setup);
+
+    // Only a relay that sent the account's keys lets an unsent entry that none opens be dropped.
+    for (answers, every_key) in [
+        (no_route(), false),
+        (vec![ok(&plain_answer(0, 0))], true),
+        (vec![ok(&plain_answer(0, 1))], true),
+    ] {
+        let setup = signed_in(0);
+        relay(&setup.store, answers);
+        let cipher = follow(&setup.store).ok().unwrap().cipher().unwrap();
+        assert_eq!(cipher.has_every_key(), every_key);
+    }
 
     let setup = signed_in(2);
     relay(&setup.store, no_route());
@@ -901,5 +917,360 @@ fn saved_keys_that_are_damaged_are_an_error() {
         relay(store, vec![ok(&plain_answer(1, 2))]);
         assert!(matches!(error(follow(store)), FollowError::Storage(_)));
         assert_eq!(store.saved().keyring_b64.as_deref(), Some(bad));
+    }
+}
+
+// ----- With what the app itself saved -----
+
+/// The anchor saved under one of the account's names, the current one first.
+fn anchor(store: &Store, name: usize) -> AccountAnchor {
+    let s = store.saved();
+    let name = &anchor_names(&s.server_url, &s.email)[name];
+    serde_json::from_str(&store.get(name).unwrap().unwrap()).unwrap()
+}
+
+fn put_anchor(store: &Store, name: usize, a: &AccountAnchor) {
+    let s = store.saved();
+    let name = &anchor_names(&s.server_url, &s.email)[name];
+    store.set(name, &serde_json::to_string(a).unwrap()).unwrap();
+}
+
+/// This device reads a list of its own key's epoch, as in every list check.
+fn takes_list(store: &Store, counter: u64, seeds: &[[u8; 32]]) {
+    let mut s = store.saved();
+    let list = list(s.epoch, counter, seeds);
+    save_followed_list(store, &mut s, &list).unwrap();
+}
+
+fn run<T>(test: impl std::future::Future<Output = T>) -> T {
+    let mut rt = tokio::runtime::Builder::new_current_thread();
+    rt.enable_all().build().unwrap().block_on(test)
+}
+
+fn change(a: &AccountAnchor, f: impl FnOnce(&mut AccountAnchor)) -> AccountAnchor {
+    let mut a = a.clone();
+    f(&mut a);
+    a
+}
+
+/// The other device was on a list and left it. It is on the list the key change comes with.
+#[test]
+fn a_removed_device_stops_a_change_unless_the_furthest_list_has_it_again() {
+    const BOTH: &[[u8; 32]] = &[SEED, OTHER_SEED];
+    const ALONE: &[[u8; 32]] = &[SEED];
+    /// The anchor that has the other device as removed, at counter 7, and the one that has it as
+    /// a member, at counter 8.
+    type Arrange = fn(&Store, &AccountAnchor, &AccountAnchor);
+    let cases: [(&str, bool, Arrange); 15] = [
+        ("removed, nothing since", false, |store, gone, _| {
+            update_session(store, |s| s.roster_counter = 7).unwrap();
+            put_anchor(store, 0, gone);
+        }),
+        ("taken back", true, |_, _, _| {}),
+        (
+            "taken back, an older spelling remembers",
+            true,
+            |store, gone, _| {
+                put_anchor(store, 1, gone);
+            },
+        ),
+        ("taken back, then removed again", false, |store, _, _| {
+            takes_list(store, 9, ALONE);
+        }),
+        (
+            "the older spelling is further",
+            false,
+            |store, gone, back| {
+                put_anchor(store, 0, &change(back, |a| a.roster_counter = 5));
+                put_anchor(store, 1, gone);
+                update_session(store, |s| {
+                    s.roster_counter = 7;
+                    s.roster_fingerprint.clone_from(&gone.roster_fingerprint);
+                })
+                .unwrap();
+            },
+        ),
+        ("removed in another account", true, |store, gone, _| {
+            put_anchor(
+                store,
+                1,
+                &change(gone, |a| a.tenant_id = Uuid::from_u128(1)),
+            );
+        }),
+        ("removed in a forgotten one", true, |store, gone, _| {
+            put_anchor(store, 1, &change(gone, |a| a.forgotten = true));
+        }),
+        (
+            "taken back in another account",
+            false,
+            |store, gone, back| {
+                put_anchor(store, 0, gone);
+                put_anchor(
+                    store,
+                    1,
+                    &change(back, |a| a.tenant_id = Uuid::from_u128(1)),
+                );
+                update_session(store, |s| {
+                    s.roster_counter = 7;
+                    s.roster_fingerprint.clone_from(&gone.roster_fingerprint);
+                })
+                .unwrap();
+            },
+        ),
+        (
+            "only another account's list has devices",
+            false,
+            |store, gone, back| {
+                let bare = change(gone, |a| {
+                    a.members = None;
+                    a.roster_counter = back.roster_counter;
+                    a.roster_fingerprint.clone_from(&back.roster_fingerprint);
+                });
+                put_anchor(store, 0, &bare);
+                put_anchor(
+                    store,
+                    1,
+                    &change(back, |a| a.tenant_id = Uuid::from_u128(1)),
+                );
+            },
+        ),
+        ("two lists with one counter", false, |store, gone, _| {
+            put_anchor(store, 1, &change(gone, |a| a.roster_counter = 8));
+        }),
+        ("the furthest has no devices", false, |store, gone, back| {
+            put_anchor(store, 0, &change(back, |a| a.members = None));
+            put_anchor(store, 1, gone);
+        }),
+        (
+            "the furthest has no fingerprint",
+            false,
+            |store, gone, back| {
+                put_anchor(store, 0, &change(back, |a| a.roster_fingerprint = None));
+                put_anchor(store, 1, gone);
+            },
+        ),
+        (
+            "the furthest is under an unknown key",
+            false,
+            |store, gone, back| {
+                let unknown = B64.encode([1; 32]);
+                put_anchor(store, 0, &change(back, |a| a.list_key = Some(unknown)));
+                put_anchor(store, 1, gone);
+            },
+        ),
+        (
+            "the furthest is under an earlier key",
+            true,
+            |store, gone, back| {
+                let signs = yapstack_sync_client::device_list::roster_verifying_pub(&key(0));
+                let earlier = B64.encode(signs);
+                put_anchor(store, 0, &change(back, |a| a.list_key = Some(earlier)));
+                put_anchor(store, 1, gone);
+            },
+        ),
+        (
+            "only the sign-in got the last list",
+            false,
+            |store, gone, _| {
+                put_anchor(store, 1, gone);
+                update_session(store, |s| {
+                    s.roster_counter = 9;
+                    s.roster_fingerprint = Some("NEWER".into());
+                })
+                .unwrap();
+                // Starting sync saves the anchor from the sign-in.
+                persist_account_anchor(store, &store.saved()).unwrap();
+            },
+        ),
+    ];
+    for (case, follows, arrange) in cases {
+        let setup = signed_in(1);
+        let store = &setup.store;
+        let served = answer(1, &list(2, 10, BOTH), &keys_before(2));
+        relay(store, vec![ok(&served)]);
+        takes_list(store, 6, BOTH);
+        takes_list(store, 7, ALONE);
+        let gone = anchor(store, 0);
+        assert_eq!(gone.removed.len(), 1);
+        takes_list(store, 8, BOTH);
+        arrange(store, &gone, &anchor(store, 0));
+
+        let before = json(&store.saved());
+        match run(follow_with_saved_lists(store)) {
+            Ok(Followed::Changed(..)) => assert!(follows, "{case}"),
+            Err(FollowError::Refused(RotationError::BringsBackRemoved)) => {
+                assert!(!follows, "{case}");
+                assert_eq!(json(&store.saved()), before, "{case}");
+            }
+            Ok(_) => panic!("{case}: no change"),
+            Err(e) => panic!("{case}: {e:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_change_is_not_followed_without_a_readable_record_of_removed_devices() {
+    let spoil: [fn(&Store); 3] = [
+        |store| {
+            let s = store.saved();
+            store
+                .delete(&anchor_names(&s.server_url, &s.email)[0], "test")
+                .unwrap();
+        },
+        |store| {
+            let s = store.saved();
+            store
+                .set(&anchor_names(&s.server_url, &s.email)[1], "{")
+                .unwrap();
+        },
+        |store| {
+            let damaged = change(&anchor(store, 0), |a| a.removed[0].fingerprint = "?".into());
+            put_anchor(store, 0, &damaged);
+        },
+    ];
+    for spoil in spoil {
+        let setup = signed_in(1);
+        let store = &setup.store;
+        relay(
+            store,
+            vec![ok(&answer(1, &list(2, 10, &[SEED]), &keys_before(2)))],
+        );
+        takes_list(store, 6, &[SEED, OTHER_SEED]);
+        takes_list(store, 7, &[SEED]);
+        spoil(store);
+        let before = json(&store.saved());
+        let stopped = error(run(follow_with_saved_lists(store)));
+        assert!(matches!(stopped, FollowError::Storage(_)), "{stopped:?}");
+        assert_eq!(json(&store.saved()), before);
+    }
+}
+
+fn served_list(epoch: u32, counter: u64) -> (u16, String) {
+    let list = list(epoch, counter, &[SEED, OTHER_SEED]);
+    let (device_list, signature, _) = sign_roster_for_upload(&list, &key(epoch)).unwrap();
+    let body = serde_json::json!({
+        "device_list": device_list, "signature": signature,
+        "counter": counter, "vault_key_epoch": epoch,
+    });
+    (200, body.to_string())
+}
+
+/// What approving, removing and making a recovery code start with.
+#[test]
+fn a_command_follows_a_change_before_it_signs() {
+    let setup = signed_in(1);
+    let store = &setup.store;
+    let seen = relay(
+        store,
+        vec![
+            served_list(2, 7),
+            ok(&answer(
+                1,
+                &list(2, 7, &[SEED, OTHER_SEED]),
+                &keys_before(2),
+            )),
+            served_list(2, 7),
+            served_list(2, 8),
+        ],
+    );
+    takes_list(store, 6, &[SEED]);
+    let mut s = store.saved();
+    let read = run(reanchor_following(store, &mut s)).unwrap();
+    assert_eq!((read.counter, s.epoch), (7, 2));
+    assert_eq!(s.vault_key().unwrap(), key(2));
+    assert_eq!(json(&store.saved()), json(&s));
+
+    // The account's record has the new key too, and the device that was added is noticed.
+    let a = anchor(store, 0);
+    assert_eq!((a.epoch, a.roster_counter), (2, 7));
+    assert_eq!(a.members.unwrap().len(), 2);
+    let added = yapstack_sync_client::remembered::added_devices(store, &s).unwrap();
+    assert_eq!(added.len(), 1);
+
+    // Without a change it asks nothing more.
+    run(reanchor_following(store, &mut s)).unwrap();
+    let paths: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.split(' ').nth(1).unwrap().to_string())
+        .collect();
+    let list = "/devices/roster";
+    assert_eq!(paths, [list, "/account/keys?after=1", list, list]);
+}
+
+/// The relay gets its right data back. Its answer about the keys and a list that isn't older end the
+/// stop, not a request that worked.
+#[test]
+fn a_stop_ends_once_key_and_list_are_confirmed() {
+    use yapstack_sync_client::key_stop::{clear_key_stop, key_stop, KeyStopKind::RelayWentBack};
+    let setup = signed_in(2);
+    let store = &setup.store;
+    clear_key_stop();
+    let keys = |counter| {
+        let list = list(2, counter, &[SEED, OTHER_SEED]);
+        ok(&answer(2, &list, &keys_before(2)))
+    };
+    let seen = relay(
+        store,
+        vec![
+            served_list(1, 7),
+            ok(&plain_answer(1, 1)),
+            // The list is right again, and the keys aren't known, or come with an older list.
+            served_list(2, 7),
+            (503, String::new()),
+            served_list(2, 7),
+            keys(5),
+            served_list(2, 7),
+            keys(7),
+            served_list(2, 7),
+        ],
+    );
+    takes_list(store, 6, &[SEED, OTHER_SEED]);
+    let mut s = store.saved();
+    run(reanchor_following(store, &mut s)).unwrap_err();
+    assert_eq!(key_stop(), Some(RelayWentBack));
+    for ended in [false, false, true] {
+        let read = run(reanchor_following(store, &mut s)).unwrap();
+        assert_eq!(read.counter, 7);
+        let expected = (!ended).then_some(RelayWentBack);
+        assert_eq!(key_stop(), expected);
+    }
+    // Not stopped, it asks for the list only.
+    run(reanchor_following(store, &mut s)).unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 9);
+}
+
+/// A relay on an earlier key, or a list nobody can explain: the command says why, and nothing
+/// changes.
+#[test]
+fn a_command_that_cannot_follow_changes_nothing() {
+    let forged = {
+        let mut forged = plain_answer(2, 3);
+        forged.signature = B64.encode([1; 64]);
+        forged
+    };
+    use yapstack_sync_client::key_stop::KeyStopKind::{NotConfirmed, RelayWentBack};
+    for (epoch, answer, why) in [
+        (1, ok(&plain_answer(1, 1)), RelayWentBack.sentence()),
+        (3, ok(&forged), NotConfirmed.sentence()),
+        (
+            3,
+            (503, String::new()),
+            yapstack_sync_client::renewal::UNREACHABLE,
+        ),
+    ] {
+        let setup = signed_in(2);
+        let store = &setup.store;
+        relay(
+            store,
+            vec![served_list(epoch, 7), answer, info(r#","key_rotation":1"#)],
+        );
+        takes_list(store, 6, &[SEED]);
+        let mut s = store.saved();
+        let before = json(&s);
+        let told = run(reanchor_following(store, &mut s)).unwrap_err();
+        assert_eq!(told, why);
+        assert_eq!((json(&s), json(&store.saved())), (before.clone(), before));
     }
 }

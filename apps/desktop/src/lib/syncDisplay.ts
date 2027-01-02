@@ -25,6 +25,7 @@ export type SyncDisplayState =
   | "waiting-approval"
   | "approval-needed"
   | "starting"
+  | "stopped"
   | "update-needed"
   | "caught-up"
   | "quarantined"
@@ -154,7 +155,7 @@ export function deriveSyncDisplay(input: SyncDisplayInput): SyncDisplay {
 /**
  * Whether sync itself is working on this device, leaving out requests from other devices.
  * The Sync page shows those in its device list, so a waiting request can't hide an
- * unreachable Relay there. Precedence: off → unreachable → auth-expired → update-needed →
+ * unreachable Relay there. Precedence: off → stopped → unreachable → auth-expired → update-needed →
  * error → syncing (push) → catching-up (pull behind) → backing-up (recordings) → pending →
  * quarantined → starting → too-big → caught-up.
  *
@@ -184,6 +185,17 @@ export function deriveSyncHealth(input: SyncDisplayInput): SyncDisplay {
   const lastError = status?.lastError ?? null;
   const lastSuccess = status?.lastSuccess ?? null;
   const hasError = lastError != null && lastError !== "";
+
+  // 1a. This device can't go on with the account's key, whatever the connection does.
+  if (status?.keyStop) {
+    return {
+      state: "stopped",
+      label: "Sync stopped",
+      tone: "attention",
+      icon: "cloud-alert",
+      motion: false,
+    };
+  }
 
   // 2. Connection health short-circuits sync phase (§1b two-tier rule). The
   //    three typed probe failures all render as "unreachable". We derive this

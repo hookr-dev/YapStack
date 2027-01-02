@@ -4,12 +4,14 @@
 use base64::Engine as _;
 use rand::rngs::OsRng;
 use rand::RngCore;
+use subtle::ConstantTimeEq;
 use uuid::Uuid;
 use yapstack_crypto::roster::SignedRoster;
-use yapstack_crypto::rotation::{open_vault_key, VaultWrap};
+use yapstack_crypto::rotation::{open_vault_key, Keyring, VaultWrap};
 use zeroize::Zeroizing;
 
-use crate::device_list::{check_roster_names_account, verify_roster_signed};
+use crate::device_list::*;
+use crate::types::Session;
 use crate::B64;
 
 /// AAD domain for the password-wrapped vault key (CRYPTO_SPEC §4.2).
@@ -64,19 +66,89 @@ pub fn open_served_vault_key(
     wrapping_key: &[u8; 32],
     wrap_b64: &str,
     tenant_id: Uuid,
-    device_list: &serde_json::Value,
-    signature_b64: &str,
+    device_list: Option<&serde_json::Value>,
+    signature_b64: Option<&str>,
 ) -> Result<(Zeroizing<[u8; 32]>, SignedRoster, String), String> {
+    let (Some(device_list), Some(signature_b64)) = (device_list, signature_b64) else {
+        return Err(NO_SIGNED_LIST.to_string());
+    };
     // Not checked yet: only its epoch is used before its signature is.
     let named: SignedRoster = serde_json::from_value(device_list.clone())
         .map_err(|e| format!("malformed roster JSON: {e}"))?;
     let wrap = B64.decode(wrap_b64).map_err(|e| e.to_string())?;
     let epoch = named.vault_key_epoch;
-    let key = open_vault_key(kind, wrapping_key, &wrap, tenant_id.as_bytes(), epoch)
-        .map_err(|e| e.to_string())?;
-    let (list, fingerprint) = verify_roster_signed(Some(device_list), Some(signature_b64), &key)?;
+    let key =
+        open_vault_key(kind, wrapping_key, &wrap, tenant_id.as_bytes(), epoch).map_err(|e| {
+            tracing::warn!("sync: the served key doesn't open for epoch {epoch}: {e}");
+            LIST_DOESNT_FIT_KEY.to_string()
+        })?;
+    let (list, fingerprint) = verify_roster_signed(Some(device_list), Some(signature_b64), &key)
+        .map_err(|e| {
+            if e == LIST_NOT_SIGNED_BY_KEY {
+                LIST_DOESNT_FIT_KEY.to_string()
+            } else {
+                e
+            }
+        })?;
     check_roster_names_account(&list, tenant_id)?;
     Ok((key, list, fingerprint))
+}
+
+/// Why the wrap of a password the relay accepted doesn't count.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PasswordRefused {
+    /// It doesn't open for the epoch of this device's key.
+    Wrong,
+    /// It opens, to another vault key than the one held here.
+    OtherKey,
+}
+
+/// CRYPTO_SPEC §16.6: a password counts only if the account's wrap opens to the vault key this
+/// device holds, so a relay that waves any password through gains nothing.
+pub fn check_password_wrap(
+    session: &Session,
+    master_key: &[u8; 32],
+    wrap: &[u8],
+) -> Result<(), PasswordRefused> {
+    let (kind, tenant_id) = (VaultWrap::Password, session.tenant_id.as_bytes());
+    let opened = open_vault_key(kind, master_key, wrap, tenant_id, session.epoch)
+        .map_err(|_| PasswordRefused::Wrong)?;
+    let held = session
+        .vault_key()
+        .map(Zeroizing::new)
+        .map_err(|_| PasswordRefused::OtherKey)?;
+    if bool::from(opened.ct_eq(&*held)) {
+        Ok(())
+    } else {
+        Err(PasswordRefused::OtherKey)
+    }
+}
+
+/// The account's earlier keys are missing from a sign-in, or don't open under its key.
+pub const EARLIER_KEYS_UNREADABLE: &str = "Your account's earlier keys on the Relay can't be \
+     opened. Nothing was changed. Ask whoever runs the Relay.";
+
+/// The earlier keys that come with a sign-in or recovery (§16.3). An account at epoch 0 has none.
+///
+/// # Errors
+/// [`EARLIER_KEYS_UNREADABLE`].
+pub fn open_served_keyring(
+    vault_key: &[u8; 32],
+    wrapped_b64: Option<&str>,
+    tenant_id: Uuid,
+    epoch: u32,
+) -> Result<Keyring, String> {
+    let Some(b64) = wrapped_b64 else {
+        return if epoch == 0 {
+            Ok(Keyring::new())
+        } else {
+            Err(EARLIER_KEYS_UNREADABLE.to_string())
+        };
+    };
+    B64.decode(b64)
+        .ok()
+        .and_then(|wrapped| Keyring::open(vault_key, &wrapped, tenant_id.as_bytes(), epoch).ok())
+        .ok_or_else(|| EARLIER_KEYS_UNREADABLE.to_string())
 }
 
 #[cfg(test)]
@@ -104,8 +176,11 @@ mod tests {
             (VaultWrap::Recovery, WRAP_VAULT_REC_DOMAIN),
         ] {
             let open = |wrap: &[u8], (list, signature, _): (serde_json::Value, String, String)| {
-                open_served_vault_key(kind, &root, &B64.encode(wrap), tenant, &list, &signature)
-                    .map(|(key, list, _)| (*key, list.vault_key_epoch))
+                {
+                    let (list, signature) = (Some(&list), Some(signature.as_str()));
+                    open_served_vault_key(kind, &root, &B64.encode(wrap), tenant, list, signature)
+                }
+                .map(|(key, list, _)| (*key, list.vault_key_epoch))
             };
             let old = wrap_vault_key(&root, &key, v1).unwrap();
             let new = seal_vault_key(kind, &root, &key, tenant.as_bytes(), 1).unwrap();
@@ -120,6 +195,24 @@ mod tests {
             let zero = seal_vault_key(kind, &root, &key, tenant.as_bytes(), 0).unwrap();
             assert_eq!(unwrap_vault_key(&root, &zero, v1), Ok(key));
         }
+    }
+
+    #[test]
+    fn earlier_keys_are_whole_or_an_error() {
+        let (key, tenant) = ([2u8; 32], Uuid::from_u128(7));
+        let mut keyring = Keyring::new();
+        keyring.add(0, &[1; 32]);
+        let sealed = keyring.seal(&key, tenant.as_bytes(), 1).unwrap();
+        let open = |wrapped: Option<&str>, epoch| {
+            open_served_keyring(&key, wrapped, tenant, epoch).map(|k| k.newest_first().count())
+        };
+        assert_eq!(open(None, 0), Ok(0));
+        assert_eq!(open(Some(&B64.encode(&sealed)), 1), Ok(1));
+        let bad = || Err(EARLIER_KEYS_UNREADABLE.to_string());
+        assert_eq!(open(None, 1), bad());
+        assert_eq!(open(Some("?"), 1), bad());
+        assert_eq!(open(Some(&B64.encode(&sealed)), 2), bad());
+        assert_eq!(open(Some(&B64.encode(&sealed[1..])), 1), bad());
     }
 
     #[test]

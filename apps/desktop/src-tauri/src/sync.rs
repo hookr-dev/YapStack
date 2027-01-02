@@ -75,6 +75,7 @@ use yapstack_sync_client::device_list::*;
 pub use yapstack_sync_client::drain::SyncRuntimeState;
 use yapstack_sync_client::drain::*;
 use yapstack_sync_client::identity::*;
+use yapstack_sync_client::key_stop::*;
 use yapstack_sync_client::keys::*;
 use yapstack_sync_client::library::{ad_hoc_conn, fetch_cache_dir};
 use yapstack_sync_client::probe::*;
@@ -900,6 +901,7 @@ fn clear_session() -> Result<(), String> {
     // A signed-out state has no drain; clear any lingering auth-expired/failing health and
     // push-progress so a subsequent sign-in does not inherit a stale status or backlog.
     reset_published_lane_state(None);
+    clear_key_stop();
     let mut g = cred_cache().write().unwrap_or_else(|e| e.into_inner());
     g.session = None;
     g.loaded = true;
@@ -1819,6 +1821,8 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
         removed,
         declined,
         added_devices: added_devices(session).unwrap_or_default(),
+        // Being removed explains it.
+        key_stop: key_stop().filter(|_| !removed).map(KeyStopDto::from),
         capability_notice: capability_notice_dto(CAPABILITY_NOTICE.get(), &fingerprints),
         version_advisory: VERSION_ADVISORY.get(),
         sync_table_setup_failures: yapstack_schema::SyncTableSetupFailures::process().tables(),
@@ -1969,6 +1973,7 @@ async fn read_status() -> Result<SyncStatusDto, String> {
             removed: false,
             declined: false,
             added_devices: vec![],
+            key_stop: None,
             capability_notice: None,
             version_advisory: None,
             sync_table_setup_failures: vec![],
@@ -2012,9 +2017,8 @@ async fn require_approved(session: &Session) -> Result<(), String> {
         // permanent error; say so instead.
         None => {
             return Err(
-                "The relay doesn't list this device, so it can't sync yet. This usually \
-                 means the app or the relay needs updating; sign out and sign in again \
-                 once both are current."
+                "Your Relay doesn't list this device, so it can't sync yet. Update YapStack \
+                 and the Relay, then sign in again."
                     .to_string(),
             );
         }
@@ -2139,7 +2143,6 @@ pub async fn sync_remove_device(
     password: String,
 ) -> Result<SyncStatusDto, String> {
     let mut session = load_session()?.ok_or_else(|| "Sign in first.".to_string())?;
-    let vault_key = session.vault_key()?;
     // Re-authentication (the relay requires the current auth key for any removal).
     let salt_b64 = session
         .salt_enc_b64
@@ -2153,12 +2156,13 @@ pub async fn sync_remove_device(
     let (current_auth_key, _) = yapstack_crypto::kdf::split_keys(&stretch);
     let current_auth_key_b64 = B64.encode(current_auth_key);
     if session.device_fingerprint.as_deref() == Some(fingerprint.as_str()) {
-        return Err("You can't remove the device you're using. Sign out instead.".to_string());
+        return Err("You can't remove the device you're using.".to_string());
     }
     let mut attempts = 0;
     loop {
         attempts += 1;
-        let prev_roster = reanchor_roster(&mut session, &vault_key).await?;
+        let prev_roster = reanchor_following(&mut session).await?;
+        let vault_key = session.vault_key()?;
         let verified_counter = prev_roster.counter;
 
         // The target is located in the VERIFIED roster by fingerprint — never in the
@@ -2174,7 +2178,7 @@ pub async fn sync_remove_device(
             .cloned()
             .ok_or_else(|| "That device isn't on this account anymore.".to_string())?;
         if target.client_id == session.client_id {
-            return Err("You can't remove the device you're using. Sign out instead.".to_string());
+            return Err("You can't remove the device you're using.".to_string());
         }
         let entries: Vec<RosterDeviceEntry> = prev_roster
             .devices
@@ -3149,7 +3153,6 @@ pub async fn sync_change_password(
 #[specta::specta]
 pub async fn sync_approve_device(fingerprint: String) -> Result<SyncStatusDto, String> {
     let mut session = load_session()?.ok_or_else(|| "Sign in first.".to_string())?;
-    let vault_key = session.vault_key()?;
 
     // Re-anchor from the AUTHORITATIVE roster before signing (ends the cached-counter
     // 409-lock): fetch + verify the current signed roster, then base the new counter on
@@ -3161,7 +3164,8 @@ pub async fn sync_approve_device(fingerprint: String) -> Result<SyncStatusDto, S
 
         // (a) GET + (b) verify + ratchet-and-persist (`reanchor_roster`). The counter we
         // build on is the SIGNATURE-BOUND one — never the relay's plaintext column.
-        let prev_roster = reanchor_roster(&mut session, &vault_key).await?;
+        let prev_roster = reanchor_following(&mut session).await?;
+        let vault_key = session.vault_key()?;
         let verified_counter = prev_roster.counter;
 
         // (c) GET /devices ONLY to discover the pending target by its out-of-band-verified

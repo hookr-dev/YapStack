@@ -30,6 +30,9 @@ pub enum RecoveryCodeNotice {
     ChangedElsewhere {
         device: Option<String>,
         version: u32,
+        /// The account's encryption key was changed too.
+        #[serde(rename = "keyChanged")]
+        key_changed: bool,
     },
     /// The relay has an earlier code again, for example after it was restored from a backup.
     WentBack { version: u32 },
@@ -75,6 +78,9 @@ pub enum Known {
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
     pub known: Known,
+    /// The epoch of the key this device had when the person learned of `known`.
+    #[serde(default)]
+    pub known_epoch: u32,
     /// The last code shown here, until the person knows what became of it.
     pub shown: Option<CodeId>,
     /// Codes that may be active. Written before the request goes out, so nothing that happens
@@ -105,7 +111,8 @@ impl Record {
         }
     }
 
-    pub fn notice(&self, now: &CodeId, waiting: bool) -> Option<RecoveryCodeNotice> {
+    /// `epoch` is that of the key this device has now.
+    pub fn notice(&self, now: &CodeId, epoch: u32, waiting: bool) -> Option<RecoveryCodeNotice> {
         let version = u32::try_from(now.version).unwrap_or(u32::MAX);
         if self.sent.contains(now) {
             return if self.shown.as_ref() == Some(now) {
@@ -119,6 +126,7 @@ impl Record {
         let changed = RecoveryCodeNotice::ChangedElsewhere {
             device: None,
             version,
+            key_changed: epoch > self.known_epoch,
         };
         match &self.known {
             Known::Code(known) if now.version < known.version => {
@@ -133,14 +141,16 @@ impl Record {
         }
     }
 
-    pub fn joined(&mut self, now: &CodeId) {
+    pub fn joined(&mut self, now: &CodeId, epoch: u32) {
         if self.known == Known::Joined {
+            self.known_epoch = epoch;
             self.known = Known::Code(now.clone());
         }
     }
 
     /// The person knows that `now` counts. What that settles is done with.
-    pub fn learned(&mut self, now: CodeId) {
+    pub fn learned(&mut self, now: CodeId, epoch: u32) {
+        self.known_epoch = epoch;
         self.sent.retain(|c| c.version > now.version);
         self.known = Known::Code(now);
         self.told = None;

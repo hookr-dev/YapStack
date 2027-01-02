@@ -4,6 +4,7 @@ import type {
   RecoveryCodeStatusDto,
   RecoveryCodeStop,
 } from "@/lib/types";
+import { button, click, heading, type, until } from "./drive";
 import type { GalleryState } from "./states";
 import { status, syncPage } from "./sync-states";
 
@@ -27,33 +28,6 @@ const notActive = (why: RecoveryCodeStop, canRetry = false) =>
   outcome({ outcome: "notActive", why, canRetry });
 
 // ----- Getting there -----
-
-async function until<T>(find: () => T | null | undefined): Promise<T> {
-  for (const end = Date.now() + 10_000; ; ) {
-    const found = find();
-    if (found) return found;
-    if (Date.now() > end) throw new Error(`Never got there: ${find}`);
-    await new Promise((r) => setTimeout(r, 20));
-  }
-}
-
-const button = (name: string) =>
-  until(() =>
-    [...document.querySelectorAll("button")].find(
-      (b) => !b.disabled && (b.getAttribute("aria-label") ?? b.textContent?.trim()) === name,
-    ),
-  );
-const click = async (name: string) => (await button(name)).click();
-const heading = (text: string) =>
-  until(() =>
-    [...document.querySelectorAll("[data-slot=dialog-title]")].find((h) => h.textContent === text),
-  );
-
-async function type(selector: string, text: string) {
-  const input = await until(() => document.querySelector<HTMLInputElement>(selector));
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
-  input.dispatchEvent(new Event("input", { bubbles: true }));
-}
 
 const showRow = async () => {
   const label = await until(() =>
@@ -114,7 +88,9 @@ const FIXTURES: Fixture[] = [
   },
   { id: "row-restarted", label: "Row, switch never arrived", now: { lastCode: "unconfirmed" }, drive: showRow },
   { id: "row-restarted-offline", label: "Row, not confirmed before a restart, Relay unreachable", now: { lastCode: "unconfirmed", problem: { reason: "unreachable" } }, drive: showRow },
-  { id: "notice-elsewhere", label: "Notice, replaced on another device", now: notice({ kind: "changedElsewhere", device: "Office PC", version: 2 }) },
+  { id: "notice-elsewhere", label: "Notice, replaced on another device", now: notice({ kind: "changedElsewhere", device: "Office PC", version: 2, keyChanged: false }) },
+  { id: "notice-key-changed", label: "Notice, key and code changed", now: notice({ kind: "changedElsewhere", device: "Office PC", version: 2, keyChanged: true }) },
+  { id: "notice-key-changed-unknown", label: "Notice, key and code changed, device not known", now: notice({ kind: "changedElsewhere", device: null, version: 2, keyChanged: true }) },
   { id: "notice-went-back", label: "Notice, Relay went back to an older code", now: notice({ kind: "wentBack", version: 2 }) },
   { id: "notice-active", label: "Notice, last code is active", now: notice({ kind: "lastCodeActive", version: 2 }) },
   { id: "notice-earlier-active", label: "Notice, an earlier code is active", now: notice({ kind: "earlierCodeActive", version: 2 }) },
@@ -138,6 +114,7 @@ const FIXTURES: Fixture[] = [
       ["check-not-passed", "1. Check, Touch ID not matched", { reason: "checkNotPassed" }],
       ["check-password-needed", "1. Check, Touch ID no longer counts", { reason: "passwordNeeded" }],
       ["check-key-mismatch", "1. Check, this device can't make one", { reason: "keyMismatch" }],
+      ["check-key-changed", "1. Check, the key changed meanwhile", { reason: "keyChanged" }],
     ] as [string, string, RecoveryCodeStop][]
   ).map(([id, label, why]) => ({
     id,
@@ -185,9 +162,11 @@ const FIXTURES: Fixture[] = [
   { id: "not-active-retry", label: "4. Not active, can try again", commands: notActive({ reason: "unreachable" }, true), drive: sendTo("The new code isn't active yet") },
   { id: "not-active-retry-failed", label: "4. Not active, can try again, technical reason", commands: notActive({ reason: "failed", message: "database is locked" }, true), drive: sendTo("The new code isn't active yet") },
   { id: "not-active", label: "4. Not active, not approved", commands: notActive({ reason: "notApproved" }), drive: sendTo("The new code won't work") },
+  { id: "not-active-key-changed", label: "4. Not active, the key changed", commands: notActive({ reason: "keyChanged" }), drive: sendTo("The new code won't work") },
   { id: "not-active-no-code", label: "4. Not active, code dropped", commands: notActive({ reason: "noCode" }), drive: sendTo("The new code won't work") },
   { id: "not-active-failed", label: "4. Not active, technical reason", commands: notActive({ reason: "failed", message: "crypto error: AEAD open failed" }), drive: sendTo("The new code won't work") },
-  { id: "narrow-notice", label: "Narrowest window, notice", narrow: true, now: notice({ kind: "changedElsewhere", device: "DESKTOP-9F3K2L1M8Q7R6T5V4W3X2Y1Z0-RESEARCH-LAB", version: 2 }) },
+  { id: "narrow-notice", label: "Narrowest window, notice", narrow: true, now: notice({ kind: "changedElsewhere", device: "DESKTOP-9F3K2L1M8Q7R6T5V4W3X2Y1Z0-RESEARCH-LAB", version: 2, keyChanged: false }) },
+  { id: "narrow-notice-key", label: "Narrowest window, key and code changed, long name", narrow: true, now: notice({ kind: "changedElsewhere", device: "DESKTOP-9F3K2L1M8Q7R6T5V4W3X2Y1Z0-RESEARCH-LAB", version: 2, keyChanged: true }) },
   { id: "narrow-save", label: "Narrowest window, save", narrow: true, drive: toSave },
   { id: "narrow-wrong", label: "Narrowest window, wrong characters", narrow: true, drive: async () => { await toSwitch(); await type("#recovery-code-end", "AAAA"); } },
   { id: "narrow-unknown", label: "Narrowest window, not confirmed", narrow: true, commands: outcome(UNCONFIRMED), drive: sendTo("Keep all your codes for now") },

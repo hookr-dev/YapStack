@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { AlertTriangle, Check, Copy, KeyRound, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
@@ -28,12 +28,19 @@ import { CodeBlock } from "./wizard-parts";
 
 /// What happened to the account's recovery code since this device last said, until dismissed
 /// (CRYPTO_SPEC §16.7).
-export function RecoveryCodeNoticeCard({ recovery }: { recovery: RecoveryCodeState }) {
+export function RecoveryCodeNoticeCard({
+  recovery,
+  stopped,
+}: {
+  recovery: RecoveryCodeState;
+  /** Sync stopped over the account's key, so replacing the code can't work. */
+  stopped?: boolean;
+}) {
   const dismiss = useAttempt(recovery.dismiss);
   const { status, untold, unsettled } = recovery;
   const notice = status?.notice;
   // The code saved last may be the one that was just sent, and that one can still work.
-  if (notice?.kind === "wentBack" && unsettled) return null;
+  if (notice?.kind === "wentBack" && (unsettled || stopped)) return null;
   let text: ReturnType<typeof noticeText> | null = null;
   if (notice) text = noticeText(notice);
   else if (untold) text = untoldText(untold);
@@ -104,20 +111,24 @@ const NOT_ACTIVE = {
 
 function noticeText(notice: RecoveryCodeNotice): { title: ReactNode; body: ReactNode } {
   switch (notice.kind) {
-    case "changedElsewhere":
+    case "changedElsewhere": {
+      const what = notice.keyChanged
+        ? "Your encryption key and recovery code were changed"
+        : "Your recovery code was replaced";
       return notice.device
         ? {
             title: (
               <>
-                Your recovery code was replaced on <bdi>{notice.device}</bdi>
+                {what} on <bdi>{notice.device}</bdi>
               </>
             ),
             body: "Codes you saved before that no longer work. If it wasn't you, remove that device, change your password, then replace the code here.",
           }
         : {
-            title: "Your recovery code was replaced on another device",
+            title: `${what} on another device`,
             body: "Codes you saved before that no longer work. If it wasn't you, change your password, then replace the code here.",
           };
+    }
     case "wentBack":
       return {
         title: "Your Relay went back to an older recovery code",
@@ -376,16 +387,26 @@ function ReplaceDialog({
     else onClose();
   };
 
-  // Each step is read out from its title, unless a field in it took focus.
+  // Each step is read out from its title, unless a field in it took focus or one button is the
+  // only way on.
   const title = useRef<HTMLHeadingElement>(null);
+  const wayOn = useRef<HTMLButtonElement>(null);
+  const headingId = useId();
   const first = useRef(true);
-  const stepKey = step.at === "result" ? step.result.outcome : step.at;
+  const keyChanged =
+    step.at === "result" &&
+    step.result.outcome === "notActive" &&
+    step.result.why.reason === "keyChanged";
+  const outcome = step.at === "result" ? step.result.outcome : step.at;
+  const stepKey = keyChanged ? "keyChanged" : outcome;
   useEffect(() => {
     if (first.current) {
       first.current = false;
       return;
     }
-    if (!(document.activeElement instanceof HTMLInputElement)) title.current?.focus();
+    if (!(document.activeElement instanceof HTMLInputElement)) {
+      (wayOn.current ?? title.current)?.focus();
+    }
   }, [stepKey]);
 
   // The same answer again changes nothing on the screen, so it's said. Keyed, so each is.
@@ -396,7 +417,7 @@ function ReplaceDialog({
   );
 
   const heading = (text: string, description: ReactNode) => (
-    <DialogHeader className="pr-6">
+    <DialogHeader id={headingId} className="pr-6">
       <DialogTitle ref={title} tabIndex={-1} className="leading-snug outline-none">
         {text}
       </DialogTitle>
@@ -583,6 +604,20 @@ function ReplaceDialog({
                   Discard new code
                 </Button>
                 {tryAgain}
+              </DialogFooter>
+            </>
+          );
+        }
+        if (result.why.reason === "keyChanged") {
+          // The change replaced the code from before too, so there is none to keep.
+          return (
+            <>
+              {heading("The new code won't work", why.reason)}
+              <DialogFooter>
+                {close("Done", "outline")}
+                <Button ref={wayOn} size="sm" aria-describedby={headingId} onClick={again}>
+                  Make another code
+                </Button>
               </DialogFooter>
             </>
           );
