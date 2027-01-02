@@ -42,6 +42,8 @@ export function useDictationEntry(entry: DbDictationHistory) {
   const [fetchState, setFetchState] = useState<TrackFetch | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const fetchAbortRef = useRef(false);
+  // The backend keeps the last answer until the part is cancelled, as for the note view's Retry.
+  const answerIsKept = useRef(false);
 
   // Pause + release on unmount. Detach `onerror` BEFORE clearing `src` so
   // resetting the element to an empty source doesn't fire the missing-file
@@ -123,6 +125,8 @@ export function useDictationEntry(entry: DbDictationHistory) {
           return;
         }
         const track = deriveTrackFetch([st]);
+        answerIsKept.current =
+          track.kind === "key_missing" || track.kind === "verification_failed";
         if (track.kind === "ready" && st.state === "ready") {
           setFetchState(null);
           if (opts.autoPlay) playSrc(convertFileSrc(st.path, "audio-stream"));
@@ -248,6 +252,12 @@ export function useDictationEntry(entry: DbDictationHistory) {
       setFetchState(null);
       playSrc(convertFileSrc(entry.wav_file_path, "audio-stream"));
       return;
+    }
+
+    // Pressing Play tries again. Only once for each answer, so more presses join that download.
+    if (answerIsKept.current) {
+      answerIsKept.current = false;
+      await syncCommands.cancelAudioPart(entry.id).catch(() => {});
     }
 
     // Not local → run the loop loudly and play on landing (joins the auto-fetch's
