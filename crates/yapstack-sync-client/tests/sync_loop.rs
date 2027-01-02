@@ -1455,10 +1455,11 @@ fn changes_the_relay_lost_go_back_only_under_the_accounts_key() {
     ] {
         let (this, _, relay) = running(normal());
         let here = CrsqlDb::open(&this.library).unwrap();
-        add_tag(&here, "lost", "Lost");
         let sent = || relay.lock().unwrap().changes.len();
-        cycle_until("sent", || sent() > 0 && up_to_date());
-        let (before, checks) = (sent(), key_checks(&relay).len());
+        let before = sent();
+        add_tag(&here, "lost", "Lost");
+        cycle_until("sent", || sent() > before && up_to_date());
+        let checks = key_checks(&relay).len();
 
         {
             let mut relay = relay.lock().unwrap();
@@ -1471,7 +1472,8 @@ fn changes_the_relay_lost_go_back_only_under_the_accounts_key() {
         }
         add_tag(&here, "new", "New");
         if stop.is_none() {
-            cycle_until("sent back", || sent() > before && up_to_date());
+            // The new tag, and what was lost.
+            cycle_until("sent back", || sent() > 1 && up_to_date());
             assert_eq!(key_checks(&relay).len(), checks + 1);
         } else {
             cycle_until("stopped", || key_stop().is_some());
@@ -1489,12 +1491,13 @@ fn changes_the_relay_lost_go_back_only_under_the_accounts_key() {
 fn waiting_to_send_back_what_the_relay_lost_is_short_and_no_error() {
     let (this, _, relay) = running(normal());
     let here = CrsqlDb::open(&this.library).unwrap();
-    add_tag(&here, "lost", "Lost");
     let sent = || relay.lock().unwrap().changes.len();
-    cycle_until("sent", || sent() > 0 && up_to_date());
+    let before = sent();
+    add_tag(&here, "lost", "Lost");
+    cycle_until("sent", || sent() > before && up_to_date());
     // Until no wake is left from before, so that only the loop itself can hurry.
     std::thread::sleep(Duration::from_secs(1));
-    let (before, checks) = (sent(), key_checks(&relay).len());
+    let checks = key_checks(&relay).len();
     {
         let mut relay = relay.lock().unwrap();
         relay.changes.clear();
@@ -1503,7 +1506,7 @@ fn waiting_to_send_back_what_the_relay_lost_is_short_and_no_error() {
     add_tag(&here, "new", "New");
     wait_until("sent back", || {
         assert_eq!(DRAIN_HEALTH.get(), DrainHealth::Ok);
-        sent() > before && up_to_date()
+        sent() > 1 && up_to_date()
     });
     let asked = key_checks(&relay);
     assert_eq!(asked.len(), checks + 2);
