@@ -1917,9 +1917,10 @@ pub async fn download_blob<T: SyncTransport + ?Sized>(
         .tempfile_in(temp_dir)
         .map_err(|e| SyncError::Transport(format!("audio fetch temp file: {e}")))?;
     let mut no_space_needed: Option<u64> = None;
+    let downloaded = {
     let download = transport.get_audio_streaming(part_id, enc_tmp.path(), progress);
     tokio::pin!(download);
-    let downloaded = loop {
+    loop {
         if free_space.is_none() || no_space_needed.is_some() {
             break download.await;
         }
@@ -1938,6 +1939,7 @@ pub async fn download_blob<T: SyncTransport + ?Sized>(
                 }
             }
         }
+    
     };
     let available = match downloaded {
         Ok(a) => a,
