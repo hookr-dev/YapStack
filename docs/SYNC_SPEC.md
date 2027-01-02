@@ -187,7 +187,7 @@ that fails stops the open, as in an unsynced phone library.
 | `_yapstack_outbox` | encrypted, chunked local changesets awaiting ack; an entry is deleted once acked (§6.3) |
 | `_yapstack_held_rows` | keys of local rows with a value too big to push (§6.3) |
 | `_yapstack_pending_changes` | schema-gap quarantine (decrypted rows for tables that aren't a CRR here yet, or for unknown columns; clock intact) |
-| `_yapstack_crypto_quarantine` | undecryptable pulled changesets (ciphertext, durable, retryable), keyed by `changeset_seq` plus the author's `(client_id, client_seq)` |
+| `_yapstack_crypto_quarantine` | undecryptable pulled changesets (ciphertext, durable, retryable), kept once for each `changeset_seq`, author's `(client_id, client_seq)` and sealed bytes: after a restore another change can have the same numbers |
 | `_yapstack_relay_checkpoints` | one per hour: a `changeset_seq`, the change found there and its hash, and the local `db_version` through which the relay then held everything (§6.4.1) |
 | `_yapstack_unreturned_acks` | this device's acknowledged changes the pull hasn't returned yet |
 | `_yapstack_relay_seen` | hashes of the rows the relay delivered during a recovery; empty otherwise |
@@ -490,7 +490,10 @@ this address and email that isn't forgotten (CRYPTO_SPEC §16.2). For a relay th
 set up again, that is a recovery sign-in, or a first list. With a password the salt check
 above comes first, and after "Forget this account on this device" a later list isn't asked
 about. Once the person accepts, the next sign-in takes exactly that list and replaces the
-account's anchors (the CRYPTO_SPEC §7.4 exception). A list signed with the saved key that
+account's anchors (the CRYPTO_SPEC §7.4 exception). Over a sign-in that holds newer keys than the
+one of epoch 0, the prompt is only about an older or different list: a key that isn't this
+device's and that the relay's earlier keys don't prove, or a list with a removed device, is
+refused, and everything stays as it is (CRYPTO_SPEC §16.12, step 6). A list signed with the saved key that
 names another epoch is refused, signed in or not, with no way to accept it. The anchor keeps
 the saved list's devices and the ones that left it, for this comparison. Anchors of another
 tenant at the same address do not count for the list. Their key does until they are
@@ -507,7 +510,10 @@ an explicit message.
 `sync_change_password(current_password?, new_password)` stretches the new password
 under the account's **existing** `salt_enc` (CRYPTO_SPEC A9, so every known device's
 salt baseline stays valid), re-wraps the vault key under the new master key, and calls
-`PUT /auth/password`. The relay requires an active device and either the current
+`PUT /auth/password`. If the current password was typed, it first asks
+`POST /auth/password/check` for the account's wrap and goes on only if that opens to the key this
+device holds (CRYPTO_SPEC §16.6); a relay without that route can't change keys, so there an
+account at epoch 0 goes on as before. The relay requires an active device and either the current
 `auth_key` or a recovery-code sign-in on that device within the last 15 minutes (a
 single-use waiver, consumed atomically), then atomically replaces the verifier (fresh
 server salt) and the password wrap **and revokes every other device's refresh
@@ -1399,7 +1405,7 @@ than the stored epoch gets 409 `key_epoch_stale` with `vault_key_epoch`, never `
 answers with `vault_key_epoch`. Sign-ins and recovery read wrap, list and keyring together under
 the user row lock, so an answer never mixes two epochs.
 
-**Following it** (`yapstack-sync-client`, `key_follow.rs`; no app calls it yet).
+**Following it** (`yapstack-sync-client`, `key_follow.rs`; the sync loop doesn't call it yet).
 `follow_key_change` asks `GET /account/keys`, makes every check of CRYPTO_SPEC §16.5 and saves the
 new key, the earlier ones and the list's counter in the session in one write. If the session's
 account, key, keyring or list moved meanwhile, it starts again. If nothing changed it writes
@@ -1408,6 +1414,11 @@ compares and saves the new list. An error leaves the session as it was, except t
 fails can leave the new key saved; memory then follows the file. A lower epoch is a restored
 relay. So is a missing route above epoch 0, if `GET /sync/info` answers without `key_rotation`;
 otherwise the device asks again later.
+
+The commands that sign or wrap with the account's key follow a change first: approve, remove and
+making a recovery code when another key signed the relay's list, and a password change after
+`key_epoch_stale`, which it then sends once more. A recovery code that is on screen when the key
+changes can't be wrapped again, so the person makes another.
 
 ---
 

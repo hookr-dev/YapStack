@@ -2139,7 +2139,6 @@ pub async fn sync_remove_device(
     password: String,
 ) -> Result<SyncStatusDto, String> {
     let mut session = load_session()?.ok_or_else(|| "Sign in first.".to_string())?;
-    let vault_key = session.vault_key()?;
     // Re-authentication (the relay requires the current auth key for any removal).
     let salt_b64 = session
         .salt_enc_b64
@@ -2158,7 +2157,8 @@ pub async fn sync_remove_device(
     let mut attempts = 0;
     loop {
         attempts += 1;
-        let prev_roster = reanchor_roster(&mut session, &vault_key).await?;
+        let prev_roster = reanchor_following(&mut session).await?;
+        let vault_key = session.vault_key()?;
         let verified_counter = prev_roster.counter;
 
         // The target is located in the VERIFIED roster by fingerprint — never in the
@@ -3149,7 +3149,6 @@ pub async fn sync_change_password(
 #[specta::specta]
 pub async fn sync_approve_device(fingerprint: String) -> Result<SyncStatusDto, String> {
     let mut session = load_session()?.ok_or_else(|| "Sign in first.".to_string())?;
-    let vault_key = session.vault_key()?;
 
     // Re-anchor from the AUTHORITATIVE roster before signing (ends the cached-counter
     // 409-lock): fetch + verify the current signed roster, then base the new counter on
@@ -3161,7 +3160,8 @@ pub async fn sync_approve_device(fingerprint: String) -> Result<SyncStatusDto, S
 
         // (a) GET + (b) verify + ratchet-and-persist (`reanchor_roster`). The counter we
         // build on is the SIGNATURE-BOUND one — never the relay's plaintext column.
-        let prev_roster = reanchor_roster(&mut session, &vault_key).await?;
+        let prev_roster = reanchor_following(&mut session).await?;
+        let vault_key = session.vault_key()?;
         let verified_counter = prev_roster.counter;
 
         // (c) GET /devices ONLY to discover the pending target by its out-of-band-verified

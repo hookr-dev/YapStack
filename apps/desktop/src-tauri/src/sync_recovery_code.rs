@@ -21,6 +21,7 @@ use yapstack_common::auth::{
     PasswordCheckRequest, PasswordCheckResponse, RecoveryCodeInfo, ReplaceRecoveryCodeRequest,
 };
 use yapstack_crypto::recovery::ReplaceClaim;
+use yapstack_crypto::rotation::{seal_vault_key, wrap_holds, VaultWrap};
 use yapstack_sync_client::recovery_record::{CodeId, Known, Record};
 pub use yapstack_sync_client::recovery_record::{LastRecoveryCode, RecoveryCodeNotice};
 use zeroize::Zeroizing;
@@ -386,16 +387,27 @@ async fn info(s: &Session) -> Result<RecoveryCodeInfo, RecoveryCodeStop> {
 
 /// The current list, verified under the key this device holds, with this device on it. A list
 /// signed by another key means the account's key changed and this device has a lost one.
-async fn list_under_held_key(s: &Session) -> Result<SignedRoster, RecoveryCodeStop> {
+/// With `follow`, if another device changed the key and this one can follow, it does so first.
+/// Also returns the sign-in whose key it is.
+async fn list_under_held_key(
+    s: &Session,
+    follow: bool,
+) -> Result<(Session, SignedRoster), RecoveryCodeStop> {
+    async fn read(session: &mut Session, follow: bool) -> Result<SignedRoster, String> {
+        if follow {
+            reanchor_following(session).await
+        } else {
+            reanchor_roster(session).await
+        }
+    }
     let mut session = current(s)?;
-    let vault_key = Zeroizing::new(session.vault_key().map_err(RecoveryCodeStop::failed)?);
-    let mut list = reanchor_roster(&mut session, &vault_key).await;
+    let mut list = read(&mut session, follow).await;
     if list
         .as_ref()
         .is_err_and(|e| e.starts_with("relay error 401"))
     {
         session.bearer = renew(s).await?;
-        list = reanchor_roster(&mut session, &vault_key).await;
+        list = read(&mut session, follow).await;
     }
     let list = list.map_err(|e| {
         if e == LIST_NOT_SIGNED_BY_KEY {
@@ -422,7 +434,7 @@ async fn list_under_held_key(s: &Session) -> Result<SignedRoster, RecoveryCodeSt
     {
         return Err(RecoveryCodeStop::NotApproved);
     }
-    Ok(list)
+    Ok((session, list))
 }
 
 fn own_key(s: &Session) -> Result<SigningKey, RecoveryCodeStop> {
@@ -438,7 +450,7 @@ fn own_key(s: &Session) -> Result<SigningKey, RecoveryCodeStop> {
 /// relay's own words. Best effort.
 async fn changed_by(s: &Session, info: &RecoveryCodeInfo) -> Option<String> {
     let id = info.changed_by?;
-    let list = list_under_held_key(s).await.ok()?;
+    let (_, list) = list_under_held_key(s, false).await.ok()?;
     list.devices
         .iter()
         .find(|d| d.client_id == id)
@@ -522,7 +534,7 @@ pub(super) async fn make(password: Option<String>) -> Result<NewRecoveryCodeDto,
     let s = signed_in()?;
     offered(&s).await?;
     // Before the check, so nobody is asked for a code that would open nothing.
-    let list = list_under_held_key(&s).await?;
+    let (s, list) = list_under_held_key(&s, true).await?;
     let checked = match password {
         Some(password) => owner_password(&s, password).await?,
         None => match check_biometrics(REASON).await {
@@ -609,13 +621,18 @@ fn new_code(
         Zeroizing::new(recovery_key),
         Zeroizing::new(recovery_auth_key),
     );
-    let wrap = wrap_vault_key(&recovery_key, &vault_key, WRAP_VAULT_REC_DOMAIN)
-        .map_err(RecoveryCodeStop::failed)?;
+    let (kind, tenant_id) = (VaultWrap::Recovery, s.tenant_id.as_bytes());
+    let wrap = seal_vault_key(kind, &recovery_key, &vault_key, tenant_id, vault_key_epoch)
+        .map_err(|e| RecoveryCodeStop::failed(e.to_string()))?;
     // Opened again before anyone sees the code.
-    let opened = unwrap_vault_key(&recovery_key, &wrap, WRAP_VAULT_REC_DOMAIN)
-        .map(Zeroizing::new)
-        .map_err(RecoveryCodeStop::failed)?;
-    if *opened != *vault_key {
+    if !wrap_holds(
+        kind,
+        &recovery_key,
+        &wrap,
+        tenant_id,
+        vault_key_epoch,
+        &vault_key,
+    ) {
         return Err(RecoveryCodeStop::failed(
             "The new code didn't open the key. Try again.",
         ));
@@ -633,14 +650,14 @@ fn new_code(
     let body = serde_json::to_vec(&ReplaceRecoveryCodeRequest {
         version,
         vault_key_epoch,
-        wrapped_vault_key_recovery: B64.encode(&wrap),
+        wrapped_vault_key_recovery: B64.encode(wrap),
         recovery_auth_key: B64.encode(*recovery_auth_key),
         proof: B64.encode(proof),
     })
     .map_err(|e| RecoveryCodeStop::failed(e.to_string()))?;
     let id = CodeId {
         version,
-        wrap_hash: B64.encode(sha2::Sha256::digest(&wrap)),
+        wrap_hash: B64.encode(sha2::Sha256::digest(wrap)),
     };
     Ok((code, id, Zeroizing::new(body)))
 }

@@ -28,10 +28,10 @@ use zeroize::Zeroizing;
 #[cfg(test)]
 pub(super) use yapstack_sync_client::pairing::skew_clock;
 pub(super) use yapstack_sync_client::pairing::{
-    capped_body, now, pair_http, shown_device_name, PairStop, PasswordAnswer, MAX_REPLY_BYTES,
-    SESSION_LIMIT,
+    capped_body, now, pair_http, shown_device_name, PairStop, PasswordAnswer, MAKE_A_NEW_CODE,
+    MAX_REPLY_BYTES, SESSION_LIMIT,
 };
-use yapstack_sync_client::pairing::{hex, relay_said, MAKE_A_NEW_CODE, TIMED_OUT};
+use yapstack_sync_client::pairing::{hex, relay_said, TIMED_OUT};
 
 /// [`pairing::Mailbox`] with this app's sign-in.
 #[derive(Clone)]
@@ -59,13 +59,18 @@ async fn renew() -> Result<(), PairStop> {
     pairing::renew(&PAIRING).await
 }
 
-/// The access token as it is saved now, if that is still the sign-in `began` was read from. The
-/// person may have signed out or in elsewhere meanwhile, and that token isn't for this relay.
-fn bearer_of(began: &Session) -> Result<String, PairStop> {
+/// The sign-in as it is saved now, if that is still the one `began` was read from. The person may
+/// have signed out or in elsewhere meanwhile, and that sign-in isn't for this relay.
+fn sign_in_of(began: &Session) -> Result<Session, PairStop> {
     match load_session().map_err(PairStop)? {
-        Some(s) if same_account(&s, began) && s.server_url == began.server_url => Ok(s.bearer),
+        Some(s) if same_account(&s, began) && s.server_url == began.server_url => Ok(s),
         _ => Err(PairStop::new(SIGN_IN_EXPIRED)),
     }
+}
+
+/// The access token as it is saved now, if that is still [`sign_in_of`] `began`.
+fn bearer_of(began: &Session) -> Result<String, PairStop> {
+    sign_in_of(began).map(|s| s.bearer)
 }
 
 /// [`renew`], unless the sign-in `began` was read from is gone. Returns its new token.
@@ -91,14 +96,11 @@ fn no_list(error: &str) -> PairStop {
 
 /// `reanchor_roster` for someone who is waiting: a token that ran out is renewed once, and what
 /// went wrong is said in the words of the other requests.
-async fn list_to_build_on(
-    session: &mut Session,
-    vault_key: &[u8; 32],
-) -> Result<SignedRoster, PairStop> {
-    let mut read = read_and_save_list(session, vault_key).await;
+async fn list_to_build_on(session: &mut Session) -> Result<SignedRoster, PairStop> {
+    let mut read = read_and_save_list(session).await;
     if matches!(&read, Err(ListNotRead::NoAnswer(e)) if token_refused(e)) {
         session.bearer = renew_for(session).await?;
-        read = read_and_save_list(session, vault_key).await;
+        read = read_and_save_list(session).await;
     }
     read.map_err(|why| match why {
         ListNotRead::NoAnswer(e) => no_list(&e),
@@ -237,6 +239,7 @@ struct TrustedSession {
     code: Zeroizing<String>,
     relay: String,
     plain_http: bool,
+    key: Arc<PairingKey>,
     state: TrustedState,
     shown: TrustedPairingDto,
     /// Steps 4 to 7, stopped when Add device closes or a new one starts.
@@ -247,6 +250,12 @@ struct TrustedSession {
 }
 
 static TRUSTED: tokio::sync::Mutex<Option<TrustedSession>> = tokio::sync::Mutex::const_new(None);
+
+/// T can't go on to the grant until what this returns is dropped.
+#[cfg(test)]
+pub(super) fn hold_trusted() -> impl Send {
+    TRUSTED.blocking_lock()
+}
 
 impl TrustedSession {
     /// Stops the handshake task and, unless the device was added, ends the session at the
@@ -319,6 +328,33 @@ fn shared_secrets(s: &Session) -> Result<(Zeroizing<[u8; 32]>, [u8; 16]), String
     Ok((vault_key, salt))
 }
 
+/// The account key a pairing started with. T signs, uploads and grants with this one only: with a
+/// later key, a device that a key change was meant to keep out would be let back in. Has no
+/// `Debug`: it holds the key.
+struct PairingKey {
+    vault_key: Zeroizing<[u8; 32]>,
+    epoch: u32,
+}
+
+impl PairingKey {
+    fn of(s: &Session) -> Result<Self, String> {
+        let (vault_key, _) = shared_secrets(s)?;
+        Ok(Self {
+            vault_key,
+            epoch: s.epoch,
+        })
+    }
+
+    /// Stops the pairing if another command on T has saved another key by now.
+    fn still_saved(&self, began: &Session) -> Result<(), PairStop> {
+        let now = Self::of(&sign_in_of(began)?).map_err(PairStop)?;
+        if now.epoch != self.epoch || *now.vault_key != *self.vault_key {
+            return Err(PairStop::new(MAKE_A_NEW_CODE));
+        }
+        Ok(())
+    }
+}
+
 /// The list T builds on lists T's own id with T's own key (§15.4 steps 1 and 10).
 fn lists_self(roster: &SignedRoster, s: &Session) -> Result<bool, String> {
     let own = B64.encode(own_public_key(s)?);
@@ -348,10 +384,9 @@ pub(super) async fn start_trusted_at(address: RelayAddress) -> Result<TrustedPai
                 .to_string(),
         );
     }
-    let (vault_key, _) = shared_secrets(&session)?;
-    let roster = list_to_build_on(&mut session, &vault_key)
-        .await
-        .map_err(|e| e.0)?;
+    shared_secrets(&session)?;
+    let roster = list_to_build_on(&mut session).await.map_err(|e| e.0)?;
+    let key = Arc::new(PairingKey::of(&session)?);
     if !lists_self(&roster, &session)? {
         return Err(
             "This device isn't on your signed device list, so it can't add others.".to_string(),
@@ -376,6 +411,7 @@ pub(super) async fn start_trusted_at(address: RelayAddress) -> Result<TrustedPai
         code: waiting.code().to_text(),
         relay: address.shown().to_string(),
         plain_http: address.is_plain_http(),
+        key,
         state: TrustedState::Waiting,
         shown: TrustedPairingDto::Showing {
             code: String::new(),
@@ -505,7 +541,7 @@ pub(super) async fn trusted_mailbox(session_id: &[u8; 16]) -> Option<Mailbox> {
 
 /// Step 10 and 11: add the device, then send the grant or the refusal.
 pub(super) async fn add_device(checked: IdentityChecked) -> Result<TrustedPairingDto, String> {
-    let (mut matched, number, mailbox, session_id, name, started, closed) = {
+    let (mut matched, number, mailbox, session_id, name, started, closed, key) = {
         let mut slot = TRUSTED.lock().await;
         let t = slot.as_mut().ok_or_else(|| MAKE_A_NEW_CODE.to_string())?;
         let TrustedState::Matched { matched, .. } = &t.state else {
@@ -531,10 +567,15 @@ pub(super) async fn add_device(checked: IdentityChecked) -> Result<TrustedPairin
             name,
             t.started,
             t.closed.clone(),
+            t.key.clone(),
         )
     };
 
-    let outcome = enrol(&mut matched, &session_id, started + SESSION_LIMIT, &closed).await;
+    let deadline = started + SESSION_LIMIT;
+    let outcome = match enrol(&mut matched, &session_id, &key, deadline, &closed).await {
+        Ok(enrolled) => Ok((enrolled, key)),
+        Err(why) => Err(why),
+    };
     let shown = send_outcome(outcome, matched, number, mailbox, session_id, name, &closed).await;
     if closed.load(Ordering::SeqCst) {
         // Add device closed meanwhile: T ends now that the add is over.
@@ -559,7 +600,7 @@ pub(super) async fn add_device(checked: IdentityChecked) -> Result<TrustedPairin
 /// Step 11: the grant once the relay has the new list, or the refusal. Every way out leaves T
 /// added or stopped, never adding.
 async fn send_outcome(
-    outcome: Result<Enrolled, PairStop>,
+    outcome: Result<(Enrolled, Arc<PairingKey>), PairStop>,
     matched: TrustedMatched,
     number: Zeroizing<String>,
     mailbox: Mailbox,
@@ -572,7 +613,7 @@ async fn send_outcome(
         return Err(MAKE_A_NEW_CODE.to_string());
     };
     match outcome {
-        Ok(Enrolled::Accepted(found)) => {
+        Ok((Enrolled::Accepted(found), key)) => {
             let (accepted, session) = *found;
             // The number is only shown beside the device: a store that can't keep it doesn't
             // stop the grant.
@@ -580,17 +621,18 @@ async fn send_outcome(
                 tracing::warn!(error = %e, "pairing: the number for the added device wasn't kept");
             }
             let fingerprint = sha256_fingerprint(&accepted.public_key);
-            let (vault_key, salt) = match shared_secrets(&session) {
-                Ok(secrets) => secrets,
+            let secrets = shared_secrets(&session).map_err(PairStop);
+            let salt = match key.still_saved(&session).and(secrets) {
+                Ok((_, salt)) => salt,
                 Err(why) => {
-                    t.stop(PairStop(why));
+                    t.stop(why);
                     return Ok(t.dto());
                 }
             };
             let account = AccountToShare {
                 email: &session.email,
-                vault_key: &vault_key,
-                vault_key_epoch: session.epoch,
+                vault_key: &key.vault_key,
+                vault_key_epoch: key.epoch,
                 salt_enc: salt,
             };
             let (m5, granted) = match matched.grant(&accepted, &account) {
@@ -626,7 +668,7 @@ async fn send_outcome(
             }
             Ok(dto)
         }
-        Ok(Enrolled::OtherAccount) => {
+        Ok((Enrolled::OtherAccount, _)) => {
             let refusal = matched.refuse(Refusal::OtherAccount);
             drop(slot);
             if let Ok(m) = refusal {
@@ -692,10 +734,11 @@ const CHECK_PAUSES: [Duration; 3] = [
 ];
 
 /// The relay's list, to see whether an upload arrived. The first read always happens; it is
-/// repeated only while the pairing has time left and Add device is open. A token that ran out is
-/// renewed once.
+/// repeated only while the pairing has time left, Add device is open and T has the same key. A token
+/// that ran out is renewed once.
 async fn list_after_upload(
     session: &mut Session,
+    key: &PairingKey,
     deadline: Instant,
     closed: &AtomicBool,
 ) -> Result<RosterFetchResponse, PairStop> {
@@ -704,6 +747,7 @@ async fn list_after_upload(
         session.bearer = renew_for(session).await?;
         read = http_get_roster(session).await;
     }
+    key.still_saved(session)?;
     for pause in CHECK_PAUSES {
         let stop = || closed.load(Ordering::SeqCst) || now() >= deadline;
         if read.is_ok() || stop() {
@@ -718,6 +762,7 @@ async fn list_after_upload(
             Ok(again) => read = again,
             Err(_) => break,
         }
+        key.still_saved(session)?;
     }
     read.map_err(|e| no_list(&e))
 }
@@ -798,13 +843,13 @@ pub(super) fn arrived(
 async fn enrol(
     matched: &mut TrustedMatched,
     session_id: &[u8; 16],
+    key: &PairingKey,
     deadline: Instant,
     closed: &AtomicBool,
 ) -> Result<Enrolled, PairStop> {
     let mut session = load_session()
         .map_err(PairStop)?
         .ok_or_else(|| PairStop::new(SIGN_IN_EXPIRED))?;
-    let vault_key = Zeroizing::new(session.vault_key().map_err(PairStop)?);
     let seed: Zeroizing<[u8; 32]> = Zeroizing::new(
         B64.decode(session.device_sk_b64.as_bytes())
             .ok()
@@ -820,7 +865,10 @@ async fn enrol(
     let mut tries = 0;
     loop {
         tries += 1;
-        let base = list_to_build_on(&mut session, &vault_key).await?;
+        let read = list_to_build_on(&mut session).await;
+        // Before the read's own error, which wouldn't say to make a new code.
+        key.still_saved(&session)?;
+        let base = read?;
         if !lists_self(&base, &session).map_err(PairStop)? {
             return Err(PairStop::new(
                 "This device isn't on your signed device list any more, so it can't add others.",
@@ -829,7 +877,7 @@ async fn enrol(
         if base.tenant_id != session.tenant_id && !(base.counter == 0 && base.tenant_id.is_nil()) {
             return Err(PairStop::new(MAKE_A_NEW_CODE));
         }
-        if base.vault_key_epoch != session.epoch {
+        if base.vault_key_epoch != key.epoch {
             return Err(PairStop::new(MAKE_A_NEW_CODE));
         }
         // On a retry: N on the first list we built on, and now missing or with another key,
@@ -860,12 +908,12 @@ async fn enrol(
         let roster = SignedRoster {
             version: 1,
             tenant_id: session.tenant_id,
-            vault_key_epoch: session.epoch,
+            vault_key_epoch: key.epoch,
             counter: base.counter + 1,
             devices,
         };
         let canonical = roster::canonical_bytes(&roster).map_err(PairStop)?;
-        let signature = yapstack_crypto::sign::sign_roster(&vault_key, &canonical);
+        let signature = yapstack_crypto::sign::sign_roster(&key.vault_key, &canonical);
         let digest: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(&canonical).into();
         let proof = matched.enrol_proof(
             &seed,
@@ -914,8 +962,8 @@ async fn enrol(
         let stored = if answer.is_ok() {
             sent.last().cloned()
         } else if unclear {
-            match list_after_upload(&mut session, deadline, closed).await {
-                Ok(served) => arrived(&sent, &served, &session, &vault_key, &device),
+            match list_after_upload(&mut session, key, deadline, closed).await {
+                Ok(served) => arrived(&sent, &served, &session, &key.vault_key, &device),
                 Err(why) if matches!(answer, Err(Upload::Unclear(_))) => return Err(why),
                 Err(_) => None,
             }
@@ -937,6 +985,8 @@ async fn enrol(
                 );
             }
             save_uploaded_list(&mut session, &list.roster, &list.fingerprint).map_err(PairStop)?;
+            // It says yes too if the key changed, and `session` then has the new one.
+            key.still_saved(&session)?;
             let accepted = accepted_from(&list.roster, new_id, list.signature)?;
             return Ok(Enrolled::Accepted(Box::new((accepted, session))));
         }

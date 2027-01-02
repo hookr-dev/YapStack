@@ -188,8 +188,8 @@ impl TestDevice {
             &master,
             &answer.wrapped_vault_key_password,
             answer.tenant_id,
-            &answer.device_list.ok_or("the relay sent no list")?,
-            &answer.signature.ok_or("the relay sent no signature")?,
+            answer.device_list.as_ref(),
+            answer.signature.as_deref(),
         )?;
         if let Some(wrapped) = answer.wrapped_keyring {
             let wrapped = B64.decode(wrapped).map_err(text)?;

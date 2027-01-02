@@ -830,13 +830,21 @@ it on bootstrap; it cannot forge it (no vault key).
 >
 > - A roster with a device that any roster this install cached for the address and email
 >   no longer had, in any tenant and whether forgotten or not, always gets this prompt and
->   its separate confirmation. The device's own key is the one exception.
+>   its separate confirmation. The device's own key is the one exception. (Below: a device
+>   that is still signed in.)
 > - A forgotten cache still counts for the first roster of an account (counter 0, nil
 >   tenant), which cannot show its account, and for a roster of the forgotten tenant. With
 >   a password it also counts when the salt is the forgotten one, because a relay that serves
 >   an old roster must serve the salt that unwraps its vault key. A recovery code unwraps the
 >   vault key without the salt, so there the relay can choose tenant and salt freely, and
 >   only the first rule protects a removed device.
+>
+> **A device that is still signed in** has no such prompt when it follows a key change (§16.5) or
+> signs in again in place above epoch `0` with its key proven (§16.2). There, a removed device that
+> is on the furthest roster this install saved for the same account doesn't count as removed: this
+> install had already taken that roster. It still counts if that roster's devices aren't known, if
+> it can't be tied to a key this install holds, or if two saved rosters contradict each other at
+> that counter. Signing in after signing out, and pairing, always ask.
 >
 > A server that was really set up again and has moved past its first roster starts again
 > from trust on first use once the user has forgotten the account. One still on its first
@@ -1556,6 +1564,9 @@ code_text  = "YAPSTACK-PAIR-1." || base64url_nopad(code_bytes)
 
 Messages travel through a small mailbox on the relay (§15.8). N writes M1, M3 and M6, and T
 writes M2, M4 and M5. Each slot can be written once.
+
+A pairing belongs to one account key, the one T has in step 1: if T has another key or epoch at any
+point before M5 is sealed, it stops and sends no grant.
 
 | Step | Who | What happens | What is checked. Any failure ends the session |
 |---|---|---|---|
@@ -2417,10 +2428,16 @@ relay, can leave two keys with one number. So the account's anchor gains `list_k
 (§7.2) of the list it saved. At every sign-in, recovery and pairing, **before anything is stored**,
 the app derives the list key from the vault key it was given:
 
-- **Same as the anchor's:** the list MUST also name the anchor's epoch.
+- **Same as the anchor's:** the list MUST also name the anchor's epoch. If the list is then older
+  than the saved one, or another one with the same counter, a sign-in shows the prompt of §7.4, at
+  any epoch and also over a sign-in that is still there: no key can be lost by accepting it.
 - **Different:** `wrapped_keyring` (§16.3), which comes with the sign-in answer, MUST open under the
   new key and contain an entry whose key gives the anchor's `list_key`. Only a device that held the
-  earlier key can have made it.
+  earlier key can have made it. An entry with the anchor's epoch and another key proves nothing. The
+  proof is enough whatever the numbers are, also when the new epoch is the anchor's or a lower one:
+  the new key came through a wrap that only the password or the recovery code opens. Following a
+  change without a sign-in still stops at a lower epoch (§16.9). A proven key with an older list
+  gets the prompt of §7.4 about that list.
 - **Different, without that proof:** pairing stops. A password or recovery sign-in shows the restore
   prompt of §7.4, always with the separate confirmation, whatever the epochs and counters are. If
   the user accepts, the install opens a key-change record with `hold` (§16.8) and pushes nothing
@@ -2432,9 +2449,16 @@ signed-out one has no key to compare, and neither has an install with **no ancho
 they accept becomes the anchor's (§7.4 C2). The counter and removed-device rules of §7.4 still apply
 wherever there is an anchor.
 
-**As built in step 1.** There is no keyring yet, so another key is always the last case: the prompt,
-or a stopped pairing. The record with `hold` comes with rotation. A list under the anchor's key that
-names another epoch is refused without a prompt, because no backup explains it.
+**As built up to step 6.** Pairing gets no keyring yet, so another key stops it. The record with
+`hold` comes with step 7, and until then §16.12 says what a sign-in does in the last case. A list
+under the anchor's key that names another epoch is refused without a prompt, because no backup
+explains it. A key that is known from another account at the same address and email, forgotten or
+not, is refused too: every account has keys of its own.
+
+**A sign-in in place** is one over the sign-in of the same account that is still there. The key is
+also compared with that sign-in's own, because the user can have forgotten the anchor. The earlier
+keys of both are kept. Accepting a list keeps every key and, signed out too, every device that any
+anchor had as removed. An unsent change is sealed again only after the sign-in is stored.
 
 The key is compared with **every** anchor of the address and email that isn't forgotten, whatever
 tenant it names: the relay chooses the tenant, and with a recovery code the salt too. A forgotten
@@ -2449,6 +2473,18 @@ the old wrap **with** an old-epoch list, which the removed device can extend, or
 removed device knows, if a dishonest relay has a wrap for it. It then works in reach of the removed
 device. An install whose anchor has a key the removed device never had refuses all of this, unless
 the user accepts it as a restore.
+
+A dishonest relay can also serve an earlier list under the key the install has, one from before a
+device was added or removed. If a removed device is on it, §7.4 catches that; the prompt shows the
+rest. And with a removed device that knows an **earlier** key of the account, it can build a list and
+a keyring under a key of their own that contain that earlier key. That is no proof for an install
+that has moved on, because its own key isn't in there. It is one for an install that still has the
+earlier key, but there the wrap stops it: they would need the password or the recovery code to make
+one that opens.
+
+Saving a list without that prompt overwrites one entry and keeps only the removed devices of the
+furthest list saved for the account, so a removal known only from the overwritten entry, if that one
+was behind, is forgotten.
 
 ### 16.3 Rotation
 
@@ -2543,7 +2579,8 @@ It fetches `GET /account/keys` (§16.6) and changes nothing unless all of this h
 2. Each envelope opens with the key the one before it gave.
 3. The current list verifies under the last key, names that epoch and this account, lists this
    device with its own key, has a higher counter than the last list it saved, and brings back no
-   device it saw removed (§7.4). Devices it hasn't seen before get the "was added" notice (§15.9).
+   device it saw removed (§7.4, with its rule for a device that is still signed in). Devices it
+   hasn't seen before get the "was added" notice (§15.9).
 4. `wrapped_keyring` opens under the last key and contains every key of the chain before it, with
    the same bytes.
 
@@ -2562,9 +2599,9 @@ signs it in or pairs it again. Today they can do the same with a list alone (§1
 **When it doesn't work.** A network error, or an epoch that moved during the fetch, is retried from
 the start. A check that **fails** stops sync, says so, and offers the password sign-in, over the
 session that is there, which gives the current key through the wrap. A device that was moved to a
-separate history always gets the restore prompt there, because the real keyring doesn't contain the
-key it was given. Its counter may be above the real one, which that prompt covers too. The device
-never goes on under the old key.
+separate history always gets the restore prompt there (from step 7 of §16.12), because the real
+keyring doesn't contain the key it was given. Its counter may be above the real one, which that
+prompt covers too. The device never goes on under the old key.
 
 ### 16.6 Relay
 
@@ -2753,7 +2790,10 @@ verify, it stops as in §16.5. Otherwise a device on a lost key with the same ep
 library again under that key.
 
 A **lower** epoch than the device's own, in a pull or in `key_epoch_stale`, is not a change to
-follow. The relay was restored from before the change (below).
+follow. The relay was restored from before the change (below). A sign-in in place is another matter:
+if another device repaired the relay and changed the key since, the new keyring proves this device's
+key (§16.2), and the device goes on under a number that is the same as its own or lower. It keeps two
+keys with one number, reads with both, and follows the next change from the new number.
 
 **Saving the key.** The session gains the keyring as an optional field. The session file opens only
 with the epoch recorded beside its sealing key, and the two are saved separately (A8, `sync.rs`).
@@ -2763,9 +2803,9 @@ the file. A device fetches the keyring at every start of the sync lanes, which a
 older app dropped.
 
 **A key change during a fetch.** `save_list` compares a fetched list with the session as it is when
-the list is saved. No key changes today. With rotation, a list fetched before the device adopted a
-new key would be refused as one with the wrong epoch, "Ask whoever runs the Relay". It has to be
-fetched again instead (step 6 of §16.12).
+the list is saved. A list fetched before the device adopted a
+new key would be refused as one with the wrong epoch, "Ask whoever runs the Relay". It is fetched
+again instead, once.
 
 **Unsent changes** are sealed when they are captured (`outbox.rs`). In every cycle, **before**
 anything new is captured, the device tests each unacknowledged entry's data-key wrap with the
@@ -2920,6 +2960,8 @@ place of the trust-model test of §15.13.
    in place goes on if the key is the one the device has, or if the new keyring proves the
    device's key (§16.2). Otherwise, and when the relay's epoch is lower than the device's (§16.9),
    sync stops, keeps every key, sends nothing and says that this computer needs a newer YapStack.
+   It also stops there if the list brings back a removed device (§7.4). Only an older or different
+   list under a key that is the device's own or proven gets the prompt of §7.4 (§16.2).
    This covers only a device that is still signed in. On a signed-out one the restore prompt of
    §7.4 stays as it is: signing out has already deleted that device's keys. It also stays on a
    signed-in device at epoch 0 that holds no earlier key, and only there: it has no newer key to
@@ -2936,9 +2978,16 @@ place of the trust-model test of §15.13.
    to update, and the prompt is its only way out. Tested with a device that step 6 stopped after a
    restore and another key change: after the update it accepts, changes the key and syncs again,
    and loses nothing.
+   The prompt MUST also appear on a signed-in device when the list brings back a device this one saw
+   removed. It names that device and needs the separate confirmation of §7.4; nothing accepts it
+   automatically. A removed computer that is approved again keeps its key, so a device that slept
+   through that and a key change gets here honestly. Step 6 only stops it: it keeps its keys and
+   sends nothing.
    **Open, to decide in this step:** whether the prompt also appears when the new keyring is missing
    or doesn't open. §16.2 reads that way, because the proof is missing there too. Step 6 says that
    the earlier keys can't be opened and to ask whoever runs the relay.
+   **Also open:** whether `hold` must cover accepting an older or different list under the same key
+   (§16.2) too.
    **First, someone checks §16.4 against Thormarker's paper**: that it covers this construction,
    and that its result carries over to `Npsk0`.
 

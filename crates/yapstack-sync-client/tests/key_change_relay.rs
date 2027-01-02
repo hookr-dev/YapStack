@@ -6,24 +6,24 @@
 //! can. How to run it is in docs/DEVELOPMENT.md; without a relay nothing here runs.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use base64::Engine as _;
 use tempfile::TempDir;
 use uuid::Uuid;
 use yapstack_common::sync::{KEY_EPOCH_HEADER, SYNC_CAPABILITY_HEADER};
-use yapstack_crypto::fingerprint::DeviceFingerprint;
 use yapstack_sync::crypto::ChangesetCipher;
 use yapstack_sync::outbox::{self, DrainReport};
 use yapstack_sync::transport::{HttpTransport, SyncTransport};
 use yapstack_sync::{CrsqlDb, CRSQLITE_ENGINE_VERSION, SYNC_SCHEMA_VERSION};
 use yapstack_sync_client::cache::cred_cache;
-use yapstack_sync_client::key_follow::{
-    follow_key_change, FollowError, Followed, RemovedDevices, SavedLists,
+use yapstack_sync_client::key_follow::{FollowError, Followed};
+use yapstack_sync_client::saved_list::{
+    follow_with_saved_lists, persist_account_anchor, save_followed_list,
 };
 use yapstack_sync_client::secrets::{SecretStore, SessionStore};
 use yapstack_sync_client::session_file::*;
+use yapstack_sync_client::sign_in::{login_begin, login_finish};
 use yapstack_sync_client::status::expire_session_terminally;
 use yapstack_sync_client::test_support::proxy::{At, Proxy};
 use yapstack_sync_client::test_support::test_device::TestDevice;
@@ -68,7 +68,6 @@ struct Computer {
     store: Store,
     db: CrsqlDb,
     proxy: Proxy,
-    lists: Mutex<SavedLists>,
     _dir: TempDir,
 }
 
@@ -91,14 +90,11 @@ impl Computer {
         let mut session = session.clone();
         session.server_url.clone_from(&proxy.url);
         store.store_session_to_store(&session).unwrap();
+        persist_account_anchor(&store, &session).unwrap();
         Self {
             store,
             db,
             proxy,
-            lists: Mutex::new(SavedLists {
-                counter: session.roster_counter,
-                removed: RemovedDevices::Nobody,
-            }),
             _dir: dir,
         }
     }
@@ -134,33 +130,30 @@ impl Computer {
     async fn follow(&self) -> Result<Followed, FollowError> {
         // The cache is one for each process, and here every computer is in the same one.
         *cred_cache().write().unwrap() = Default::default();
-        let followed = follow_key_change(&self.store, |_| {
-            let lists = self.lists.lock().unwrap();
-            Ok(SavedLists {
-                counter: lists.counter,
-                removed: match &lists.removed {
-                    RemovedDevices::Nobody => RemovedDevices::Nobody,
-                    RemovedDevices::These(d) => RemovedDevices::These(d.clone()),
-                },
-            })
-        })
-        .await?;
-        if let Followed::Current(_, list) | Followed::Changed(_, list) = &followed {
-            self.lists.lock().unwrap().counter = i64::try_from(list.counter).unwrap();
+        let mut followed = follow_with_saved_lists(&self.store).await?;
+        if let Followed::Current(s, list) | Followed::Changed(s, list) = &mut followed {
+            save_followed_list(&self.store, s, list).unwrap();
         }
         Ok(followed)
     }
 
     /// Push and pull with the keys it has now. Only [`Self::cycle`] checks what was sent: where
     /// a test calls this itself, the push fails, there is nothing to send, or no key has changed.
-    async fn exchange(&self, every_key: bool) -> DrainReport {
+    async fn exchange(&self) -> DrainReport {
         let s = self.session();
-        self.proxy
-            .set_header(KEY_EPOCH_HEADER, &s.epoch.to_string());
-        let mut cipher = current_key_only(&s).with_older_keys(s.keyring().unwrap());
-        if every_key {
-            cipher = cipher.with_every_key();
-        }
+        self.exchange_as(s.epoch).await
+    }
+
+    /// The same, and the relay is told `epoch`.
+    async fn exchange_as(&self, epoch: u32) -> DrainReport {
+        let s = self.session();
+        let cipher = current_key_only(&s).with_older_keys(s.keyring().unwrap());
+        self.exchange_with(cipher, epoch).await
+    }
+
+    async fn exchange_with(&self, cipher: ChangesetCipher, epoch: u32) -> DrainReport {
+        let s = self.session();
+        self.proxy.set_header(KEY_EPOCH_HEADER, &epoch.to_string());
         outbox::drain_once(
             self.db.conn(),
             &cipher,
@@ -175,13 +168,12 @@ impl Computer {
 
     /// One cycle of the sync loop. Returns whether the key changed.
     async fn cycle(&self) -> bool {
-        let changed = match self.follow().await {
-            Ok(Followed::Changed(..)) => true,
-            Ok(_) => false,
-            Err(e) => panic!("{e:?}"),
-        };
+        let followed = self.follow().await.unwrap_or_else(|e| panic!("{e:?}"));
+        let changed = matches!(followed, Followed::Changed(..));
         let before = self.relay().completeness().await.unwrap();
-        let report = self.exchange(true).await;
+        let report = self
+            .exchange_with(followed.cipher().unwrap(), self.session().epoch)
+            .await;
         assert!(report.first_transport_error().is_none(), "{report:?}");
         self.sent_under_its_key_alone(before.max_changeset_seq)
             .await;
@@ -309,7 +301,7 @@ async fn unsent_notes_survive_three_changes_while_away() {
     // Sealed already when the relay goes out of reach.
     b.write("unsent");
     b.proxy.lose("POST /sync/push", At::Request);
-    assert!(b.exchange(false).await.push_error.is_some());
+    assert!(b.exchange().await.push_error.is_some());
     assert_eq!(b.waiting_to_be_sent(), 1);
 
     for _ in 0..3 {
@@ -334,7 +326,7 @@ async fn a_push_that_arrived_without_an_answer_is_harmless() {
     let (a, b) = (account.computer().await, account.computer().await);
     b.write("sent twice");
     b.proxy.lose("POST /sync/push", At::Answer);
-    assert!(b.exchange(false).await.push_error.is_some());
+    assert!(b.exchange().await.push_error.is_some());
     assert_eq!(b.waiting_to_be_sent(), 1);
     account.client.change_key().await.unwrap();
     assert!(b.cycle().await);
@@ -354,7 +346,7 @@ async fn a_change_between_the_check_and_the_push_sends_nothing_under_the_old_key
     assert!(is_current(b.follow().await));
     account.client.change_key().await.unwrap();
     b.write("late");
-    let report = b.exchange(true).await;
+    let report = b.exchange().await;
     assert!(report.push_error.is_some(), "{report:?}");
     assert_eq!(b.waiting_to_be_sent(), 1, "it is kept");
     a.cycle().await;
@@ -406,7 +398,7 @@ async fn a_removed_computer_gets_no_new_key() {
         matches!(refused, FollowError::Unauthorized | FollowError::NotAllowed),
         "{refused:?}"
     );
-    let report = gone.exchange(false).await;
+    let report = gone.exchange().await;
     assert!(report.pull_error.is_some(), "{report:?}");
     assert!(gone.notes().is_empty());
     assert!(same_key(&gone.session(), &before));
@@ -418,14 +410,13 @@ async fn a_removed_computer_gets_no_new_key() {
 async fn a_change_that_brings_back_a_removed_device_is_refused() {
     let mut account = Account::new().await;
     let (a, back) = (account.computer().await, account.computer().await);
-    let list = account.client.current_list().await.unwrap();
-    let listed = list
-        .devices
-        .iter()
-        .find(|d| d.client_id == back.session().client_id)
-        .unwrap();
-    let key = B64.decode(&listed.ed25519_pub).unwrap().try_into().unwrap();
-    a.lists.lock().unwrap().removed = RemovedDevices::These(vec![DeviceFingerprint::of(&key)]);
+    a.cycle().await;
+    let gone = back.session();
+    account.client.remove(gone.client_id).await.unwrap();
+    a.cycle().await;
+    // Approved again, with the key it had, while the computer is away.
+    let again = TestDevice::sign_in_again(&gone, PASSWORD).await.unwrap();
+    account.client.approve(&again.session).await.unwrap();
     let before = a.session();
     account.client.change_key().await.unwrap();
     assert_eq!(
@@ -443,18 +434,18 @@ async fn a_computer_that_cant_follow_holds_the_change_up_and_loses_nothing() {
     let mut account = Account::new().await;
     let (a, old) = (account.computer().await, account.computer().await);
     old.proxy.set_header(SYNC_CAPABILITY_HEADER, "1");
-    old.exchange(false).await;
+    old.exchange().await;
     let refused = account.client.change_key().await.unwrap_err();
     assert!(refused.contains("sync_capability_blocked"), "{refused}");
     old.write("still in sync");
-    old.exchange(false).await;
+    old.exchange().await;
     a.cycle().await;
     assert_eq!(a.notes(), ["still in sync"]);
     assert_eq!(a.epochs(), [0]);
 
     // Updated: its next pull says so.
     old.proxy.set_header(SYNC_CAPABILITY_HEADER, "2");
-    old.exchange(false).await;
+    old.exchange().await;
     account.client.change_key().await.unwrap();
     assert!(a.cycle().await);
 }
@@ -478,7 +469,7 @@ async fn notes_that_arrive_before_their_key_come_back_by_themselves() {
 
     let held = new.proxy.hold("GET /sync/pull", At::Request);
     let client = &mut account.client;
-    let (report, ()) = tokio::join!(new.exchange(false), async {
+    let (report, ()) = tokio::join!(new.exchange(), async {
         let held = tokio::task::spawn_blocking(move || {
             held.wait(SOON).unwrap();
             held
@@ -507,7 +498,7 @@ async fn unsent_notes_survive_a_sign_in_that_ran_out_and_two_changes() {
     let (a, b) = (account.computer().await, account.computer().await);
     b.write("unsent");
     b.proxy.lose("POST /sync/push", At::Request);
-    assert!(b.exchange(false).await.push_error.is_some());
+    assert!(b.exchange().await.push_error.is_some());
     *cred_cache().write().unwrap() = Default::default();
     expire_session_terminally(&b.store);
     assert!(b.session().refresh_token.is_none());
@@ -532,4 +523,90 @@ async fn unsent_notes_survive_a_sign_in_that_ran_out_and_two_changes() {
     b.cycle().await;
     assert_eq!(a.notes(), b.notes());
     assert_eq!(a.notes().len(), 4);
+}
+
+impl Computer {
+    /// Signed in again over the sign-in it has, as the app does it.
+    async fn sign_in_in_place(&self, email: &str, password: &str) -> Result<Session, String> {
+        *cred_cache().write().unwrap() = Default::default();
+        login_begin(&self.store, self.proxy.url.clone(), email.into()).await?;
+        login_finish(&self.store, || "computer".into(), password.into(), || ()).await
+    }
+}
+
+/// A relay was restored, and another computer that accepted that has changed the key since. This
+/// one slept on a key the restored relay never had. The password sign-in in place takes the new
+/// key, because the new keyring has this one's, whatever their numbers are.
+#[tokio::test]
+#[ignore = "needs a relay"]
+async fn a_computer_on_a_lost_key_goes_on_after_a_sign_in_in_place() {
+    const LOST: [u8; 32] = [0x55; 32];
+    for lost_number in [5, 4] {
+        let mut account = Account::new().await;
+        let (a, b) = (account.computer().await, account.computer().await);
+        for n in 0..2 {
+            account.client.change_key().await.unwrap();
+            a.write(&format!("before {n}"));
+            a.cycle().await;
+            b.cycle().await;
+        }
+
+        let mut lost = b.session();
+        let mut keyring = lost.keyring().unwrap();
+        keyring.add(2, &lost.vault_key().unwrap());
+        lost.set_keyring(&keyring);
+        (lost.vault_key_b64, lost.epoch) = (B64.encode(LOST), lost_number);
+        b.store.store_session_to_store(&lost).unwrap();
+        persist_account_anchor(&b.store, &lost).unwrap();
+        // One note reached the relay under the lost key, and one is still to be sent.
+        b.write("sent under the lost key");
+        let sent = b.exchange_as(2).await;
+        assert!(sent.push_error.is_none(), "{sent:?}");
+        b.write("unsent");
+        b.proxy.lose("POST /sync/push", At::Request);
+        assert!(b.exchange_as(2).await.push_error.is_some());
+        a.cycle().await;
+        assert_eq!(a.unreadable(), 1);
+
+        // Without proof it stays as it is.
+        account.client.change_key().await.unwrap();
+        assert!(matches!(
+            b.follow().await.err(),
+            Some(FollowError::RelayWentBack { .. })
+        ));
+        let before = b.session();
+        let refused = b.sign_in_in_place(&account.email, PASSWORD).await.err();
+        assert_eq!(
+            refused.as_deref(),
+            Some(yapstack_sync_client::saved_list::OTHER_KEY_IN_PLACE)
+        );
+        assert!(same_key(&b.session(), &before) && b.epochs() == [lost_number, 2, 1, 0]);
+
+        // The next change puts the lost key in the keyring, as an accepted restore will.
+        let client = &mut account.client.session;
+        let mut keyring = client.keyring().unwrap();
+        keyring.add(lost_number, &LOST);
+        client.set_keyring(&keyring);
+        client.epoch = 3;
+        account.client.change_key().await.unwrap();
+        let served = account.client.session.epoch;
+        assert_eq!(served, 4, "lower than the lost one or the same");
+        let signed_in = b.sign_in_in_place(&account.email, PASSWORD).await.unwrap();
+        assert!(same_key(&signed_in, &account.client.session));
+        assert!(same_key(&b.session(), &account.client.session));
+
+        a.cycle().await;
+        assert!(!b.cycle().await, "the sign-in brought the key");
+        assert_eq!((b.waiting_to_be_sent(), b.unreadable()), (0, 0));
+        a.cycle().await;
+        assert_eq!((a.notes(), a.unreadable()), (b.notes(), 0));
+        assert_eq!(a.notes().len(), 4);
+
+        // It gets the number 5, which the first lost key had too.
+        account.client.change_key().await.unwrap();
+        b.write("after another change");
+        assert!(b.cycle().await && a.cycle().await);
+        assert_eq!(a.notes(), b.notes());
+        assert_eq!(a.notes().len(), 5);
+    }
 }
