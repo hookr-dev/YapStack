@@ -536,6 +536,10 @@ fn merge_waits_out_a_concurrent_writer_instead_of_failing() {
         .query_row("SELECT crsql_as_crr('kv')", [], |_| Ok(()))
         .unwrap();
 
+    // Makes the queue's table now. Otherwise the merge makes it, and waits for the writer there
+    // instead of where its own transaction begins.
+    replay_pending(dst.conn()).unwrap();
+
     // The app's writer holds the write lock for a beat, then commits.
     let writer_path = path.clone();
     let (lock, locked) = std::sync::mpsc::channel();
