@@ -1546,10 +1546,11 @@ fn changes_the_relay_lost_go_back_only_under_the_accounts_key() {
     ] {
         let (this, _, relay) = running(normal());
         let here = CrsqlDb::open(&this.library).unwrap();
-        add_tag(&here, "lost", "Lost");
         let sent = || relay.lock().unwrap().changes.len();
-        cycle_until("sent", || sent() > 0 && up_to_date());
-        let (before, checks) = (sent(), key_checks(&relay).len());
+        let before = sent();
+        add_tag(&here, "lost", "Lost");
+        cycle_until("sent", || sent() > before && up_to_date());
+        let checks = key_checks(&relay).len();
 
         {
             let mut relay = relay.lock().unwrap();
@@ -1562,7 +1563,8 @@ fn changes_the_relay_lost_go_back_only_under_the_accounts_key() {
         }
         add_tag(&here, "new", "New");
         if stop.is_none() {
-            cycle_until("sent back", || sent() > before && up_to_date());
+            // The new tag, and what was lost.
+            cycle_until("sent back", || sent() > 1 && up_to_date());
             assert_eq!(key_checks(&relay).len(), checks + 1);
         } else {
             cycle_until("stopped", || key_stop().is_some());
@@ -1572,6 +1574,38 @@ fn changes_the_relay_lost_go_back_only_under_the_accounts_key() {
         assert_eq!(key_stop(), stop);
         assert_eq!(DRAIN_HEALTH.get(), DrainHealth::Ok);
     }
+}
+
+/// The keys are compared at once then, and that the sending back has to wait is no failed turn:
+/// with the failed question after it, it isn't the second in a row.
+#[test]
+fn waiting_to_send_back_what_the_relay_lost_is_short_and_no_error() {
+    let (this, _, relay) = running(normal());
+    let here = CrsqlDb::open(&this.library).unwrap();
+    let sent = || relay.lock().unwrap().changes.len();
+    let before = sent();
+    add_tag(&here, "lost", "Lost");
+    cycle_until("sent", || sent() > before && up_to_date());
+    // Until no wake is left from before, so that only the loop itself can hurry.
+    std::thread::sleep(Duration::from_secs(1));
+    let checks = key_checks(&relay).len();
+    {
+        let mut relay = relay.lock().unwrap();
+        relay.changes.clear();
+        relay.keys = [key_answer("503 Service Unavailable", ""), right_key()].into();
+    }
+    add_tag(&here, "new", "New");
+    wait_until("sent back", || {
+        assert_eq!(DRAIN_HEALTH.get(), DrainHealth::Ok);
+        sent() > 1 && up_to_date()
+    });
+    let asked = key_checks(&relay);
+    assert_eq!(asked.len(), checks + 2);
+    let relay = relay.lock().unwrap();
+    let pulls = relay.asked.iter().filter(|a| a.path == "/sync/pull");
+    let met = pulls.map(|a| a.at).filter(|at| *at < asked[checks]).max();
+    let waited = asked[checks] - met.unwrap();
+    assert!(waited < Duration::from_secs(2), "{waited:?}");
 }
 
 /// The list read that runs every 15 minutes finds a list another key signed. No page says so.
