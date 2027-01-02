@@ -16,7 +16,7 @@ use base64::Engine as _;
 use crate::cache::{cred_cache, load_session, STORAGE_UNREADABLE};
 use crate::device_list::*;
 use crate::key_follow::{follow_key_change, FollowError, Followed, RemovedDevices, SavedLists};
-use crate::key_stop::{clear_key_stop, key_stop, note_not_followed, KeyStopKind};
+use crate::key_stop::{key_stop, note_key_confirmed, note_not_followed, KeyStopKind};
 use crate::recovery_record::note_joined;
 use crate::relay::{http_get_roster, refusal_code};
 use crate::remembered::*;
@@ -166,6 +166,25 @@ fn check_saved_key(
     }
 }
 
+/// Whether the key of `s`, or an earlier one in `served`, is known from another account: from its
+/// anchor, forgotten or not, or from the sign-in `live`. Each account has keys of its own, so that is
+/// never right (CRYPTO_SPEC §16.2).
+fn has_key_of_another_account(
+    anchors: &[AccountAnchor],
+    live: Option<&Session>,
+    s: &Session,
+    served: &Keyring,
+) -> bool {
+    let own = list_key(s);
+    anchors
+        .iter()
+        .map(|a| (a.tenant_id, a.list_key.clone()))
+        .chain(live.map(|l| (l.tenant_id, list_key(l))))
+        .filter(|(tenant, _)| *tenant != s.tenant_id)
+        .filter_map(|(_, key)| key)
+        .any(|key| own.as_ref() == Some(&key) || holds(served, &key))
+}
+
 /// At start, on a signed-in install: give the account's anchors the key of the session, if an
 /// earlier version saved them without one.
 pub fn fill_list_key(store: &impl SessionStore) -> Result<(), String> {
@@ -249,7 +268,7 @@ fn forgotten_matches(a: &AccountAnchor, s: &Session) -> bool {
         || salt(&a.salt_enc_b64).is_some_and(|v| Some(v) == salt(&s.salt_enc_b64))
 }
 
-fn members_of(roster: &SignedRoster) -> Vec<AnchorMember> {
+pub(crate) fn members_of(roster: &SignedRoster) -> Vec<AnchorMember> {
     roster
         .devices
         .iter()
@@ -346,8 +365,9 @@ pub fn store_anchor(
     store_anchor_with(store, s, roster, &[])
 }
 
-/// `also_removed` were on lists saved for other accounts or under other spellings.
-fn store_anchor_with(
+/// `also_removed` were on other lists this install took: saved for other accounts or under other
+/// spellings, or staged by a pairing. Those on `roster` don't count as removed.
+pub(crate) fn store_anchor_with(
     store: &impl SecretStore,
     s: &Session,
     roster: Option<&SignedRoster>,
@@ -476,13 +496,33 @@ pub fn saved_lists(store: &impl SecretStore, s: &Session) -> Result<SavedLists, 
     if anchors.is_empty() {
         return Err("nothing is saved about the account's device lists".to_string());
     }
-    let removed = still_removed(&anchors, s)?
+    let removed = still_removed(&anchors, s)?;
+    to_compare(&anchors, s, &removed)
+}
+
+/// The same for a pairing that waits for Yes (CRYPTO_SPEC §15.4). Its first list came from the
+/// other device, so there may be no anchor, and it has taken no list, so every removed device
+/// counts.
+pub(crate) fn saved_lists_for_pairing(
+    store: &impl SecretStore,
+    s: &Session,
+) -> Result<SavedLists, String> {
+    let anchors = load_anchors(store, &s.server_url, &s.email)?;
+    to_compare(&anchors, s, &removed_devices(&anchors))
+}
+
+fn to_compare(
+    anchors: &[AccountAnchor],
+    s: &Session,
+    removed: &[AnchorMember],
+) -> Result<SavedLists, String> {
+    let removed = removed
         .iter()
         .map(|d| d.fingerprint.parse())
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| "a saved removed device can't be read".to_string())?;
     Ok(SavedLists {
-        counter: saved_of_account(&anchors, s).counter,
+        counter: saved_of_account(anchors, s).counter,
         removed: if removed.is_empty() {
             RemovedDevices::Nobody
         } else {
@@ -532,7 +572,7 @@ impl NotSaved {
     }
 }
 
-const CHANGED_MEANWHILE: &str = "The sign-in changed meanwhile. Try again.";
+pub(crate) const CHANGED_MEANWHILE: &str = "The sign-in changed meanwhile. Try again.";
 
 /// Compare a verified list with what is saved at this moment and save it, in one step under
 /// the session lock. `account` is the session whose key the list was checked with. Returns the
@@ -735,7 +775,7 @@ pub fn save_followed_list(
     let (now, result) = save_list(store, session, roster, &fingerprint, ListSource::Served)?;
     *session = now;
     result.map_err(NotSaved::while_signed_in)?;
-    clear_key_stop();
+    note_key_confirmed();
     Ok(())
 }
 
@@ -959,20 +999,10 @@ pub fn store_signed_in(
         .load_session_from_store()?
         .filter(|s| is_account(s, &session.server_url, &session.email));
     let served = session.keyring()?;
-    // Each account has keys of its own, so one that is known from another account is never right.
-    let known_keys = anchors
-        .iter()
-        .map(|a| (a.tenant_id, a.list_key.clone()))
-        .chain(live.iter().map(|s| (s.tenant_id, list_key(s))));
-    for (tenant, key) in known_keys {
-        let taken = |key: String| Some(&key) == list_key(session).as_ref() || holds(&served, &key);
-        if tenant != session.tenant_id && key.is_some_and(taken) {
-            return Err(LIST_OF_ANOTHER_ACCOUNT.to_string());
-        }
+    if has_key_of_another_account(&anchors, live.as_ref(), session, &served) {
+        return Err(LIST_OF_ANOTHER_ACCOUNT.to_string());
     }
-    let holds_newer_keys = live
-        .as_ref()
-        .is_some_and(|s| s.epoch > 0 || s.keyring_b64.is_some());
+    let holds_newer_keys = live.as_ref().is_some_and(Session::holds_newer_keys);
     if let Some(s) = live.as_ref().filter(|_| holds_newer_keys) {
         // Compared with the sign-in itself, because the person can have forgotten its anchor.
         let known = list_key(s);
@@ -1017,7 +1047,7 @@ pub fn store_signed_in(
         note_added(store, &stored, before.as_deref(), &members_of(roster))?;
         after();
         clear_refusals(store, &stored.server_url, &stored.email)?;
-        clear_key_stop();
+        note_key_confirmed();
         return Ok(stored);
     }
     let settled: Vec<Uuid> = anchors
@@ -1098,7 +1128,7 @@ pub fn store_signed_in(
     after();
     // A new sign-in is a new request to join (CRYPTO_SPEC §15.10).
     clear_refusals(store, &stored.server_url, &stored.email)?;
-    clear_key_stop();
+    note_key_confirmed();
     Ok(stored)
 }
 
@@ -1125,6 +1155,8 @@ fn keep_keys_of(new: &mut Session, live: &Session) -> Result<(), String> {
 pub enum PairedAccountRefused {
     /// A saved anchor at this address and email names another account (CRYPTO_SPEC §15.4).
     OtherAccount,
+    /// The vault key or an earlier one is known from another account (§16.2).
+    KeyOfAnotherAccount,
     /// The salt or the vault key isn't the saved one.
     Mismatch,
     List(ListRefused),
@@ -1134,11 +1166,13 @@ pub enum PairedAccountRefused {
 /// its address and email, as they are now. The caller holds `session_store_lock`, so this
 /// compares with the anchor as it was before the caller writes anything.
 ///
+/// - A key known from another account stops it, also from a forgotten one. This comes first, because
+///   forgetting an account can't help there.
 /// - An anchor that isn't forgotten counts. If it names another tenant, pairing stops.
 /// - A forgotten anchor counts only for its own tenant (the list from a grant always names
 ///   the real tenant, so the first-list case doesn't arise).
-/// - For an anchor that counts: the salt and the vault key are the same (§16.2), and the list
-///   isn't older or different at the same counter.
+/// - For an anchor that counts: the salt is the same, the vault key is the same or its key is one of
+///   the session's earlier keys (§16.2), and the list isn't older or different at the same counter.
 /// - A device that any anchor saw removed, forgotten or not, may not come back. This
 ///   device's own key is a recovery, not a threat.
 pub fn check_paired_account_locked(
@@ -1148,6 +1182,12 @@ pub fn check_paired_account_locked(
 ) -> Result<(), PairedAccountRefused> {
     let anchors = load_anchors(store, &session.server_url, &session.email)
         .map_err(|_| PairedAccountRefused::Mismatch)?;
+    let earlier = session
+        .keyring()
+        .map_err(|_| PairedAccountRefused::Mismatch)?;
+    if has_key_of_another_account(&anchors, None, session, &earlier) {
+        return Err(PairedAccountRefused::KeyOfAnotherAccount);
+    }
     if anchors
         .iter()
         .any(|a| !a.forgotten && a.tenant_id != session.tenant_id)
@@ -1159,7 +1199,7 @@ pub fn check_paired_account_locked(
     for a in anchors.iter().filter(|a| a.tenant_id == session.tenant_id) {
         let salt_differs =
             a.salt_enc_b64.is_some() && salt(&a.salt_enc_b64) != salt(&session.salt_enc_b64);
-        if salt_differs || check_key(a, session, &Keyring::new()).is_err() {
+        if salt_differs || check_key(a, session, &earlier).is_err() {
             return Err(PairedAccountRefused::Mismatch);
         }
         saved.include(a.roster_counter, a.roster_fingerprint.as_deref());
@@ -1495,6 +1535,124 @@ mod tests {
         }
     }
 
+    /// A pairing that waits for Yes has taken no list, so a device on the saved one counts as
+    /// removed too, if it was removed before.
+    #[test]
+    fn a_waiting_pairing_compares_with_every_removed_device() {
+        let store = Flaky::default();
+        let (s, list) = signed(3, &[1, 2]);
+        let nothing_saved = saved_lists_for_pairing(&store, &s).unwrap();
+        assert_eq!(nothing_saved.counter, 3);
+        assert!(matches!(nothing_saved.removed, RemovedDevices::Nobody));
+
+        store_anchor(&store, &s, Some(&list)).unwrap();
+        let name = anchor_names(&s.server_url, &s.email).remove(0);
+        let mut a: AccountAnchor =
+            serde_json::from_str(&store.get(&name).unwrap().unwrap()).unwrap();
+        let gone = members_of(&signed(1, &[2]).1).remove(0);
+        a.removed = vec![gone.clone()];
+        store
+            .set(&name, &serde_json::to_string(&a).unwrap())
+            .unwrap();
+        let RemovedDevices::These(removed) = saved_lists_for_pairing(&store, &s).unwrap().removed
+        else {
+            panic!("a device was removed");
+        };
+        assert_eq!(removed, [gone.fingerprint.parse().unwrap()]);
+        let signed_in = saved_lists(&store, &s).unwrap();
+        assert!(matches!(signed_in.removed, RemovedDevices::Nobody));
+    }
+
+    /// What a pairing checks, and then saves after Yes. Nobody is signed in.
+    fn pairs(store: &Flaky, (s, list): &NewSignIn) -> Result<(), PairedAccountRefused> {
+        check_paired_account_locked(store, s, list)?;
+        store_anchor(store, s, Some(list)).unwrap();
+        Ok(())
+    }
+
+    /// One saved key that the keyring doesn't prove is enough to stop, in either order.
+    #[test]
+    fn a_pairing_needs_the_proof_for_every_saved_key() {
+        let _turn = empty_cache();
+        let other = Some(B64.encode([1; 32]));
+        for unproven_first in [false, true] {
+            let store = Flaky::default();
+            pairs(&store, &signed(5, &[1, 2])).unwrap();
+            saved_under_another_spelling(&store, 4, |_| ());
+            let new = signed_with([6; 32], 1, &[(0, 9)], 6, &[1, 2]);
+            let (s, list) = &new;
+            assert_eq!(check_paired_account_locked(&store, s, list), Ok(()));
+
+            let name = &anchor_names(&s.server_url, &s.email)[usize::from(!unproven_first)];
+            let mut a: AccountAnchor =
+                serde_json::from_str(&store.get(name).unwrap().unwrap()).unwrap();
+            a.list_key = other.clone();
+            store
+                .set(name, &serde_json::to_string(&a).unwrap())
+                .unwrap();
+            assert_eq!(pairs(&store, &new), Err(PairedAccountRefused::Mismatch));
+        }
+    }
+
+    /// A proven key says nothing about the list that comes with it.
+    #[test]
+    fn a_pairing_with_a_proven_key_and_an_older_list_stops() {
+        let _turn = empty_cache();
+        let store = Flaky::default();
+        pairs(&store, &signed(5, &[1, 2])).unwrap();
+        let new = |counter| signed_with([6; 32], 1, &[(0, 9)], counter, &[1, 2]);
+        for (counter, why) in [(4, ListRefused::Older), (5, ListRefused::Different)] {
+            let told = pairs(&store, &new(counter));
+            assert_eq!(told, Err(PairedAccountRefused::List(why)));
+        }
+        pairs(&store, &new(6)).unwrap();
+    }
+
+    /// CRYPTO_SPEC §16.2: a removed computer (3) added this one (1) with an account of its making.
+    /// Then the person pairs with their own computer (2), or signs in with the password.
+    #[test]
+    fn after_a_removed_computer_added_this_one_the_real_account_is_checked() {
+        let _turn = empty_cache();
+        use ListRefused::{BringsBackRemoved, Older, OtherKey};
+        let own_key = || signed_with([7; 32], 1, &[(0, 9)], 6, &[1, 2, 3]);
+        let with_it = || signed(6, &[1, 2, 3]);
+        let without_it = || signed(6, &[1, 3]);
+        // The made-up account, the counter of the real list, why it stops, and whether the person
+        // must confirm separately.
+        type Case = (fn() -> NewSignIn, u64, Option<(ListRefused, bool)>);
+        let cases: [Case; 6] = [
+            (own_key, 5, Some((OtherKey, true))),
+            (own_key, 9, Some((OtherKey, true))),
+            (with_it, 5, Some((Older, false))),
+            (with_it, 9, None),
+            (without_it, 5, Some((Older, true))),
+            (without_it, 9, Some((BringsBackRemoved, true))),
+        ];
+        for (n, (made_up, counter, stop)) in cases.into_iter().enumerate() {
+            let store = Flaky::default();
+            pairs(&store, &signed(4, &[1, 2])).unwrap();
+            pairs(&store, &made_up()).unwrap();
+            let real = signed_with(K5, 1, &[(0, 9)], counter, &[1, 2]);
+            let Some((why, separately)) = stop else {
+                let (s, list) = &real;
+                assert_eq!(check_paired_account_locked(&store, s, list), Ok(()));
+                takes(&store, &real).unwrap();
+                sign_out(&store);
+                continue;
+            };
+            let refused = match why {
+                OtherKey => PairedAccountRefused::Mismatch,
+                why => PairedAccountRefused::List(why),
+            };
+            assert_eq!(pairs(&store, &real), Err(refused), "case {n}");
+            stops(&store, &real, why.sentence(), true);
+            assert_eq!(accept_refused_list(false).is_err(), separately, "case {n}");
+            accept_refused_list(true).unwrap();
+            takes(&store, &real).unwrap();
+            sign_out(&store);
+        }
+    }
+
     /// The device is on the furthest list this install took, so it doesn't count as removed there.
     /// That holds for a proven key only: with another one the person sees it marked.
     #[test]
@@ -1542,6 +1700,26 @@ mod tests {
                 new.0.tenant_id = Uuid::from_u128(1);
                 stops(&store, &new, LIST_OF_ANOTHER_ACCOUNT, false);
             }
+        }
+    }
+
+    /// Also when only the sign-in knows that key: an earlier version saved the anchor without one.
+    #[test]
+    fn a_key_known_from_the_sign_in_of_another_account_is_never_taken() {
+        let _turn = empty_cache();
+        let store = Flaky::default();
+        takes(&store, &signed(5, &[1])).unwrap();
+        let s = sample_session();
+        let name = &anchor_names(&s.server_url, &s.email)[0];
+        let mut a: AccountAnchor =
+            serde_json::from_str(&store.get(name).unwrap().unwrap()).unwrap();
+        a.list_key = None;
+        store
+            .set(name, &serde_json::to_string(&a).unwrap())
+            .unwrap();
+        for mut new in [signed(6, &[1]), signed_with([6; 32], 1, &[(0, 9)], 6, &[1])] {
+            new.0.tenant_id = Uuid::from_u128(1);
+            stops(&store, &new, LIST_OF_ANOTHER_ACCOUNT, false);
         }
     }
 

@@ -15,10 +15,12 @@ use yapstack_crypto::pairing::{
     self as pc, GrantReply, NewShowing, PairError, PairingCode, Refusal, RelayAddress,
 };
 use yapstack_crypto::roster::SignedRoster;
+use yapstack_crypto::rotation::Keyring;
 use zeroize::Zeroizing;
 
 use crate::cache::load_session;
 use crate::device_list::{sha256_fingerprint, verify_roster_signed};
+use crate::keys::open_served_keyring;
 use crate::pairing::*;
 use crate::pairing_staged::{
     apply_start_rules, has_staged, stage, unix_now, StageRefused, StagedQuestionDto, StagedRecord,
@@ -389,7 +391,7 @@ pub async fn new_flow<S: SessionStore, F: Fn(&Session, &str)>(
     ends_at(6).await;
     let public_key = SigningKey::from_bytes(&seed).verifying_key().to_bytes();
     let checked = check_against_grant(granted.grant(), &finished, client_id, &public_key);
-    let (roster, roster_fingerprint) = match checked {
+    let (roster, roster_fingerprint, earlier) = match checked {
         Ok(ok) => ok,
         Err(why) => {
             end_sign_in(&server_url, &finished.refresh_token).await;
@@ -410,7 +412,7 @@ pub async fn new_flow<S: SessionStore, F: Fn(&Session, &str)>(
         return Err(PairStop::new(NEW_CODE_THERE));
     }
     let email = grant.email.clone();
-    let record = StagedRecord {
+    let mut record = StagedRecord {
         session: Session {
             server_url: server_url.clone(),
             email: email.clone(),
@@ -436,6 +438,7 @@ pub async fn new_flow<S: SessionStore, F: Fn(&Session, &str)>(
         confirmed: false,
         renewed_at: unix_now(),
     };
+    record.session.set_keyring(&earlier);
     // Step 12 ends with the staged record; M6 goes only after it (§15.4).
     ends_at(7).await;
     match stage(app, &record) {
@@ -474,6 +477,8 @@ pub struct PairFinished {
     pub salt_enc: String,
     pub device_list: serde_json::Value,
     pub signature: String,
+    /// The account's earlier keys. Absent at epoch 0.
+    pub wrapped_keyring: Option<String>,
 }
 
 /// The first pause when the relay is busy and doesn't say for how long. Each one after it is twice
@@ -551,13 +556,14 @@ async fn pair_finish(
     serde_json::from_slice(&body).map_err(|_| PairStop::new(NEW_CODE_THERE))
 }
 
-/// §15.7: the relay's sign-in answer against the grant. Any difference stops the pairing.
+/// §15.7: the relay's sign-in answer against the grant. Any difference stops the pairing. Returns
+/// the list, its fingerprint and the account's earlier keys.
 pub fn check_against_grant(
     grant: &pc::Grant,
     finished: &PairFinished,
     client_id: Uuid,
     public_key: &[u8; 32],
-) -> Result<(SignedRoster, String), PairStop> {
+) -> Result<(SignedRoster, String, Keyring), PairStop> {
     let stop = || PairStop::new(NEW_CODE_THERE);
     if finished.tenant_id.as_bytes() != &grant.tenant_id {
         return Err(stop());
@@ -596,7 +602,15 @@ pub fn check_against_grant(
     {
         return Err(stop());
     }
-    Ok((roster, fingerprint))
+    // A new code wouldn't help here, so this says what a sign-in says.
+    let earlier = open_served_keyring(
+        &grant.vault_key,
+        finished.wrapped_keyring.as_deref(),
+        finished.tenant_id,
+        grant.vault_key_epoch,
+    )
+    .map_err(PairStop)?;
+    Ok((roster, fingerprint, earlier))
 }
 
 /// Where N is.

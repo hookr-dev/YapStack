@@ -61,13 +61,12 @@ use tauri::{Emitter, Manager, State};
 use uuid::Uuid;
 
 use yapstack_common::auth::{DevicesResponse, RosterUploadRequest};
+use yapstack_crypto::audio_stream::{AudioIdentity, AudioKeys};
 use yapstack_crypto::roster::{self, RosterDeviceEntry, SignedRoster};
+use yapstack_crypto::CryptoError;
 use yapstack_sync::conversion::live_is_crr_prepared;
-use yapstack_sync::crypto::ChangesetCipher;
 use yapstack_sync::transport::SyncTransport;
-use yapstack_sync::{
-    outbox, transport::HttpTransport, CrsqlDb, CRSQLITE_ENGINE_VERSION, SYNC_SCHEMA_VERSION,
-};
+use yapstack_sync::{outbox, transport::HttpTransport, CrsqlDb};
 use yapstack_sync_client::binding::*;
 pub use yapstack_sync_client::cache::cred_cache_handle;
 use yapstack_sync_client::cache::*;
@@ -75,6 +74,7 @@ use yapstack_sync_client::device_list::*;
 pub use yapstack_sync_client::drain::SyncRuntimeState;
 use yapstack_sync_client::drain::*;
 use yapstack_sync_client::identity::*;
+use yapstack_sync_client::key_check::{key_lets_lanes_run, key_was_refused, keys_compared_again};
 use yapstack_sync_client::key_stop::*;
 use yapstack_sync_client::keys::*;
 use yapstack_sync_client::library::{ad_hoc_conn, fetch_cache_dir};
@@ -901,7 +901,7 @@ fn clear_session() -> Result<(), String> {
     // A signed-out state has no drain; clear any lingering auth-expired/failing health and
     // push-progress so a subsequent sign-in does not inherit a stale status or backlog.
     reset_published_lane_state(None);
-    clear_key_stop();
+    forget_key_state();
     let mut g = cred_cache().write().unwrap_or_else(|e| e.into_inner());
     g.session = None;
     g.loaded = true;
@@ -979,7 +979,7 @@ pub fn start_drain_if_enabled(
     db_service: &crate::db_service::DbServiceState,
 ) {
     let (app, db) = (app.clone(), live_db.to_path_buf());
-    start_saved_sync(live_db, runtime, db_service, move |session, vault_key| {
+    start_saved_sync(live_db, runtime, db_service, move |session| {
         spawn_drain(
             applied_announcer(app.clone()),
             session_running(app.clone()),
@@ -987,8 +987,6 @@ pub fn start_drain_if_enabled(
             db,
             session.server_url,
             session.bearer,
-            vault_key,
-            session.epoch,
             session.tenant_id,
             session.client_id,
         )
@@ -1005,7 +1003,7 @@ fn start_saved_sync(
     live_db: &Path,
     runtime: &SyncRuntimeState,
     db_service: &crate::db_service::DbServiceState,
-    spawn: impl FnOnce(Session, [u8; 32]) -> Result<DrainHandle, String> + Send + 'static,
+    spawn: impl FnOnce(Session) -> Result<DrainHandle, String> + Send + 'static,
 ) {
     let stops_seen = runtime.lock().unwrap_or_else(|e| e.into_inner()).stops;
     let (live_db, runtime, db_service) =
@@ -1062,18 +1060,15 @@ fn start_with_session(
     stops_seen: u64,
     db_service: &crate::db_service::DbServiceState,
     session: Session,
-    spawn: impl FnOnce(Session, [u8; 32]) -> Result<DrainHandle, String>,
+    spawn: impl FnOnce(Session) -> Result<DrainHandle, String>,
 ) {
     if !session.sync_enabled {
         return;
     }
-    let vault_key = match session.vault_key() {
-        Ok(k) => k,
-        Err(e) => {
-            tracing::error!("sync: {e}");
-            return;
-        }
-    };
+    if let Err(e) = session.vault_key() {
+        tracing::error!("sync: {e}");
+        return;
+    }
     // Already-enabled migration (A3): if this device is enabled but the live DB is not
     // yet CRR (old copy architecture, or enabled before this build), run the cutover
     // ONCE now — same backup + rollback discipline as the Enable button.
@@ -1111,7 +1106,7 @@ fn start_with_session(
         tracing::error!("sync: account-binding reconcile failed at boot; drain not started: {e}");
         return;
     }
-    match spawn(session, vault_key) {
+    match spawn(session) {
         Ok(handle) => rt.drain = Some(handle),
         Err(e) => tracing::error!("sync: drain spawn failed at boot: {e}"),
     }
@@ -1147,8 +1142,6 @@ fn spawn_drain(
     sync_db: PathBuf,
     server_url: String,
     bearer: String,
-    vault_key: [u8; 32],
-    epoch: u32,
     tenant_id: Uuid,
     client_id: Uuid,
 ) -> Result<DrainHandle, String> {
@@ -1158,22 +1151,11 @@ fn spawn_drain(
         announce,
         move || {
             let (sync_db, server_url, bearer) = audio;
-            spawn_audio_uploader(
-                session_running,
-                app_audio,
-                sync_db,
-                server_url,
-                bearer,
-                vault_key,
-                epoch,
-                tenant_id,
-            )
+            spawn_audio_uploader(session_running, app_audio, sync_db, server_url, bearer)
         },
         sync_db,
         server_url,
         bearer,
-        vault_key,
-        epoch,
         tenant_id,
         client_id,
     )
@@ -1411,6 +1393,16 @@ fn publish_audio_lane_to(
     });
 }
 
+/// What the saved sign-in encrypts recordings with.
+fn saved_seal_context() -> Option<yapstack_sync::audio::AudioSealContext> {
+    let session = load_session().ok()??;
+    Some(yapstack_sync::audio::AudioSealContext {
+        vault_key: session.vault_key().ok()?,
+        tenant_id: *session.tenant_id.as_bytes(),
+        epoch: session.epoch,
+    })
+}
+
 /// Spawn the audio-upload lane on its own OS thread with a current-thread runtime (the
 /// `rusqlite::Connection` and the `!Send` `drain_one` future never leave it — same pattern
 /// as the changeset drain). At start it sweeps orphaned seal temps (A3), re-arms crashed +
@@ -1419,18 +1411,14 @@ fn publish_audio_lane_to(
 /// counts to the status cell. It NEVER refreshes the token itself — it reloads the bearer
 /// the changeset drain persisted when it is near expiry (two independent refreshers would
 /// race reuse-detection, T009).
-#[allow(clippy::too_many_arguments)]
 fn spawn_audio_uploader(
     session_running: impl Fn() -> bool + Send + 'static,
     app_audio: Option<PathBuf>,
     sync_db: PathBuf,
     server_url: String,
     bearer: String,
-    vault_key: [u8; 32],
-    epoch: u32,
-    tenant_id: Uuid,
 ) -> Result<(Arc<AtomicBool>, std::thread::JoinHandle<()>), String> {
-    use yapstack_sync::audio::{self, AudioSealContext, DrainStep, Uploader};
+    use yapstack_sync::audio::{self, DrainStep, Uploader};
     let shutdown = Arc::new(AtomicBool::new(false));
     let stop = shutdown.clone();
     let join = std::thread::Builder::new()
@@ -1507,11 +1495,6 @@ fn spawn_audio_uploader(
                     Err(e) => tracing::warn!("audio backfill walk failed: {e}"),
                 }
             }
-            let ctx = AudioSealContext {
-                vault_key,
-                tenant_id: *tenant_id.as_bytes(),
-                epoch,
-            };
             let transport = HttpTransport::new(server_url, bearer.clone());
             let mut current_bearer = bearer;
             let mut uploader = Uploader::new(Box::new(volume_free_space));
@@ -1534,6 +1517,7 @@ fn spawn_audio_uploader(
                 loop {
                     if stop.load(Ordering::SeqCst)
                         || REMOVED.get()
+                        || !key_lets_lanes_run()
                         || DRAIN_HEALTH.get() == DrainHealth::AuthExpired
                     {
                         break;
@@ -1546,6 +1530,10 @@ fn spawn_audio_uploader(
                             }
                         }
                     }
+                    // The key can change between two recordings (CRYPTO_SPEC §16.9).
+                    let Some(ctx) = saved_seal_context() else {
+                        break;
+                    };
                     let dirs = recording_dirs(app_audio.as_deref(), conn);
                     match upload_next_recording(
                         &mut uploader,
@@ -1597,6 +1585,13 @@ fn spawn_audio_uploader(
                             );
                             retrying = true;
                             wait = pause;
+                            break;
+                        }
+                        Ok(DrainStep::OtherKey { part_id }) => {
+                            tracing::info!(
+                                "audio upload of part {part_id} waits for the account's new key"
+                            );
+                            key_was_refused();
                             break;
                         }
                         Err(e) => {
@@ -1823,6 +1818,7 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
         added_devices: added_devices(session).unwrap_or_default(),
         // Being removed explains it.
         key_stop: key_stop().filter(|_| !removed).map(KeyStopDto::from),
+        signing_out_may_delete_keys: !removed && signing_out_may_delete_keys(session),
         capability_notice: capability_notice_dto(CAPABILITY_NOTICE.get(), &fingerprints),
         version_advisory: VERSION_ADVISORY.get(),
         sync_table_setup_failures: yapstack_schema::SyncTableSetupFailures::process().tables(),
@@ -1974,6 +1970,7 @@ async fn read_status() -> Result<SyncStatusDto, String> {
             declined: false,
             added_devices: vec![],
             key_stop: None,
+            signing_out_may_delete_keys: false,
             capability_notice: None,
             version_advisory: None,
             sync_table_setup_failures: vec![],
@@ -2083,8 +2080,6 @@ pub async fn sync_enable(
                 db_path,
                 current.server_url.clone(),
                 current.bearer.clone(),
-                current.vault_key()?,
-                current.epoch,
                 current.tenant_id,
                 current.client_id,
             )?;
@@ -2538,6 +2533,18 @@ fn retry_uploads(db_path: &Path) -> Result<u32, String> {
     Ok(n as u32)
 }
 
+/// Try the changes that couldn't be read again, with the account's key and its earlier ones.
+fn retry_unreadable(
+    session: &Session,
+    db_path: &Path,
+) -> Result<outbox::QuarantineRetryReport, String> {
+    let cipher = session.cipher()?;
+    // CrsqlDb::open registers the pinned CRR engine + sync pragmas (busy_timeout/WAL), so this
+    // second connection merges recovered changesets safely alongside the running drain.
+    let db = CrsqlDb::open(db_path).map_err(|e| e.to_string())?;
+    outbox::retry_crypto_quarantine(db.conn(), &cipher).map_err(|e| e.to_string())
+}
+
 /// Item 1 manual retry seam for the Sync panel's crypto-quarantine warning row. Re-attempts
 /// decryption of EVERY quarantined changeset under the CURRENT vault key + epoch — the
 /// key-epoch recovery path: a device that pulled peer writes before its key was reconciled can
@@ -2552,19 +2559,7 @@ pub fn sync_retry_crypto_quarantine(app: tauri::AppHandle) -> Result<u32, String
     let Some(session) = enabled_session()? else {
         return Ok(0);
     };
-    let vault_key = session.vault_key()?;
-    let db_path = live_db_path(&app)?;
-    // CrsqlDb::open registers the pinned CRR engine + sync pragmas (busy_timeout/WAL), so this
-    // second connection merges recovered changesets safely alongside the running drain.
-    let db = CrsqlDb::open(&db_path).map_err(|e| e.to_string())?;
-    let cipher = ChangesetCipher::new(
-        vault_key,
-        session.epoch,
-        session.tenant_id,
-        SYNC_SCHEMA_VERSION,
-        CRSQLITE_ENGINE_VERSION,
-    );
-    let report = outbox::retry_crypto_quarantine(db.conn(), &cipher).map_err(|e| e.to_string());
+    let report = retry_unreadable(&session, &live_db_path(&app)?);
     // After an error too: the others may have been recovered.
     if report.as_ref().map_or(true, |r| r.recovered > 0) {
         // Recovered changesets changed visible rows: nudge the UI to refresh and wake the drain
@@ -2665,6 +2660,9 @@ pub enum AudioPreparePartDto {
     /// explicitly retries (the bar's Retry clears the slot via `audio_cancel_part`) — a
     /// tamper signal must never auto-retry.
     VerificationFailed,
+    /// The recording was sealed with a key this device doesn't have, also after the keys were
+    /// compared again. Sticky like `VerificationFailed`.
+    KeyMissing,
     /// Any other fetch/IO fault, surfaced verbatim (never auto-routed).
     Error { message: String },
 }
@@ -2711,8 +2709,8 @@ fn resolve_part_identity(conn: &rusqlite::Connection, part_id: &str) -> Option<(
 /// Build the player-facing DTO from a slot's live progress + terminal outcome. On a retryable
 /// terminal (unreachable / auth-expired / not-on-server / no-space / other error) the slot is
 /// cleared so the NEXT poll (a user retry, or the player's automatic 30s re-probe for
-/// not-on-server and auth-expired) starts fresh; `Ready` and `VerificationFailed` are the only
-/// stable terminals here — `VerificationFailed` because a re-download of a tampered blob would
+/// not-on-server and auth-expired) starts fresh; `Ready`, `VerificationFailed` and `KeyMissing`
+/// are the only stable terminals here — the last two because a re-download would
 /// fail identically (recoverable ONLY via the bar's explicit Retry → `audio_cancel_part`),
 /// and `Fetched` slots are cleaned up by the WORKER at finish (see the worker in
 /// `audio_prepare_part`), so this arm only serves the brief window before that removal.
@@ -2753,13 +2751,17 @@ fn slot_to_dto(
                 "unreachable" => AudioPreparePartDto::Unreachable,
                 "auth_expired" => AudioPreparePartDto::AuthExpired,
                 "verification" => AudioPreparePartDto::VerificationFailed,
+                "key_missing" => AudioPreparePartDto::KeyMissing,
                 other => AudioPreparePartDto::Error {
                     message: other.strip_prefix("error:").unwrap_or(other).to_string(),
                 },
             };
-            // Verification is a stable terminal (re-download would fail identically); the
-            // transient errors clear so a manual retry re-attempts.
-            if !matches!(dto, AudioPreparePartDto::VerificationFailed) {
+            // Verification and a missing key are stable terminals (re-download would fail
+            // identically); the transient errors clear so a manual retry re-attempts.
+            if !matches!(
+                dto,
+                AudioPreparePartDto::VerificationFailed | AudioPreparePartDto::KeyMissing
+            ) {
                 fetch_registry().remove(part_id);
             }
             dto
@@ -2846,6 +2848,88 @@ fn known_without_fetching(
     Ok(missing.then_some(AudioPreparePartDto::Missing))
 }
 
+/// Fetch one recording to the local cache. If it was sealed with a key this device doesn't have,
+/// the keys are compared again and the downloaded file is tried once more (CRYPTO_SPEC §16.3).
+/// `before_waiting` lets other downloads go on meanwhile.
+#[allow(clippy::too_many_arguments)]
+async fn fetch_recording<T: SyncTransport + ?Sized>(
+    transport: &T,
+    session: &Session,
+    session_id: [u8; 16],
+    part_id: &str,
+    temp_dir: &Path,
+    cache_path: &Path,
+    progress: &yapstack_sync::audio::FetchProgress,
+    free_space: Option<&yapstack_sync::audio::FreeSpaceFn>,
+    before_waiting: impl FnOnce(),
+) -> Result<yapstack_sync::audio::FetchResult, yapstack_sync::SyncError> {
+    use yapstack_sync::audio::{download_blob, open_to_cache, Download, FetchResult};
+    use yapstack_sync::SyncError;
+    let part = uuid16(part_id).map_err(SyncError::Transport)?;
+    let download = download_blob(
+        transport, part_id, temp_dir, cache_path, progress, free_space,
+    );
+    let blob = match download.await? {
+        Download::Blob(blob) => blob,
+        Download::Ended(result) => return Ok(result),
+    };
+    // The keys can change during the download, so they are read for each try.
+    let open = || {
+        let saved = load_session().ok().flatten();
+        let session = saved
+            .as_ref()
+            .filter(|s| s.tenant_id == session.tenant_id)
+            .unwrap_or(session);
+        let current = session.vault_key().map_err(SyncError::Transport)?;
+        let older = session.keyring().map_err(SyncError::Transport)?;
+        let id = AudioIdentity {
+            tenant_id: *session.tenant_id.as_bytes(),
+            session_id,
+            part_id: part,
+            epoch: session.epoch,
+        };
+        let keys = AudioKeys {
+            current: &current,
+            older: Some(&older),
+        };
+        open_to_cache(keys, &id, blob.path(), cache_path)
+    };
+    match open() {
+        Err(SyncError::Crypto(CryptoError::Commitment)) => {}
+        opened => return opened.map(|()| FetchResult::Fetched),
+    }
+    before_waiting();
+    keys_compared_again().await;
+    if progress.is_cancelled() {
+        return Ok(FetchResult::Cancelled);
+    }
+    open().map(|()| FetchResult::Fetched)
+}
+
+/// What [`slot_to_dto`] goes by after a failed fetch.
+fn fetch_failure(part_id: &str, e: yapstack_sync::SyncError) -> String {
+    use yapstack_sync::SyncError;
+    match e {
+        e if e.is_network() => "unreachable".into(),
+        // 401 mid-fetch: the bearer expired. Its own terminal (not a generic
+        // error) so the player can show "reconnecting…" and re-probe — the
+        // drain refreshes the token; the cleared slot makes the next probe a
+        // real re-attempt with the reloaded bearer (self-healing).
+        SyncError::Unauthorized => "auth_expired".into(),
+        SyncError::Crypto(CryptoError::Commitment) => {
+            tracing::warn!("audio fetch: no key of this device opens part {part_id}");
+            "key_missing".into()
+        }
+        SyncError::Crypto(_) => {
+            tracing::warn!(
+                "audio fetch: decrypt/verification failed for part {part_id} (tamper signal)"
+            );
+            "verification".into()
+        }
+        e => format!("error:{e}"),
+    }
+}
+
 /// S3 fetch-on-demand entry point (polled per missing part). Resolves D2 order, joins the
 /// single in-flight fetch (starting it on the first call), and returns the current state.
 /// `high_priority` (default false) puts the part in the queue's HIGH class — the session
@@ -2886,15 +2970,7 @@ pub fn audio_prepare_part(
     // permit is free, else FIFO after a running fetch finishes) it spawns the ONE download
     // worker thread (a 599 MB download must not block the command runtime). Every started
     // worker calls `task_finished` exactly once so the global cap (2) frees correctly.
-    let vault_key = session.vault_key()?;
-    let id = yapstack_crypto::audio_stream::AudioIdentity {
-        tenant_id: *session.tenant_id.as_bytes(),
-        session_id: uuid16(&session_id)?,
-        part_id: uuid16(&part_id)?,
-        epoch: session.epoch,
-    };
-    let server_url = session.server_url.clone();
-    let bearer = session.bearer.clone();
+    let session_id = uuid16(&session_id)?;
     let temp_dir = fetch_temp_dir(&db_path);
     let cache_for_worker = cache_path.clone();
     let part_for_worker = part_id.clone();
@@ -2923,36 +2999,26 @@ pub fn audio_prepare_part(
                         return;
                     }
                 };
-                let transport = HttpTransport::new(server_url, bearer);
+                let transport =
+                    HttpTransport::new(session.server_url.clone(), session.bearer.clone());
                 // Disk precheck probe (S3 auto-fetch): platform free-space, fail-open.
                 let probe = |p: &Path| volume_free_space(p);
-                let result = rt.block_on(yapstack_sync::audio::fetch_blob_to_cache(
+                let mut permit_freed = false;
+                let result = rt.block_on(fetch_recording(
                     &transport,
-                    &vault_key,
-                    &id,
+                    &session,
+                    session_id,
                     &part_for_worker,
                     &temp_dir,
                     &cache_for_worker,
                     &slot_for_worker.progress,
                     Some(&probe),
+                    || {
+                        permit_freed = true;
+                        fetch_registry().task_finished();
+                    },
                 ));
-                let terminal = match result {
-                    Ok(r) => Ok(r),
-                    Err(e) if e.is_network() => Err("unreachable".to_string()),
-                    // 401 mid-fetch: the bearer expired. Its own terminal (not a generic
-                    // error) so the player can show "reconnecting…" and re-probe — the
-                    // drain refreshes the token; the cleared slot makes the next probe a
-                    // real re-attempt with the reloaded bearer (self-healing).
-                    Err(yapstack_sync::SyncError::Unauthorized) => Err("auth_expired".to_string()),
-                    Err(yapstack_sync::SyncError::Crypto(_)) => {
-                        tracing::warn!(
-                            "audio fetch: decrypt/verification failed for part {part_for_worker} \
-                             (tamper signal)"
-                        );
-                        Err("verification".to_string())
-                    }
-                    Err(e) => Err(format!("error:{e}")),
-                };
+                let terminal = result.map_err(|e| fetch_failure(&part_for_worker, e));
                 let fetched = matches!(terminal, Ok(yapstack_sync::audio::FetchResult::Fetched));
                 if fetched {
                     crate::register_trusted_audio_dir(&app_for_worker, &cache_dir_for_worker);
@@ -2966,12 +3032,14 @@ pub fn audio_prepare_part(
                     // after finish, before task_finished — is the race-free point: the slot
                     // stays `is_active` through the whole download+decrypt window (so
                     // cache_clear can never touch a partial), and the permit accounting is
-                    // untouched (task_finished still runs exactly once below). A concurrent
+                    // untouched (task_finished still runs exactly once). A concurrent
                     // cache_clear after this removal deletes only the COMPLETE file — a
                     // legitimate clear outcome, never corruption.
                     fetch_registry().remove(&part_for_worker);
                 }
-                fetch_registry().task_finished();
+                if !permit_freed {
+                    fetch_registry().task_finished();
+                }
             });
         if let Err(e) = spawn {
             // Can't run: record the honest error terminal on the slot and free the permit
@@ -3278,7 +3346,8 @@ mod tests {
     use yapstack_sync::conversion::{
         all_user_table_row_counts, heal_crr_trigger_arity, remove_db_files, remove_sidecars,
     };
-    use yapstack_sync::{schema, state};
+    use yapstack_sync::crypto::ChangesetCipher;
+    use yapstack_sync::{schema, state, CRSQLITE_ENGINE_VERSION, SYNC_SCHEMA_VERSION};
     use yapstack_sync_client::test_support::*;
 
     /// The signed-in session is one slot for the whole process, and so are the lanes. Tests
@@ -4728,7 +4797,9 @@ mod tests {
         }
         let mut body = vec![0; length];
         sock.read_exact(&mut body).unwrap();
-        (head, String::from_utf8(body).unwrap())
+        // An uploaded file isn't text.
+        let body = String::from_utf8(body).unwrap_or_else(|e| B64.encode(e.into_bytes()));
+        (head, body)
     }
 
     fn write_reply(sock: &mut std::net::TcpStream, status: &str, body: &str) {
@@ -5038,6 +5109,8 @@ mod tests {
             away: bool,
             /// Its answer about a recording.
             recordings: (&'static str, serde_json::Value),
+            /// The latest file in its storage, which it then has for every recording.
+            stored: Option<Vec<u8>>,
         }
 
         /// The first `refused` renewed tokens are refused once a push or pull has used them
@@ -5047,6 +5120,8 @@ mod tests {
             refused: usize,
             after: usize,
             secs: u64,
+            /// The check of the key refuses them too, not only a push or pull.
+            everywhere: bool,
             /// The device is removed meanwhile, so only the first renewal works.
             then_removed: bool,
             token: String,
@@ -5059,6 +5134,10 @@ mod tests {
                 use serde_json::json;
                 if self.then_removed && self.made > 0 {
                     return ("401 Unauthorized", json!({ "code": "device_removed" }));
+                }
+                // So that an app that renews for ever fails its test instead of never ending it.
+                if self.made == 20 {
+                    return ("401 Unauthorized", json!({}));
                 }
                 (self.made, self.used) = (self.made + 1, 0);
                 let exp = chrono::Utc::now().timestamp() + 15 * 60;
@@ -5078,7 +5157,9 @@ mod tests {
                 if token.is_empty() || !head.contains(&format!("bearer {token}\r\n")) {
                     return false;
                 }
-                if !matches!(path, "/sync/push" | "/sync/pull") || self.made > self.refused {
+                let counts = matches!(path, "/sync/push" | "/sync/pull")
+                    || self.everywhere && path == "/account/keys";
+                if !counts || self.made > self.refused {
                     return true;
                 }
                 self.used += 1;
@@ -5100,7 +5181,9 @@ mod tests {
             ) -> (&'static str, serde_json::Value) {
                 use serde_json::json;
                 let refused = match path {
-                    "/sync/pull" | "/sync/completeness" | "/sync/stream" => self.refuses_reads,
+                    "/sync/pull" | "/sync/completeness" | "/sync/stream" | "/account/keys" => {
+                        self.refuses_reads
+                    }
                     "/sync/push" | "/audio/presign" => self.refuses_writes,
                     _ => false,
                 };
@@ -5151,7 +5234,17 @@ mod tests {
                         "contiguous": true,
                         "per_client": [],
                     }),
+                    "/audio/presign" if self.stored.is_some() => json!({
+                        "already_exists": true, "object_key": "", "content_length": 0,
+                    }),
                     "/audio/presign" => return self.recordings.clone(),
+                    // It has no list of the account, so the first key is still the account's.
+                    "/account/keys" => {
+                        return (
+                            "404 Not Found",
+                            json!({ "code": "not_found", "message": "" }),
+                        )
+                    }
                     _ => return ("404 Not Found", json!({})),
                 };
                 ("200 OK", body)
@@ -5174,6 +5267,12 @@ mod tests {
                     });
                     let mut relay = shared.lock().unwrap();
                     relay.asked.push(path.clone());
+                    if path == "/storage" {
+                        relay.stored = Some(B64.decode(&body).unwrap());
+                        drop(relay);
+                        write_reply(sock.get_mut(), "200 OK", "");
+                        continue;
+                    }
                     let token = relay.token;
                     if let (Some(renewals), "/auth/refresh") = (&mut relay.renewals, &*path) {
                         let (status, body) = renewals.renew();
@@ -5268,8 +5367,6 @@ mod tests {
                 path.to_path_buf(),
                 session.server_url.clone(),
                 session.bearer.clone(),
-                [1; 32],
-                0,
                 session.tenant_id,
                 session.client_id,
             )
@@ -5375,6 +5472,7 @@ mod tests {
                 renewals: None,
                 away: false,
                 recordings: ("404 Not Found", serde_json::json!({})),
+                stored: None,
             }
         }
 
@@ -5647,6 +5745,294 @@ mod tests {
             assert_eq!(asked_about_recordings(&relay.lock().unwrap()), 0);
         }
 
+        /// CRYPTO_SPEC §16.9: no recording goes out either before the key is known to be the
+        /// account's.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn the_uploader_waits_for_the_key() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            UPLOAD_WAKES.apply(&mut yapstack_sync::audio::Uploader::default());
+            let (url, relay) = serve(Relay {
+                away: true,
+                ..relay()
+            });
+            let mut this = start(url);
+            // From the very start: after a failure the uploader would pause by itself.
+            for _ in 0..150 {
+                drain_wake().notify_one();
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            {
+                let relay = relay.lock().unwrap();
+                assert!(relay.asked.iter().any(|p| p == "/account/keys"));
+                assert_eq!(asked_about_recordings(&relay), 0);
+            }
+
+            relay.lock().unwrap().away = false;
+            cycle_until(&relay, "uploading", |r| asked_about_recordings(r) > 0).await;
+            this.drain.stop();
+            clear_session().unwrap();
+        }
+
+        /// The relay refuses a recording for its key's number. It isn't marked as failed, and the
+        /// sync loop asks which key the account has.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_recording_refused_for_its_key_waits_and_has_the_keys_compared() {
+            let _slot = SESSION_SLOT.lock().await;
+            let (mut this, relay, _) = pausing().await;
+            {
+                let mut relay = relay.lock().unwrap();
+                relay.recordings = (
+                    "409 Conflict",
+                    serde_json::json!({
+                        "code": "key_epoch_stale", "message": "", "vault_key_epoch": 1,
+                    }),
+                );
+                relay.asked.clear();
+            }
+            UPLOAD_WAKES.retry();
+            let started = Instant::now();
+            let keys = |relay: &Relay| relay.asked.iter().any(|p| p == "/account/keys");
+            while !keys(&relay.lock().unwrap()) {
+                // Before the loop's next turn, 5 s after the last one.
+                assert!(started.elapsed() < Duration::from_secs(4), "too late");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert_eq!(asked_about_recordings(&relay.lock().unwrap()), 1);
+            let lane = AUDIO_LANE.get();
+            assert_eq!((lane.failed, lane.outstanding), (0, 1));
+            this.drain.stop();
+        }
+
+        /// The key changes while the uploader runs and has a recording encrypted under the old one.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn the_uploader_encrypts_with_the_key_of_the_saved_sign_in() {
+            const NEW_KEY: [u8; 32] = [2; 32];
+            let _slot = SESSION_SLOT.lock().await;
+            let (mut this, relay, _) = pausing().await;
+            let mut session = load_session().unwrap().unwrap();
+            session.vault_key_b64 = B64.encode(NEW_KEY);
+            relay.lock().unwrap().recordings = (
+                "200 OK",
+                serde_json::json!({
+                    "already_exists": false,
+                    "upload_url": format!("{}/storage", session.server_url),
+                    "object_key": "",
+                    "content_length": 0,
+                }),
+            );
+            store_session(&session).unwrap();
+            cycle_until(&relay, "compared again", |_| key_lets_lanes_run()).await;
+            UPLOAD_WAKES.retry();
+            cycle_until(&relay, "uploaded", |r| r.stored.is_some()).await;
+
+            let id = AudioIdentity {
+                tenant_id: *session.tenant_id.as_bytes(),
+                session_id: uuid16("22222222222222222222222222222222").unwrap(),
+                part_id: uuid16("11111111111111111111111111111111").unwrap(),
+                epoch: 0,
+            };
+            let sent = relay.lock().unwrap().stored.clone().unwrap();
+            let mut sound = Vec::new();
+            yapstack_crypto::audio_stream::open_blob(&NEW_KEY, &id, &sent[..], &mut sound).unwrap();
+            assert_eq!(sound, [0; 64]);
+            this.drain.stop();
+        }
+
+        /// What comes of playing a recording sealed with `key`, whose byte `damaged` from the
+        /// start changed on the way, and how often the download was given up to wait for a key.
+        async fn played(
+            key: (u32, [u8; 32]),
+            damaged: Option<usize>,
+            before_waiting: impl FnOnce(),
+        ) -> (Result<Vec<u8>, String>, usize) {
+            use yapstack_sync::audio::{FetchProgress, FetchResult};
+            const PART: &str = "11111111111111111111111111111111";
+            const OF: &str = "22222222222222222222222222222222";
+            let dir = tempfile::tempdir().unwrap();
+            let relay = yapstack_sync::transport::MockRelay::new();
+            let session = load_session().unwrap().unwrap();
+            let id = AudioIdentity {
+                tenant_id: *session.tenant_id.as_bytes(),
+                session_id: uuid16(OF).unwrap(),
+                part_id: uuid16(PART).unwrap(),
+                epoch: key.0,
+            };
+            let mut blob = Vec::new();
+            yapstack_crypto::audio_stream::seal_blob(&key.1, &id, &b"sound"[..], &mut blob)
+                .unwrap();
+            if let Some(at) = damaged {
+                blob[at] ^= 1;
+            }
+            let (sealed, size) = (dir.path().join("sealed"), blob.len() as u64);
+            std::fs::write(&sealed, &blob).unwrap();
+            let hash = "0".repeat(64);
+            let link = relay.presign_audio(&hash, size, PART, OF).await.unwrap();
+            let link = link.upload_url.unwrap();
+            relay.put_audio(&link, &sealed, size).await.unwrap();
+
+            let (cache, mut waits) = (dir.path().join("cache").join("part.wav"), 0);
+            let fetched = fetch_recording(
+                &relay,
+                &session,
+                id.session_id,
+                PART,
+                &dir.path().join("tmp"),
+                &cache,
+                &FetchProgress::default(),
+                None,
+                || {
+                    waits += 1;
+                    before_waiting();
+                },
+            )
+            .await;
+            let sound = fetched.map_err(|e| fetch_failure(PART, e)).map(|result| {
+                assert_eq!(result, FetchResult::Fetched);
+                std::fs::read(&cache).unwrap()
+            });
+            assert!(sound.is_ok() || !cache.exists());
+            (sound, waits)
+        }
+
+        const FIRST: (u32, [u8; 32]) = (0, [1; 32]);
+        const SECOND: (u32, [u8; 32]) = (1, [2; 32]);
+
+        /// Signed in on the second key, with the first one kept.
+        fn on_the_second_key() -> Session {
+            let mut session = session_with(String::new());
+            (session.epoch, session.vault_key_b64) = (SECOND.0, B64.encode(SECOND.1));
+            let mut keyring = yapstack_crypto::rotation::Keyring::new();
+            keyring.add(FIRST.0, &FIRST.1);
+            session.set_keyring(&keyring);
+            session
+        }
+
+        /// The note is here and its recording too, and the key comes a moment later. Nobody sees
+        /// more than a longer download.
+        #[tokio::test]
+        async fn a_recording_plays_when_its_key_comes_a_moment_later() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            forget_key_state();
+            DRAIN_HEALTH.set(DrainHealth::Ok);
+            let mut before = session_with(String::new());
+            (before.epoch, before.vault_key_b64) = (FIRST.0, B64.encode(FIRST.1));
+            store_session(&before).unwrap();
+            let key_comes = || {
+                std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_millis(500));
+                    store_session(&on_the_second_key()).unwrap();
+                });
+            };
+            let (sound, waits) = played(SECOND, None, key_comes).await;
+            assert_eq!((sound.as_deref(), waits), (Ok(&b"sound"[..]), 1));
+            clear_session().unwrap();
+        }
+
+        /// A key that isn't here is no damage, and damage is no missing key, whichever of this
+        /// device's keys the recording has.
+        #[tokio::test]
+        async fn a_missing_key_is_told_from_damage() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            forget_key_state();
+            store_session(&on_the_second_key()).unwrap();
+            // Offline, so there is nothing to wait for.
+            DRAIN_HEALTH.set(DrainHealth::Unreachable(String::new()));
+            let started = std::time::Instant::now();
+            let (sound, waits) = played((2, [3; 32]), None, || {}).await;
+            assert_eq!((sound, waits), (Err("key_missing".into()), 1));
+            assert!(started.elapsed() < Duration::from_secs(2), "it waited");
+            DRAIN_HEALTH.set(DrainHealth::Ok);
+
+            for key in [FIRST, SECOND] {
+                assert_eq!(played(key, None, || {}).await, (Ok(b"sound".into()), 0));
+                // In the wrapped key after its commitment and nonce, and in the sound.
+                for at in [4 + 1 + 32 + 24, 4 + 105 + 24] {
+                    let (sound, waits) = played(key, Some(at), || {}).await;
+                    assert_eq!(
+                        (sound, waits),
+                        (Err("verification".into()), 0),
+                        "{key:?} {at}"
+                    );
+                }
+            }
+            clear_session().unwrap();
+        }
+
+        /// Both stay until Retry, each as itself.
+        #[test]
+        fn a_missing_key_and_damage_stay_until_retry() {
+            use AudioPreparePartDto::{KeyMissing, VerificationFailed};
+            for (code, dto) in [
+                ("key_missing", KeyMissing),
+                ("verification", VerificationFailed),
+            ] {
+                let part = format!("stays-{code}");
+                let slot = fetch_registry().submit_with_priority(&part, Box::new(|| {}), false);
+                slot.finish(Err(code.into()));
+                for _ in 0..2 {
+                    let shown = slot_to_dto(&part, &slot, Path::new("unused"));
+                    assert_eq!(
+                        serde_json::to_value(shown).unwrap(),
+                        serde_json::to_value(&dto).unwrap()
+                    );
+                    assert!(fetch_registry().get(&part).is_some(), "{code}");
+                }
+                fetch_registry().remove(&part);
+                fetch_registry().task_finished();
+            }
+        }
+
+        /// "Retry" also tries the keys from before a change.
+        #[tokio::test]
+        async fn retry_reads_changes_from_before_a_key_change() {
+            use yapstack_sync::transport::MockRelay;
+            async fn sync(path: &Path, relay: &MockRelay, key: [u8; 32], device: u128) -> usize {
+                let db = CrsqlDb::open(path).unwrap();
+                let cipher = ChangesetCipher::new(
+                    key,
+                    0,
+                    Uuid::nil(),
+                    SYNC_SCHEMA_VERSION,
+                    CRSQLITE_ENGINE_VERSION,
+                );
+                outbox::drain_once(
+                    db.conn(),
+                    &cipher,
+                    relay,
+                    Uuid::from_u128(device),
+                    SYNC_SCHEMA_VERSION as i32,
+                    CRSQLITE_ENGINE_VERSION as i32,
+                )
+                .await
+                .unwrap();
+                outbox::crypto_quarantine_pending(db.conn()).unwrap() as usize
+            }
+            const EARLIER_KEY: [u8; 32] = [1; 32];
+            const KEY: [u8; 32] = [2; 32];
+            let relay = MockRelay::new();
+            let (_peer_dir, peer, peer_svc) = cutover_fixture();
+            perform_cutover(&peer, &peer_svc).unwrap();
+            let (_dir, path, svc) = cutover_fixture();
+            perform_cutover(&path, &svc).unwrap();
+            assert_eq!(sync(&peer, &relay, EARLIER_KEY, 2).await, 0);
+            let unreadable = sync(&path, &relay, KEY, 1).await;
+            assert!(unreadable > 0);
+
+            let mut session = session_with(String::new());
+            (session.vault_key_b64, session.epoch) = (B64.encode(KEY), 1);
+            let without = retry_unreadable(&session, &path).unwrap();
+            assert_eq!((without.recovered, without.still_failing), (0, unreadable));
+            let mut keyring = yapstack_crypto::rotation::Keyring::new();
+            keyring.add(0, &EARLIER_KEY);
+            session.set_keyring(&keyring);
+            let with = retry_unreadable(&session, &path).unwrap();
+            assert_eq!((with.recovered, with.still_failing), (unreadable, 0));
+        }
+
         fn renewals(relay: &Shared) -> usize {
             let relay = relay.lock().unwrap();
             relay.asked.iter().filter(|p| *p == "/auth/refresh").count()
@@ -5757,7 +6143,7 @@ mod tests {
             let started = Arc::new(std::sync::atomic::AtomicU64::new(0));
             for _ in 0..times {
                 let (db, started) = (path.clone(), started.clone());
-                start_saved_sync(&path, &runtime, &svc, move |s, vault_key| {
+                start_saved_sync(&path, &runtime, &svc, move |s| {
                     started.fetch_add(1, Ordering::SeqCst);
                     spawn_drain(
                         |_| {},
@@ -5766,8 +6152,6 @@ mod tests {
                         db,
                         s.server_url,
                         s.bearer,
-                        vault_key,
-                        s.epoch,
                         s.tenant_id,
                         s.client_id,
                     )
@@ -5818,7 +6202,7 @@ mod tests {
             storage_readable(false);
             let runtime = SyncRuntimeState::default();
             let db = path.clone();
-            start_saved_sync(&path, &runtime, &svc, move |s, vault_key| {
+            start_saved_sync(&path, &runtime, &svc, move |s| {
                 spawn_drain(
                     |_| {},
                     || false,
@@ -5826,8 +6210,6 @@ mod tests {
                     db,
                     s.server_url,
                     s.bearer,
-                    vault_key,
-                    s.epoch,
                     s.tenant_id,
                     s.client_id,
                 )
@@ -6138,7 +6520,7 @@ mod tests {
             store_session(&session_with(url)).unwrap();
             let runtime = SyncRuntimeState::default();
             let db = path.clone();
-            start_saved_sync(&path, &runtime, &svc, move |s, vault_key| {
+            start_saved_sync(&path, &runtime, &svc, move |s| {
                 spawn_drain(
                     |_| {},
                     || false,
@@ -6146,8 +6528,6 @@ mod tests {
                     db,
                     s.server_url,
                     s.bearer,
-                    vault_key,
-                    s.epoch,
                     s.tenant_id,
                     s.client_id,
                 )
@@ -6479,16 +6859,23 @@ mod tests {
         }
 
         /// A relay that refuses every token ends the sign-in: at once while they are in date,
-        /// and after three when they always run out first.
+        /// and after three when they always run out first. It is the same where the check of the key
+        /// meets the refusal, as after a password change while the app was closed.
         #[tokio::test(flavor = "multi_thread")]
         async fn a_relay_that_refuses_every_token_ends_the_sign_in() {
             let _slot = SESSION_SLOT.lock().await;
             use_test_store();
-            for (secs, renewed) in [(0, 1), (TWENTY_MINUTES, 3)] {
+            for (secs, renewed, everywhere) in [
+                (0, 1, false),
+                (TWENTY_MINUTES, 3, false),
+                (0, 1, true),
+                (TWENTY_MINUTES, 3, true),
+            ] {
                 let (url, relay) = serve(Relay {
                     renewals: Some(Renewals {
                         refused: usize::MAX,
                         secs,
+                        everywhere,
                         ..Default::default()
                     }),
                     ..relay()
@@ -6497,7 +6884,7 @@ mod tests {
                 let status = until_signed_out(&relay).await;
                 assert_eq!(status.phase, "auth_expired");
                 assert!(!drain_asks(&relay).await);
-                assert_eq!(made(&relay.lock().unwrap()), renewed, "{secs}");
+                assert_eq!(made(&relay.lock().unwrap()), renewed, "{secs} {everywhere}");
             }
         }
 
@@ -6535,7 +6922,7 @@ mod tests {
             });
             let mut this = start(url);
             cycle_until(&relay, "refused", |r| {
-                r.asked.iter().filter(|p| *p == "/sync/pull").count() > 0
+                r.asked.iter().filter(|p| *p == "/account/keys").count() > 0
             })
             .await;
             assert_eq!(asked_in_three_seconds(&relay).await, NOTHING);
@@ -6602,7 +6989,7 @@ mod tests {
             });
             let mut this = start(url);
             cycle_until(&relay, "retried", |r| {
-                r.asked.iter().filter(|p| *p == "/sync/pull").count() > 3
+                r.asked.iter().filter(|p| *p == "/account/keys").count() > 3
             })
             .await;
             let status = build_status_dto(&this.session).await;

@@ -12,8 +12,8 @@ use crate::device::wrong_number;
 use crate::scenarios::{has, SOON};
 use crate::world::{ensure, entries, own_entry, text, workspace, Account, Dev, Report, World};
 
-const T_STATUS: &str = "sync_pair_status";
-const N_STATUS: &str = "sync_pair_new_status";
+pub const T_STATUS: &str = "sync_pair_status";
+pub const N_STATUS: &str = "sync_pair_new_status";
 const UPLOAD: &str = "PUT /devices/roster";
 
 /// How long [`device`] leaves the question open before it looks.
@@ -21,7 +21,7 @@ const BEFORE_YES: Duration = Duration::from_secs(8);
 
 /// Wait until a side of the pairing is at `phase`, and return what its screen gets. Stops early
 /// if the pairing does.
-fn until(w: &mut World, dev: Dev, status: &str, phase: &str) -> Result<Value, String> {
+pub fn until(w: &mut World, dev: Dev, status: &str, phase: &str) -> Result<Value, String> {
     let mut now = Value::Null;
     w.wait(&format!("{status} says {phase}"), SOON, |w| {
         now = w.on(dev).call(status, json!({}))?;
@@ -103,6 +103,15 @@ fn waits_for_yes(w: &mut World, n: Dev, number: &str, note: &str) -> Result<(), 
     })?;
     let found = w.note(n, note)?;
     ensure(found.is_none(), || format!("it has {found:?}"))
+}
+
+/// Counts the devices that are signed in to the account.
+pub fn signed_in(account: &Account) -> String {
+    format!(
+        "SELECT count(DISTINCT client_id) FROM refresh_tokens \
+         WHERE NOT revoked AND rotated_at IS NULL AND workspace_id = {}",
+        workspace(account)
+    )
 }
 
 /// The list the relay holds: its counter and how many devices are on it.
@@ -295,11 +304,7 @@ pub fn stopped(w: &mut World, r: &mut Report) -> Result<(), String> {
     let t = w.first_device("shows the code", &mut account)?;
     let note = w.write_note(t, "written before pairing")?;
     let n = w.device("reads the code")?;
-    let signed_in = format!(
-        "SELECT count(DISTINCT client_id) FROM refresh_tokens \
-         WHERE NOT revoked AND rotated_at IS NULL AND workspace_id = {}",
-        workspace(&account)
-    );
+    let signed_in = signed_in(&account);
 
     let (_, number) = show_number(w, t, n)?;
     let first = add(w, t, n, &number, &account)?;

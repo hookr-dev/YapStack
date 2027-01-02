@@ -6,11 +6,13 @@ use serde::Serialize;
 use yapstack_crypto::rotation::RotationError;
 
 use crate::device_list::LIST_DOESNT_FIT_KEY;
+use crate::key_check::forget_last_question;
 use crate::key_follow::FollowError;
 use crate::keys::EARLIER_KEYS_UNREADABLE;
 use crate::saved_list::{OTHER_KEY_IN_PLACE, REMOVED_DEVICE_BACK_IN_PLACE};
 use crate::status::PubCell;
 use crate::types::Session;
+use crate::wake::drain_wake;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -25,7 +27,7 @@ pub enum KeyStopKind {
     OtherKey,
     /// Signing in again found that the relay's earlier keys are missing or don't open.
     EarlierKeysUnreadable,
-    /// Signing in again found a list that the account's key doesn't fit.
+    /// The account's key doesn't fit the list: found by signing in again, or on the first key.
     ListDoesntFit,
 }
 
@@ -71,6 +73,8 @@ impl KeyStopKind {
             FollowError::Refused(RotationError::BringsBackRemoved) => Some(Self::RemovedDeviceBack),
             FollowError::Refused(_) if before.is_some_and(Self::found_by_signing_in) => before,
             FollowError::Refused(_) => Some(Self::NotConfirmed),
+            // The relay may have put another account key in place (CRYPTO_SPEC §16.9).
+            FollowError::NoChange(RotationError::ListSignature) => Some(Self::ListDoesntFit),
             FollowError::NoChange(_)
             | FollowError::TryLater(_)
             | FollowError::Unauthorized
@@ -82,7 +86,7 @@ impl KeyStopKind {
 
     /// After a sign-in over the sign-in `live` failed and said `said`.
     fn after_sign_in(before: Option<Self>, live: Option<&Session>, said: &str) -> Option<Self> {
-        let newer_keys = live.is_some_and(|s| s.epoch > 0 || s.keyring_b64.is_some());
+        let newer_keys = live.is_some_and(Session::holds_newer_keys);
         // While the relay is on an earlier key, that is still why.
         if before == Some(Self::RelayWentBack) || !(before.is_some() || newer_keys) {
             return before;
@@ -104,9 +108,35 @@ pub fn key_stop() -> Option<KeyStopKind> {
     KEY_STOP.get()
 }
 
-/// This device has the account's key, or is signed out.
+/// The relay has given this device's key as the account's since the app started.
+static KEY_CONFIRMED: PubCell<bool> = PubCell::new();
+
+/// This device has the account's key.
+pub(crate) fn note_key_confirmed() {
+    KEY_CONFIRMED.set(true);
+    clear_key_stop();
+}
+
+/// This device is signed out.
+pub fn forget_key_state() {
+    KEY_CONFIRMED.reset();
+    forget_last_question();
+    clear_key_stop();
+}
+
+/// Whether signing out may delete keys that are nowhere else (CRYPTO_SPEC §16.9): sync is stopped,
+/// or the account's key was changed before and the relay hasn't confirmed this device's since the
+/// app started. It may have gone back to an earlier one.
+pub fn signing_out_may_delete_keys(session: &Session) -> bool {
+    key_stop().is_some() || session.holds_newer_keys() && !KEY_CONFIRMED.get()
+}
+
+/// Wakes the sync loop, which holds still
+/// while it is stopped.
 pub fn clear_key_stop() {
-    KEY_STOP.reset();
+    if KEY_STOP.set_if_changed(None) {
+        drain_wake().notify_one();
+    }
 }
 
 /// Returns why sync stopped, if it did.
@@ -114,6 +144,15 @@ pub(crate) fn note_not_followed(e: &FollowError) -> Option<KeyStopKind> {
     let stop = KeyStopKind::after_following(key_stop(), e);
     KEY_STOP.set(stop);
     stop
+}
+
+/// The relay names key number `relay` in every cycle and gives the key of number `device`.
+pub(crate) fn note_contradiction(relay: u32, device: u32) {
+    KEY_STOP.set(Some(if relay < device {
+        KeyStopKind::RelayWentBack
+    } else {
+        KeyStopKind::NotConfirmed
+    }));
 }
 
 pub(crate) fn note_sign_in_failed(live: Option<&Session>, said: &str) {
@@ -142,6 +181,9 @@ mod tests {
         // An account that never changed its key sees nothing new.
         let first_key = FollowError::NoChange(RotationError::BringsBackRemoved);
         assert_eq!(after(None, &first_key), None);
+        // Unless another key signed the list: nothing may be sent under this one then.
+        let other_key = FollowError::NoChange(RotationError::ListSignature);
+        assert_eq!(after(None, &other_key), Some(ListDoesntFit));
         // No answer says nothing.
         for before in [None, Some(NotConfirmed), Some(OtherKey)] {
             let later = FollowError::TryLater("no answer".into());

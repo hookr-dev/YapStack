@@ -223,9 +223,13 @@ impl Device {
     }
 
     async fn sync(&self, relay: &Relay) -> DrainReport {
+        self.sync_with(&cipher(), relay).await
+    }
+
+    async fn sync_with(&self, cipher: &ChangesetCipher, relay: &Relay) -> DrainReport {
         outbox::drain_once(
             self.db.conn(),
-            &cipher(),
+            cipher,
             relay,
             self.id,
             SYNC_SCHEMA_VERSION as i32,
@@ -296,6 +300,43 @@ async fn changes_lost_by_the_relay_are_sent_again_and_reused_numbers_are_not_ski
 
     let notes = settle(&relay, &[&a, &b, &c]).await;
     assert_eq!(notes.len(), 11, "{:?}", ids(&notes));
+}
+
+/// After a restore the account can have another key with the same number (CRYPTO_SPEC §16.9).
+#[tokio::test]
+async fn no_recovery_begins_or_ends_before_the_key_was_compared() {
+    let mut earlier = cipher();
+    earlier.set_checked_earlier();
+    let waits = |report: DrainReport| {
+        assert!(report.recovery_waits_for_key(), "{report:?}");
+    };
+    let relay = Relay::new();
+    let (a, b) = (Device::new(1), Device::new(2));
+    for n in 0..6 {
+        a.publish(&relay, &format!("a{n}")).await;
+    }
+    b.sync(&relay).await;
+
+    // `a` sees it from the history, and `b` from its own new change that doesn't come back.
+    relay.restore_to(3, &[&a]).await;
+    b.write("b-new", "b-new");
+    let tip = relay.tip();
+    for _ in 0..2 {
+        waits(a.sync_with(&earlier, &relay).await);
+        waits(b.sync_with(&earlier, &relay).await);
+    }
+    assert_eq!(relay.tip(), tip + 1, "only the new note");
+
+    // It began under a key just compared, and was cut short.
+    for allowed in 1..4 {
+        relay.pulls_left.store(allowed, Ordering::SeqCst);
+        assert!(a.sync(&relay).await.pull_error.is_some());
+    }
+    relay.pulls_left.store(usize::MAX, Ordering::SeqCst);
+    waits(a.sync_with(&earlier, &relay).await);
+    assert_eq!(outbox::pending(a.db.conn()).unwrap().entries, 0);
+
+    assert_eq!(settle(&relay, &[&a, &b]).await.len(), 7);
 }
 
 #[tokio::test]

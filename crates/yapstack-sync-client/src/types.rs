@@ -60,6 +60,11 @@ pub struct Session {
 }
 
 impl Session {
+    /// Whether the account's key was ever changed, as far as this device knows.
+    pub fn holds_newer_keys(&self) -> bool {
+        self.epoch > 0 || self.keyring_b64.is_some()
+    }
+
     pub fn vault_key(&self) -> Result<[u8; 32], String> {
         let bytes = B64
             .decode(self.vault_key_b64.as_bytes())
@@ -177,6 +182,8 @@ pub struct SyncStatusDto {
     pub added_devices: Vec<AddedDevice>,
     /// Sync stopped because this device can't go on with the account's key.
     pub key_stop: Option<KeyStopDto>,
+    /// Signing out may delete keys of the account that are nowhere else.
+    pub signing_out_may_delete_keys: bool,
     /// ADR 0006 §5: a sync capability notice for lane status, or `None`.
     pub capability_notice: Option<SyncCapabilityNoticeDto>,
     /// ADR 0006 §5.9: this app is older than the relay's `min_client_version`, refreshed

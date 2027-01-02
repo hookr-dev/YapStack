@@ -581,6 +581,15 @@ describe("deriveTrackFetch (S3 player state machine)", () => {
     ).toEqual({ kind: "verification_failed" });
   });
 
+  it("tells a missing key from damage, and damage counts first", () => {
+    const keyMissing: AudioPartPrepare = { state: "key_missing" };
+    expect(deriveTrackFetch([fetching(1, 2), keyMissing])).toEqual({ kind: "key_missing" });
+    expect(deriveTrackFetch([keyMissing, { state: "verification_failed" }])).toEqual({
+      kind: "verification_failed",
+    });
+    expect(nextPollDelayMs({ kind: "key_missing" })).toBeNull();
+  });
+
   it("tells audio that is all missing from audio of which a part is", () => {
     const missing: AudioPartPrepare = { state: "missing" };
     expect(deriveTrackFetch([missing, missing])).toEqual({ kind: "missing", partial: false });
@@ -710,6 +719,10 @@ describe("deriveFetchGlyph (compact play affordances)", () => {
     expect(deriveFetchGlyph({ kind: "verification_failed" })).toEqual({
       kind: "blocked",
       label: "Audio failed verification",
+    });
+    expect(deriveFetchGlyph({ kind: "key_missing" })).toEqual({
+      kind: "blocked",
+      label: "This computer doesn't have the key for this recording.",
     });
     expect(deriveFetchGlyph({ kind: "no_space", needed: 1024 * 1024 })).toEqual({
       kind: "blocked",

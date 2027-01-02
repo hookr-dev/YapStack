@@ -15,7 +15,7 @@ use yapstack_common::sync::{KEY_EPOCH_HEADER, SYNC_CAPABILITY_HEADER};
 use yapstack_sync::crypto::ChangesetCipher;
 use yapstack_sync::outbox::{self, DrainReport};
 use yapstack_sync::transport::{HttpTransport, SyncTransport};
-use yapstack_sync::{CrsqlDb, CRSQLITE_ENGINE_VERSION, SYNC_SCHEMA_VERSION};
+use yapstack_sync::{CrsqlDb, SyncError, CRSQLITE_ENGINE_VERSION, SYNC_SCHEMA_VERSION};
 use yapstack_sync_client::cache::cred_cache;
 use yapstack_sync_client::key_follow::{FollowError, Followed};
 use yapstack_sync_client::saved_list::{
@@ -83,7 +83,7 @@ impl Computer {
             )
             .unwrap();
         let proxy = Proxy::start(&session.server_url).unwrap();
-        // The transport says neither yet.
+        // The transport says level 1.
         proxy.set_header(SYNC_CAPABILITY_HEADER, "2");
         let key = KeychainSessionKeyStore(MemoryStore::default());
         let store = Store(key, dir.path().join(SESSION_ENC_FILENAME));
@@ -141,19 +141,20 @@ impl Computer {
     /// a test calls this itself, the push fails, there is nothing to send, or no key has changed.
     async fn exchange(&self) -> DrainReport {
         let s = self.session();
-        self.exchange_as(s.epoch).await
-    }
-
-    /// The same, and the relay is told `epoch`.
-    async fn exchange_as(&self, epoch: u32) -> DrainReport {
-        let s = self.session();
         let cipher = current_key_only(&s).with_older_keys(s.keyring().unwrap());
-        self.exchange_with(cipher, epoch).await
+        self.exchange_with(cipher).await
     }
 
-    async fn exchange_with(&self, cipher: ChangesetCipher, epoch: u32) -> DrainReport {
-        let s = self.session();
+    /// The same, and the relay is told `epoch` instead of the key's own number.
+    async fn exchange_as(&self, epoch: u32) -> DrainReport {
         self.proxy.set_header(KEY_EPOCH_HEADER, &epoch.to_string());
+        let report = self.exchange().await;
+        self.proxy.clear_header(KEY_EPOCH_HEADER);
+        report
+    }
+
+    async fn exchange_with(&self, cipher: ChangesetCipher) -> DrainReport {
+        let s = self.session();
         outbox::drain_once(
             self.db.conn(),
             &cipher,
@@ -171,9 +172,7 @@ impl Computer {
         let followed = self.follow().await.unwrap_or_else(|e| panic!("{e:?}"));
         let changed = matches!(followed, Followed::Changed(..));
         let before = self.relay().completeness().await.unwrap();
-        let report = self
-            .exchange_with(followed.cipher().unwrap(), self.session().epoch)
-            .await;
+        let report = self.exchange_with(followed.cipher().unwrap()).await;
         assert!(report.first_transport_error().is_none(), "{report:?}");
         self.sent_under_its_key_alone(before.max_changeset_seq)
             .await;
@@ -347,7 +346,10 @@ async fn a_change_between_the_check_and_the_push_sends_nothing_under_the_old_key
     account.client.change_key().await.unwrap();
     b.write("late");
     let report = b.exchange().await;
-    assert!(report.push_error.is_some(), "{report:?}");
+    assert!(
+        matches!(report.push_error, Some(SyncError::OtherKey { relay: 1 })),
+        "{report:?}"
+    );
     assert_eq!(b.waiting_to_be_sent(), 1, "it is kept");
     a.cycle().await;
     assert!(a.notes().is_empty(), "nothing arrived");
@@ -450,10 +452,11 @@ async fn a_computer_that_cant_follow_holds_the_change_up_and_loses_nothing() {
     assert!(a.cycle().await);
 }
 
-/// The key changes during a first download, so newer notes arrive before their key.
+/// The key changes during a first download, so newer notes arrive before their key. None is taken
+/// until the key is there.
 #[tokio::test]
 #[ignore = "needs a relay"]
-async fn notes_that_arrive_before_their_key_come_back_by_themselves() {
+async fn notes_that_arrive_before_their_key_wait_for_it() {
     let mut account = Account::new().await;
     let a = account.computer().await;
     for n in 0..3 {
@@ -483,8 +486,11 @@ async fn notes_that_arrive_before_their_key_come_back_by_themselves() {
         }
         drop(held);
     });
-    assert_eq!(report.crypto_quarantined, 2, "{report:?}");
-    assert_eq!((new.notes().len(), new.unreadable()), (3, 2));
+    assert!(
+        matches!(report.pull_error, Some(SyncError::OtherKey { relay: 1 })),
+        "{report:?}"
+    );
+    assert_eq!((new.notes().len(), new.unreadable()), (0, 0));
 
     assert!(new.cycle().await);
     assert_eq!((new.notes(), new.unreadable()), (a.notes(), 0));

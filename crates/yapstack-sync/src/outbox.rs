@@ -157,6 +157,24 @@ impl DrainReport {
             .any(SyncError::is_forbidden)
     }
 
+    /// The number the relay gave for the account's key, if it isn't the one of this cycle's key.
+    #[must_use]
+    pub fn met_another_key(&self) -> Option<u32> {
+        [&self.pull_error, &self.push_error]
+            .into_iter()
+            .flatten()
+            .find_map(|e| match e {
+                SyncError::OtherKey { relay } => Some(*relay),
+                _ => None,
+            })
+    }
+
+    /// Whether a relay recovery waits for the key to be compared.
+    #[must_use]
+    pub fn recovery_waits_for_key(&self) -> bool {
+        matches!(self.pull_error, Some(SyncError::KeyNotCompared))
+    }
+
     /// The first non-fatal transport error observed this cycle (push preferred over pull),
     /// for the caller to surface. `None` when both directions were clean.
     pub fn first_transport_error(&self) -> Option<&SyncError> {
@@ -516,6 +534,7 @@ async fn retry_quarantine_with_new_keys(
     conn: &Connection,
     cipher: &ChangesetCipher,
     report: &mut DrainReport,
+    on_progress: &mut dyn FnMut(Progress),
 ) -> Result<Option<SyncError>, SyncError> {
     let Some(keys) = cipher.key_names() else {
         return Ok(None);
@@ -546,6 +565,7 @@ async fn retry_quarantine_with_new_keys(
         match tried {
             Tried::Merged => {
                 report.applied += 1;
+                on_progress(Progress::Applied(report.applied as u64));
                 merged_since_pause += 1;
             }
             Tried::Unreadable => {}
@@ -1275,6 +1295,7 @@ pub async fn drain_once_with_progress<T: SyncTransport + ?Sized>(
     on_progress: &mut dyn FnMut(Progress),
 ) -> Result<DrainReport, SyncError> {
     let mut report = DrainReport::default();
+    transport.set_key_epoch(cipher.epoch());
 
     // PUSH direction: capture fresh local writes, then upload the outbox. A failure in EITHER
     // step rides on `push_error` and MUST NOT prevent the pull below (F1).
@@ -1532,13 +1553,20 @@ async fn pull_direction<T: SyncTransport + ?Sized>(
     on_progress: &mut dyn FnMut(Progress),
 ) -> Result<(), SyncError> {
     // Before a recovery can finish: it sends back what is in the library by then.
-    let refused = retry_quarantine_with_new_keys(conn, cipher, report).await?;
+    let refused = retry_quarantine_with_new_keys(conn, cipher, report, on_progress).await?;
     let mut merged_since_pause = 0usize;
     let mut recovery_tip = None;
     loop {
         let since = state::pull_watermark(conn)?;
         let resp = transport.pull(since, PULL_LIMIT).await?;
         relay_reply::check_page(since, &resp)?;
+        // The device follows the change first (CRYPTO_SPEC §16.9): it may be unable to open this
+        // page, and a recovery would send the library under the old key.
+        if resp.vault_key_epoch != cipher.epoch() {
+            return Err(SyncError::OtherKey {
+                relay: resp.vault_key_epoch,
+            });
+        }
         report.relay_capability = Some(SyncCapabilityLevels {
             required_sync_capability: resp.required_sync_capability,
             requested_sync_capability: resp.requested_sync_capability,
@@ -1554,7 +1582,7 @@ async fn pull_direction<T: SyncTransport + ?Sized>(
             _ => relay_history::relay_matches(conn, transport, now).await?,
         };
         if !matches {
-            recovery_tip = Some(start_recovery(conn, transport, on_progress).await?);
+            recovery_tip = Some(start_recovery(conn, cipher, transport, on_progress).await?);
             continue;
         }
         let recovering = relay_history::recovering(conn)?;
@@ -1646,7 +1674,7 @@ async fn pull_direction<T: SyncTransport + ?Sized>(
         if recovering {
             resend_missing(conn, cipher, client_id, schema_version, engine_version)?;
         } else if relay_history::own_change_missing(conn)? {
-            recovery_tip = Some(start_recovery(conn, transport, on_progress).await?);
+            recovery_tip = Some(start_recovery(conn, cipher, transport, on_progress).await?);
             continue;
         }
         // Reported only now: the pull went on, but isn't complete without that change.
@@ -1658,9 +1686,11 @@ async fn pull_direction<T: SyncTransport + ?Sized>(
 /// newest change, which can be older than the last one this device saw.
 async fn start_recovery<T: SyncTransport + ?Sized>(
     conn: &Connection,
+    cipher: &ChangesetCipher,
     transport: &T,
     on_progress: &mut dyn FnMut(Progress),
 ) -> Result<i64, SyncError> {
+    cipher.may_recover()?;
     let tip = transport.completeness().await?.max_changeset_seq;
     relay_history::begin_recovery(conn, transport).await?;
     on_progress(Progress::Pulling {
@@ -1680,6 +1710,7 @@ fn resend_missing(
     schema_version: i32,
     engine_version: i32,
 ) -> Result<(), SyncError> {
+    cipher.may_recover()?;
     ensure_outbox_table(conn)?;
     let mut missing = relay_history::MissingRows::new(conn)?;
     let (mut total, mut first) = (0, true);

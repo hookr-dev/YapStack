@@ -3,7 +3,7 @@
 //! may be lost, and none may go out under an earlier key.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -28,6 +28,8 @@ const EV: i32 = CRSQLITE_ENGINE_VERSION as i32;
 fn key(n: u8) -> (u32, [u8; 32]) {
     (u32::from(n) - u32::from(n >= 2), [n + 1; 32])
 }
+
+const NEWEST: u8 = 4;
 
 /// Holds the key `n` and all before it.
 fn holds(n: u8) -> ChangesetCipher {
@@ -57,6 +59,19 @@ struct Relay {
     /// Pushes arrive, but the answer doesn't.
     lose_answers: AtomicBool,
     down: AtomicBool,
+    /// The number the uploads name.
+    said: AtomicU32,
+}
+
+/// Every upload has to open under a key with the number it names. The relay can't check that.
+fn check_number(said: u32, req: &PushRequest) {
+    for c in &req.changes {
+        let blob = B64.decode(&c.ciphertext).unwrap();
+        let opens = (0..=NEWEST)
+            .filter(|n| key(*n).0 == said)
+            .any(|n| only(n).decrypt(c.client_id, c.client_seq, &blob).is_ok());
+        assert!(opens, "an upload under another key than number {said}");
+    }
 }
 
 fn lost() -> SyncError {
@@ -65,10 +80,15 @@ fn lost() -> SyncError {
 
 #[async_trait]
 impl SyncTransport for Relay {
+    fn set_key_epoch(&self, epoch: u32) {
+        self.said.store(epoch, Ordering::SeqCst);
+        self.inner.set_key_epoch(epoch);
+    }
     async fn push(&self, req: PushRequest) -> Result<PushResponse, SyncError> {
         if self.no_push.load(Ordering::SeqCst) || self.down.load(Ordering::SeqCst) {
             return Err(lost());
         }
+        check_number(self.said.load(Ordering::SeqCst), &req);
         let answer = self.inner.push(req).await?;
         if self.lose_answers.load(Ordering::SeqCst) {
             return Err(lost());
@@ -76,6 +96,7 @@ impl SyncTransport for Relay {
         Ok(answer)
     }
     async fn push_batch(&self, req: PushRequest, level: i32) -> Result<PushResponse, SyncError> {
+        check_number(self.said.load(Ordering::SeqCst), &req);
         self.inner.push_batch(req, level).await
     }
     async fn pull(&self, since: i64, limit: i64) -> Result<PullResponse, SyncError> {
@@ -278,6 +299,57 @@ async fn a_push_whose_answer_was_lost_before_the_change_does_no_harm() {
     );
     all_under(&relay, 1, 1).await;
     assert_eq!(on_a_new_device(&relay, 1).await, ["arrived", "later"]);
+}
+
+/// A cycle that meets another account key than its own, a newer one or an earlier one, sends
+/// nothing and uses nothing of what it pulled. It doesn't start a recovery either, although here the
+/// relay also lost a change this device has.
+#[tokio::test]
+async fn a_cycle_under_another_key_than_the_accounts_changes_nothing() {
+    for (mine, accounts) in [(0, 1), (1, 0)] {
+        for restored in [false, true] {
+            let relay = Relay::default();
+            let (mut a, b) = (Device::new(1), Device::new(2));
+            for id in ["a1", "a2"] {
+                a.write(id);
+                a.sync_cleanly(&relay, &only(mine)).await;
+            }
+            if restored {
+                relay.inner.restore_to(1);
+            }
+            relay.inner.set_account_key(u32::from(accounts));
+            b.write("from b");
+            b.sync_cleanly(&relay, &holds(accounts)).await;
+            let on_the_relay = relay.inner.stored_pairs();
+
+            a.queue("unsent", &only(mine));
+            let (unsent, cursor) = (a.unsent(), state::pull_watermark(a.db.conn()).unwrap());
+            a.restart();
+            let report = a.sync(&relay, &only(mine)).await;
+            let number = u32::from(accounts);
+            for e in [&report.push_error, &report.pull_error] {
+                assert!(
+                    matches!(e, Some(SyncError::OtherKey { relay }) if *relay == number),
+                    "{e:?}"
+                );
+            }
+            assert_eq!(relay.inner.stored_pairs(), on_the_relay);
+            assert_eq!(a.unsent(), unsent);
+            assert_eq!(state::pull_watermark(a.db.conn()).unwrap(), cursor);
+            assert_eq!(a.notes(), ["a1", "a2", "unsent"]);
+            assert_eq!(outbox::crypto_quarantine_pending(a.db.conn()).unwrap(), 0);
+            let recovery = state::get_meta(a.db.conn(), "relay_recovery_floor").unwrap();
+            assert_eq!(recovery, None);
+
+            if mine < accounts {
+                // With the new key it goes on from there.
+                a.sync_cleanly(&relay, &holds(accounts)).await;
+                assert_eq!(a.notes(), ["a1", "a2", "from b", "unsent"]);
+                assert_eq!(on_a_new_device(&relay, accounts).await, a.notes());
+                all_under(&relay, on_the_relay.len() as i64, accounts).await;
+            }
+        }
+    }
 }
 
 /// An older copy of the library has a lower counter than the relay has seen from this device.
@@ -514,4 +586,80 @@ async fn a_stop_anywhere_loses_nothing() {
         }
     }
     assert!(hit >= 12, "only {hit} stops were reached");
+}
+
+/// Two devices write, sync and restart while the key changes, the relay goes back and answers get
+/// lost, in an order of chance that is the same in every run. Nothing is lost, and a cycle under
+/// another key than the account's changes nothing.
+#[tokio::test]
+async fn devices_lose_nothing_whatever_happens_around_key_changes() {
+    // Each has a number of its own.
+    const CHANGES: [u8; 4] = [0, 1, 3, NEWEST];
+    let mut ended_early = 0;
+    for seed in 1..=30_u64 {
+        let mut chance = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut one_of = |sides: u64| {
+            chance ^= chance << 13;
+            chance ^= chance >> 7;
+            chance ^= chance << 17;
+            (chance >> 11) % sides
+        };
+        let relay = Relay::default();
+        relay.inner.set_account_key(0);
+        let mut account = 0;
+        let mut devices = [(Device::new(1), 0), (Device::new(2), 0)];
+        let mut written = Vec::new();
+        for step in 0..40 {
+            let (device, on) = &mut devices[one_of(2) as usize];
+            match one_of(12) {
+                0..=3 => {
+                    written.push(format!("{seed}-{step:02}"));
+                    device.write(written.last().unwrap());
+                }
+                4 if account + 1 < CHANGES.len() => {
+                    account += 1;
+                    relay.inner.set_account_key(key(CHANGES[account]).0);
+                }
+                5 => device.restart(),
+                6 => relay.lose_answers.store(one_of(2) == 0, Ordering::SeqCst),
+                7 => relay.no_push.store(one_of(2) == 0, Ordering::SeqCst),
+                8 => {
+                    let stored = relay.inner.stored_pairs().len() as i64;
+                    if stored > 2 {
+                        relay.inner.restore_to(stored - 1 - one_of(2) as i64);
+                    }
+                }
+                9 => *on = account,
+                _ => {
+                    let has = |d: &Device| (state::pull_watermark(d.db.conn()).unwrap(), d.notes());
+                    let before = has(device);
+                    let report = device.sync(&relay, &holds(CHANGES[*on])).await;
+                    let other = matches!(report.pull_error, Some(SyncError::OtherKey { .. }));
+                    assert_eq!(other, *on != account, "seed {seed}: {report:?}");
+                    if other {
+                        ended_early += 1;
+                        assert_eq!(has(device), before, "seed {seed}");
+                    }
+                }
+            }
+        }
+        relay.lose_answers.store(false, Ordering::SeqCst);
+        relay.no_push.store(false, Ordering::SeqCst);
+        for _ in 0..4 {
+            for (device, _) in &devices {
+                device.sync(&relay, &holds(CHANGES[account])).await;
+            }
+        }
+        written.sort();
+        for (device, _) in &devices {
+            assert_eq!(device.notes(), written, "seed {seed}");
+            assert!(device.unsent().is_empty(), "seed {seed}");
+            let unreadable = outbox::crypto_quarantine_pending(device.db.conn()).unwrap();
+            assert_eq!(unreadable, 0, "seed {seed}");
+        }
+    }
+    assert!(
+        ended_early > 20,
+        "only {ended_early} cycles met another key"
+    );
 }

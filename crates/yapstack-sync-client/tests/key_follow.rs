@@ -536,18 +536,16 @@ fn a_failed_check_saves_nothing() {
 fn an_answer_that_says_nothing_is_asked_for_again_later() {
     let setup = signed_in(0);
     let store = &setup.store;
-    let own_404 = r#"{"code":"not_found","message":"not found"}"#;
     relay(
         store,
         vec![
             (500, String::new()),
             (200, "<html>".into()),
-            (404, own_404.into()),
             (401, String::new()),
             (403, String::new()),
         ],
     );
-    for _ in 0..3 {
+    for _ in 0..2 {
         assert!(matches!(error(follow(store)), FollowError::TryLater(_)));
     }
     assert_eq!(error(follow(store)), FollowError::Unauthorized);
@@ -555,6 +553,37 @@ fn an_answer_that_says_nothing_is_asked_for_again_later() {
     // Nobody there.
     update_session(store, |s| s.server_url = "http://127.0.0.1:9".into()).unwrap();
     assert!(matches!(error(follow(store)), FollowError::TryLater(_)));
+}
+
+/// An account without a saved list never changed its key. After a change there always is one.
+#[test]
+fn an_account_without_a_list_is_on_its_first_key() {
+    let own_404 = r#"{"code":"not_found","message":"not found"}"#;
+    for epoch in [0, 1] {
+        let setup = signed_in(epoch);
+        let store = &setup.store;
+        relay(store, vec![(404, own_404.into())]);
+        match follow(store) {
+            Ok(Followed::Unsupported(s)) => assert_eq!((epoch, s.epoch), (0, 0)),
+            Err(FollowError::TryLater(_)) => assert_eq!(epoch, 1),
+            _ => panic!("epoch {epoch}"),
+        }
+    }
+}
+
+/// What the app saved of the lists is for following a change. A device that lost it goes on.
+#[test]
+fn saved_lists_are_read_only_for_a_change() {
+    let setup = signed_in(1);
+    let store = &setup.store;
+    relay(
+        store,
+        vec![ok(&plain_answer(1, 1)), ok(&plain_answer(1, 2))],
+    );
+    let followed = follow_with(store, |_| panic!("nothing changed"));
+    assert!(matches!(followed, Ok(Followed::Current(..))));
+    let got = error(follow_with(store, |_| Err("locked".into())));
+    assert_eq!(got, FollowError::Storage("locked".into()));
 }
 
 #[test]

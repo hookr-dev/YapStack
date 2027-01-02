@@ -404,11 +404,12 @@ fn refused_as_declined(body: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::key_follow::{fetch, FollowError};
     use uuid::Uuid;
 
     /// A relay that accepts and never answers holds none of the requests that use
     /// `relay_client`: the token refresh (retry next cycle, never a sign-out), the device list
-    /// that Turn off sync and the status poll wait on, and the SSE stream.
+    /// that Turn off sync and the status poll wait on, the account's key, and the SSE stream.
     #[test]
     fn a_silent_relay_holds_none_of_the_loops_requests() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -461,6 +462,12 @@ mod tests {
                 .await
                 .expect("the device list waited without a limit");
             assert!(devices.is_err());
+
+            // Sync starts only after this one.
+            let keys = tokio::time::timeout(limit, fetch(&session))
+                .await
+                .expect("the account's key waited without a limit");
+            assert!(matches!(keys, Err(FollowError::TryLater(no)) if no.unreachable));
 
             let stream = tokio::time::timeout(limit, subscribe_wakeups(&base, "t", |_| {}))
                 .await

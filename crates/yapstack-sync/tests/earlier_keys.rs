@@ -276,8 +276,8 @@ async fn an_unreadable_change_comes_back_once_its_key_is_there_and_before_the_ne
     .unwrap();
     assert_eq!(
         order,
-        [true],
-        "it is back when the page's one change is applied"
+        [true, true],
+        "shown at once when it is back, and then the page's one change"
     );
     assert_eq!(report.applied, 2, "so the app shows both");
     assert_eq!(crypto_quarantine_pending(db.conn()).unwrap(), 0);
@@ -311,6 +311,41 @@ async fn an_unreadable_change_that_comes_back_is_sent_to_a_restored_relay() {
     sync(&other, &followed, &relay).await;
     for name in ["kept", "lost", "new", "newer"] {
         assert!(has(&other, name), "{name}");
+    }
+}
+
+/// The relay went back, and this device sent one more change under a key the account doesn't have
+/// any more. Without that key it sends the change again under the account's, and the first copy
+/// stays unreadable everywhere. If it kept the key, which a sign-in in place doesn't allow, it would
+/// take its own copy for delivered, and the others would never get the change (CRYPTO_SPEC §16.9).
+#[tokio::test(flavor = "current_thread")]
+async fn a_change_sent_under_a_lost_key_goes_out_again_only_from_a_device_without_that_key() {
+    const LOST: (u32, [u8; 32]) = UNKNOWN;
+    for keeps_it in [false, true] {
+        let (relay, db) = (MockRelay::new(), library());
+        for name in ["kept", "gone"] {
+            write(&db, name);
+            sync(&db, &only(FIRST), &relay).await;
+        }
+        relay.restore_to(1);
+        write(&db, "stray");
+        // The pull after it shows what the relay lost, and the keys have to be compared first.
+        let mut lost = only(LOST).with_older_keys(keyring(&[FIRST]));
+        lost.set_checked_earlier();
+        assert!(drain(&db, &lost, &relay).await.recovery_waits_for_key());
+
+        let account = || only(CURRENT).with_older_keys(keyring(&[FIRST]));
+        let own = if keeps_it {
+            only(CURRENT).with_older_keys(keyring(&[FIRST, LOST]))
+        } else {
+            account()
+        };
+        sync(&db, &own, &relay).await; // finishes the recovery
+        sync(&db, &own, &relay).await; // sends what it staged
+        let other = library();
+        let unreadable = sync(&other, &account(), &relay).await.crypto_quarantined;
+        assert!(has(&other, "kept") && has(&other, "gone"));
+        assert_eq!((has(&other, "stray"), unreadable), (!keeps_it, 1));
     }
 }
 
