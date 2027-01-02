@@ -1918,28 +1918,28 @@ pub async fn download_blob<T: SyncTransport + ?Sized>(
         .map_err(|e| SyncError::Transport(format!("audio fetch temp file: {e}")))?;
     let mut no_space_needed: Option<u64> = None;
     let downloaded = {
-    let download = transport.get_audio_streaming(part_id, enc_tmp.path(), progress);
-    tokio::pin!(download);
-    loop {
-        if free_space.is_none() || no_space_needed.is_some() {
-            break download.await;
-        }
-        tokio::select! {
-            res = &mut download => break res,
-            () = tokio::time::sleep(Duration::from_millis(100)) => {
-                let (_, total) = progress.snapshot();
-                if total > 0 {
-                    if let Some(needed) = space_shortfall(free_space, cache_dir, total, 0) {
-                        no_space_needed = Some(needed);
-                        progress.request_cancel();
-                    } else {
-                        // Checked once with a known total and it fit — stop polling.
-                        break download.await;
+        let download = transport.get_audio_streaming(part_id, enc_tmp.path(), progress);
+        tokio::pin!(download);
+        loop {
+            if free_space.is_none() || no_space_needed.is_some() {
+                break download.await;
+            }
+            tokio::select! {
+                res = &mut download => break res,
+                () = tokio::time::sleep(Duration::from_millis(100)) => {
+                    let (_, total) = progress.snapshot();
+                    if total > 0 {
+                        if let Some(needed) = space_shortfall(free_space, cache_dir, total, 0) {
+                            no_space_needed = Some(needed);
+                            progress.request_cancel();
+                        } else {
+                            // Checked once with a known total and it fit — stop polling.
+                            break download.await;
+                        }
                     }
                 }
             }
         }
-    
     };
     let available = match downloaded {
         Ok(a) => a,
